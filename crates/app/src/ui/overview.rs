@@ -6,7 +6,7 @@ use super::anim;
 use super::derived::{MailFilter, priority_label};
 use super::page::Header;
 use super::widgets::{
-    ci_dot, dot, empty, faint, label, line, link, mono, muted, panel, pill, section,
+    ci_dot, clamp, dot, empty, faint, fit, label, link, mono, muted, panel, pill, section,
 };
 use super::{App, Message, Page, Sel};
 use crate::motion::{self, dur, ease};
@@ -97,6 +97,46 @@ fn stats(app: &App) -> Element<'_, Message> {
     .into()
 }
 
+/// Narrow windows: one row of compact stats with short labels.
+fn stats_compact(app: &App) -> Element<'_, Message> {
+    let k = &app.derived.kpi;
+    let p = motion::Tween::new(app.cards_since, dur::COUNT, ease::out_cubic).at(app.clock.now);
+    let card =
+        |value: usize, what: &'static str, accent: Color, to: Page| -> Element<'_, Message> {
+            mouse_area(
+                container(
+                    container(
+                        column![
+                            mono(anim::count(value, p))
+                                .size(size::HEADLINE)
+                                .font(theme::MONO_BOLD)
+                                .color(accent),
+                            fit(what, size::CAPTION, theme::SANS, color::TEXT_MUTED),
+                        ]
+                        .spacing(space::XXS),
+                    )
+                    .padding(space::MD)
+                    .width(Length::Fill)
+                    .style(theme::panel_body),
+                )
+                .padding(layout::EDGE)
+                .width(Length::Fill)
+                .style(theme::panel_edge),
+            )
+            .on_press(Message::Navigate(to))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+        };
+    row![
+        card(k.unread, "Unread", color::MAGENTA, Page::Mail),
+        card(k.meetings, "Events", color::CYAN, Page::Calendar),
+        card(k.to_answer, "To answer", color::MAGENTA, Page::Mail),
+        card(k.reviews, "To review", color::CYAN, Page::Github),
+    ]
+    .spacing(space::MD)
+    .into()
+}
+
 // --- Today in brief -------------------------------------------------------------
 
 fn brief(app: &App) -> Element<'_, Message> {
@@ -111,12 +151,14 @@ fn brief(app: &App) -> Element<'_, Message> {
     let mut c = column![head].spacing(space::LG);
     match &app.snap.brief {
         Some(b) => {
-            c = c.push(text(&b.text).size(size::SUBTITLE).color(color::TEXT));
+            c = c.push(clamp(&b.text, size::SUBTITLE, color::TEXT, 5));
             let mut list = Column::new().spacing(space::XS);
             for (i, p) in b.priorities.iter().enumerate() {
-                let mut body = column![text(&p.title).size(size::BODY).font(theme::SANS_SEMIBOLD)];
+                let mut body =
+                    column![fit(&p.title, size::BODY, theme::SANS_SEMIBOLD, color::TEXT)]
+                        .width(Length::Fill);
                 if let Some(why) = &p.why {
-                    body = body.push(muted(why));
+                    body = body.push(fit(why, size::SMALL, theme::SANS, color::TEXT_MUTED));
                 }
                 list = list.push(
                     button(
@@ -174,13 +216,12 @@ fn agenda(app: &App) -> Element<'_, Message> {
                     } else {
                         dot(if past { color::BORDER_HOVER } else { r.accent }, false)
                     };
-                    let mut title = row![
-                        line(&e.title)
-                            .size(size::BODY)
-                            .font(theme::SANS_SEMIBOLD)
-                            .color(if past { color::TEXT_MUTED } else { color::TEXT })
-                            .width(Length::Fill)
-                    ]
+                    let mut title = row![fit(
+                        &e.title,
+                        size::BODY,
+                        theme::SANS_SEMIBOLD,
+                        if past { color::TEXT_MUTED } else { color::TEXT }
+                    )]
                     .align_y(Alignment::Center)
                     .spacing(space::SM);
                     if matches!(e.attendance, daily_core::Attendance::NeedsAction) {
@@ -202,11 +243,13 @@ fn agenda(app: &App) -> Element<'_, Message> {
                             column![
                                 title,
                                 row![
-                                    faint(&e.calendar),
-                                    faint("·"),
-                                    mono(&r.length).size(size::CAPTION).color(color::TEXT_FAINT),
+                                    fit(&e.calendar, size::CAPTION, theme::SANS, color::TEXT_FAINT),
+                                    mono(&r.length)
+                                        .size(size::CAPTION)
+                                        .color(color::TEXT_FAINT)
+                                        .wrapping(text::Wrapping::None),
                                 ]
-                                .spacing(space::XS)
+                                .spacing(space::SM)
                             ]
                             .spacing(space::XXS)
                             .width(Length::Fill),
@@ -241,18 +284,23 @@ fn priority_mail(app: &App) -> Element<'_, Message> {
         Column::with_children(list.iter().take(ROWS).map(|&i| {
             let m = &app.snap.mail[i as usize];
             let r = &app.derived.mail[i as usize];
-            let mut top = row![
-                line(&m.from_name)
-                    .size(size::BODY)
-                    .font(theme::SANS_SEMIBOLD)
-                    .width(Length::Fill),
-            ]
+            let mut top = row![fit(
+                &m.from_name,
+                size::BODY,
+                theme::SANS_SEMIBOLD,
+                color::TEXT
+            )]
             .spacing(space::SM)
             .align_y(Alignment::Center);
             if let Some(p) = r.priority {
                 top = top.push(pill(priority_label(p), theme::priority_color(p)));
             }
-            top = top.push(mono(&r.time).size(size::CAPTION).color(color::TEXT_FAINT));
+            top = top.push(
+                mono(&r.time)
+                    .size(size::CAPTION)
+                    .color(color::TEXT_FAINT)
+                    .wrapping(text::Wrapping::None),
+            );
             let lead: Element<'_, Message> = if m.unread {
                 dot(color::CYAN, true)
             } else {
@@ -263,7 +311,7 @@ fn priority_mail(app: &App) -> Element<'_, Message> {
                     container(lead).center_y(Length::Fixed(size::BODY * 1.4)),
                     column![
                         top,
-                        line(&m.subject).size(size::SMALL).color(color::TEXT_MUTED)
+                        fit(&m.subject, size::SMALL, theme::SANS, color::TEXT_MUTED)
                     ]
                     .spacing(space::XXS)
                     .width(Length::Fill)
@@ -297,14 +345,14 @@ fn pr_rows<'a>(app: &'a App, idx: &'a [u32]) -> Element<'a, Message> {
             row![
                 container(ci_dot(&p.ci)).center_y(Length::Fixed(size::BODY * 1.4)),
                 column![
-                    line(&p.title).size(size::BODY).font(theme::SANS_SEMIBOLD),
+                    fit(&p.title, size::BODY, theme::SANS_SEMIBOLD, color::TEXT),
                     row![
                         mono(&d.prs[i as usize].number)
                             .size(size::CAPTION)
-                            .color(color::CYAN),
-                        faint(&p.repo),
-                        faint("·"),
-                        faint(&d.prs[i as usize].updated),
+                            .color(color::CYAN)
+                            .wrapping(text::Wrapping::None),
+                        fit(&p.repo, size::CAPTION, theme::SANS, color::TEXT_FAINT),
+                        faint(&d.prs[i as usize].updated).wrapping(text::Wrapping::None),
                     ]
                     .spacing(space::XS)
                 ]
@@ -352,24 +400,50 @@ fn pull_requests(app: &App) -> Element<'_, Message> {
 
 // --- Page ------------------------------------------------------------------------------
 
+/// Below this content width the dashboard stacks into one column.
+const TWO_COLUMNS: f32 = 960.0;
+/// Below this, the stats row becomes 2 x 2.
+const FOUR_STATS: f32 = 760.0;
+
 pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
-    let enter = |i: usize, el: Element<'a, Message>| -> Element<'a, Message> {
-        anim::enter(el, app.card_progress(i), color::BG)
-    };
-    column![
-        enter(0, stats(app)),
-        row![
-            container(enter(1, brief(app))).width(Length::FillPortion(7)),
-            container(enter(2, agenda(app))).width(Length::FillPortion(5)),
-        ]
-        .spacing(space::LG),
-        row![
-            container(enter(3, priority_mail(app))).width(Length::FillPortion(1)),
-            container(enter(4, pull_requests(app))).width(Length::FillPortion(1)),
-        ]
-        .spacing(space::LG),
-    ]
-    .spacing(space::LG)
+    iced::widget::responsive(move |area| {
+        let enter = |i: usize, el: Element<'a, Message>| -> Element<'a, Message> {
+            anim::enter(el, app.card_progress(i), color::BG)
+        };
+        let stats_el = if area.width >= FOUR_STATS {
+            stats(app)
+        } else {
+            stats_compact(app)
+        };
+        if area.width >= TWO_COLUMNS {
+            column![
+                enter(0, stats_el),
+                row![
+                    container(enter(1, brief(app))).width(Length::FillPortion(7)),
+                    container(enter(2, agenda(app))).width(Length::FillPortion(5)),
+                ]
+                .spacing(space::LG),
+                row![
+                    container(enter(3, priority_mail(app))).width(Length::FillPortion(1)),
+                    container(enter(4, pull_requests(app))).width(Length::FillPortion(1)),
+                ]
+                .spacing(space::LG),
+            ]
+            .spacing(space::LG)
+            .into()
+        } else {
+            column![
+                enter(0, stats_el),
+                enter(1, brief(app)),
+                enter(2, agenda(app)),
+                enter(3, priority_mail(app)),
+                enter(4, pull_requests(app)),
+            ]
+            .spacing(space::LG)
+            .into()
+        }
+    })
+    .height(Length::Shrink)
     .into()
 }
 

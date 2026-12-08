@@ -213,6 +213,19 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
         .into()
 }
 
+/// Centre `el` in the sky above the horizon (the horizon frames it).
+fn above_horizon<'a>(el: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let sky = (super::horizon::HORIZON * 1000.0) as u16;
+    column![
+        container(el)
+            .center(Length::Fill)
+            .padding(space::LG)
+            .height(Length::FillPortion(sky)),
+        Space::new().height(Length::FillPortion(1000 - sky)),
+    ]
+    .into()
+}
+
 /// The first-run hero: logo, tagline and the ONE button over the horizon.
 /// `clock` drives the boot reveal, grid drift and the button's flowing edge.
 pub fn view<'a>(
@@ -225,11 +238,7 @@ pub fn view<'a>(
     let phase = motion::cycle(clock.boot, dur::DRIFT, clock.now);
     let bg = super::horizon::view(phase);
     if state.phase == SetupPhase::AgentConnected {
-        let content = column![
-            Space::new().height(Length::FillPortion(30)),
-            container(setup_checklist(snap)).center_x(Length::Fill),
-            Space::new().height(Length::FillPortion(70)),
-        ];
+        let content = above_horizon(setup_checklist(snap));
         return stack![bg, content].into();
     }
     let reveal = |i: usize| motion::stagger(clock.boot, i + 2, clock.now);
@@ -295,12 +304,7 @@ pub fn view<'a>(
         }
         _ => {}
     }
-    // Content sits a little above centre so the horizon frames it.
-    let content = column![
-        Space::new().height(Length::FillPortion(38)),
-        container(col).center_x(Length::Fill),
-        Space::new().height(Length::FillPortion(62)),
-    ];
+    let content = above_horizon(col);
     stack![bg, content].into()
 }
 

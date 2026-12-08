@@ -19,7 +19,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .spacing(space::XL)
                     .max_width(layout::CONTENT_MAX),
             )
-            .padding([space::XXL, space::XXL + space::SM])
+            .padding([space::XXL, space::XL])
             .center_x(Length::Fill),
         )
         .style(theme::scrollbar)
