@@ -17,6 +17,11 @@ use iced::{Alignment, Color, Element, Length, keyboard};
 
 pub const PROMPT_ID: &str = "ai-prompt";
 
+/// Item text may carry raw HTML entities: decode once when the sheet opens.
+fn dec(s: &str) -> String {
+    daily_core::text::decode_entities(s).into_owned()
+}
+
 /// Mail sent along as context for an unfocused request (newest first).
 const CONTEXT_MAIL: usize = 200;
 
@@ -99,8 +104,8 @@ impl Sheet {
                     Some(Focus {
                         item,
                         kind: "MAIL",
-                        title: m.subject.clone(),
-                        sub: format!("{} · {}", m.from_name, d.mail[i as usize].time),
+                        title: dec(m.subject.as_str()),
+                        sub: format!("{} · {}", dec(&m.from_name), d.mail[i as usize].time),
                     }),
                     Some(m.clone()),
                     MAIL_SUGGEST,
@@ -113,7 +118,7 @@ impl Sheet {
                     Some(Focus {
                         item,
                         kind: "EVENT",
-                        title: e.title.clone(),
+                        title: dec(e.title.as_str()),
                         sub: format!("{} · {}", r.day, r.span),
                     }),
                     None,
@@ -130,7 +135,7 @@ impl Sheet {
                         } else {
                             "YOUR PULL REQUEST"
                         },
-                        title: p.title.clone(),
+                        title: dec(p.title.as_str()),
                         sub: format!("{}#{} · {}", p.repo, p.number, p.author),
                     }),
                     None,
@@ -143,7 +148,7 @@ impl Sheet {
                     Some(Focus {
                         item,
                         kind: "ISSUE",
-                        title: x.title.clone(),
+                        title: dec(x.title.as_str()),
                         sub: format!("{}#{}", x.repo, x.number),
                     }),
                     None,
@@ -333,7 +338,16 @@ fn context_block(s: &Sheet) -> Element<'_, Message> {
         Some(f) => column![
             small_caps(f.kind),
             text(&f.title).size(size::BODY).font(theme::SANS_SEMIBOLD),
-            mono(&f.sub).size(size::SMALL).color(color::TEXT_MUTED),
+            // One line: sheet width minus the sheet and card padding.
+            mono(super::textfit::fit(
+                &f.sub,
+                overlay::SIDE_SHEET_W - 2.0 * (space::XL + space::LG),
+                size::SMALL,
+                super::textfit::MONO_EM,
+            ))
+            .size(size::SMALL)
+            .color(color::TEXT_MUTED)
+            .wrapping(text::Wrapping::None),
         ]
         .spacing(space::XS)
         .into(),

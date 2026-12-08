@@ -28,6 +28,7 @@ mod shell;
 mod snap;
 #[cfg(test)]
 mod snap_ui3;
+mod textfit;
 mod update_pill;
 mod widgets;
 

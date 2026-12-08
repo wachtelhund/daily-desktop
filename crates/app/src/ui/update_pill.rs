@@ -90,7 +90,7 @@ fn look(s: &UpdateState) -> Option<Look> {
 }
 
 fn short(s: &str) -> String {
-    const MAX: usize = 60;
+    const MAX: usize = 48;
     match s.char_indices().nth(MAX) {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s.to_owned(),

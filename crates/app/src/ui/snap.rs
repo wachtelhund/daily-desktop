@@ -198,7 +198,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
     ]
 }
 
-fn settings() -> iced::Settings {
+pub fn settings() -> iced::Settings {
     iced::Settings {
         fonts: theme::FONT_FILES
             .iter()
