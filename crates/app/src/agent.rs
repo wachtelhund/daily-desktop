@@ -236,6 +236,18 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let mut body = req.body(id.clone());
     body.title = Some(title.clone());
     if let Some(a) = body.approve.as_mut() {
+        if let Some(mut r) = stored_result(store, &a.request_id) {
+            apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
+            let guard = r.proposal.as_ref().and_then(|p| {
+                p.actions
+                    .iter()
+                    .find(|x| x.action_id == a.action_id)
+                    .and_then(|x| x.reply_guard)
+            });
+            if let Some(g) = guard {
+                return Err(Error::Command(format!("Already replied: {}", g.reason())));
+            }
+        }
         a.action = stored_action(store, &a.request_id, &a.action_id);
     }
     push_body(store, &id, kind, body, title, now)?;
@@ -284,6 +296,111 @@ pub fn stored_action(store: &Store, request_id: &str, action_id: &str) -> Option
         o.remove(k);
     }
     Some(v)
+}
+
+// ---------------------------------------------------------------------------
+// Reply dedupe guard (v0.4.0): never propose a reply the user already sent
+// ---------------------------------------------------------------------------
+
+/// The newest known message of the thread a reply/send action is about: `exec.thread_id`, else
+/// the thread of the action's target mail or the request's mail.
+fn thread_latest(
+    store: &Store,
+    r: &AgentResult,
+    a: &daily_core::ProposalAction,
+) -> Option<daily_core::MailItem> {
+    let mail_ref = |it: &Option<AgentItem>| {
+        it.as_ref()
+            .filter(|i| i.kind == AgentItemType::Mail)
+            .map(|i| i.id.clone())
+    };
+    let mail = mail_ref(&a.target)
+        .or_else(|| mail_ref(&r.item))
+        .and_then(|id| {
+            store
+                .get_many::<daily_core::MailItem>(&[id.as_str()])
+                .ok()?
+                .pop()
+        });
+    let thread = a
+        .exec
+        .as_ref()
+        .and_then(|e| e.get("thread_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| mail.as_ref().and_then(|m| m.thread_id.clone()));
+    let latest = thread.and_then(|t| store.latest_in_thread(&t).ok().flatten());
+    match (latest, mail) {
+        (Some(l), Some(m)) => Some(if m.received > l.received { m } else { l }),
+        (l, m) => l.or(m),
+    }
+}
+
+/// Recompute "Already replied" on the proposed reply/send actions of `r` (`me` = the user's
+/// addresses). Returns whether anything changed.
+pub fn apply_reply_guards(store: &Store, me: &[String], r: &mut AgentResult) -> bool {
+    let Some(p) = r.proposal.as_ref() else {
+        return false;
+    };
+    let at = p.proposed_at.unwrap_or(r.received_at);
+    let guards: Vec<Option<daily_core::ReplyGuard>> = p
+        .actions
+        .iter()
+        .map(|a| {
+            if a.kind.replies() && a.status == daily_core::ActionStatus::Proposed {
+                daily_core::ReplyGuard::check(thread_latest(store, r, a).as_ref(), me, at)
+            } else {
+                a.reply_guard
+            }
+        })
+        .collect();
+    let mut changed = false;
+    if let Some(p) = r.proposal.as_mut() {
+        for (a, g) in p.actions.iter_mut().zip(guards) {
+            if a.reply_guard != g {
+                a.reply_guard = g;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Recheck the last week's proposals after new mail (or a new "me" list): store and return the
+/// results whose guard changed, and record them as an agent push so the open app hears it.
+pub fn refresh_reply_guards(store: &Store, now: DateTime<Utc>) -> Result<Vec<AgentResult>> {
+    let me = crate::providers::mail_me(store);
+    let mut out = Vec::new();
+    for j in store.agent_results_since(now.timestamp() - 7 * 24 * 3600)? {
+        let Ok(mut r) = serde_json::from_str::<AgentResult>(&j) else {
+            continue;
+        };
+        if r.proposal.is_none() {
+            continue;
+        }
+        if apply_reply_guards(store, &me, &mut r) {
+            store.put_agent_result(
+                &r.request_id,
+                &serde_json::to_string(&r)?,
+                r.received_at.timestamp(),
+            )?;
+            out.push(r);
+        }
+    }
+    if !out.is_empty() {
+        // pid 0: never "ours", so the open app's watcher re-reads these results whichever
+        // process changed them (re-emitting a result is idempotent).
+        let push = crate::ingest::AgentPush {
+            at: now,
+            writer_pid: 0,
+            request_ids: out.iter().map(|r| r.request_id.clone()).collect(),
+        };
+        store.set_kv(
+            crate::ingest::AGENT_PUSH_KEY,
+            &serde_json::to_string(&push)?,
+        )?;
+    }
+    Ok(out)
 }
 
 /// kv: `agent.retry.<old request id>` = the request that re-ran it.
@@ -536,7 +653,11 @@ pub fn activity_state(e: &OutboxEntry, r: Option<&AgentResult>) -> ActivityState
         S::Failed | S::Error => ActivityState::Failed,
         S::Done | S::Ok if in_motion => ActivityState::Running,
         // A proposal waiting for the user's approval needs them.
-        S::Done | S::Ok if actions.iter().any(|a| a.status == A::Proposed) => {
+        S::Done | S::Ok
+            if actions
+                .iter()
+                .any(|a| a.status == A::Proposed && a.reply_guard.is_none()) =>
+        {
             ActivityState::NeedsYou
         }
         S::Done | S::Ok => ActivityState::Done,
@@ -1907,6 +2028,179 @@ mod tests {
         )
         .unwrap();
         assert!(retry_in(&store, &ask, t1).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn push_mail(store: &mut Store, items: Value, at: DateTime<Utc>) -> Vec<SyncEvent> {
+        let b = daily_agentlink::ingest::parse_mail(
+            &json!({"schema": "v1", "source": "gmail", "mode": "merge", "items": items}),
+        )
+        .unwrap();
+        crate::ingest::apply_mail(store, b, at).unwrap().1
+    }
+
+    fn msg(id: &str, from: &str, date: DateTime<Utc>) -> Value {
+        json!({"id": id, "thread_id": "thr-1", "from": {"email": from},
+               "subject": "Delivery date?", "snippet": "When?", "date": date.to_rfc3339(),
+               "unread": false})
+    }
+
+    fn guard_of(store: &Store, id: &str, action: &str) -> Option<daily_core::ReplyGuard> {
+        stored_result(store, id)?
+            .proposal?
+            .actions
+            .into_iter()
+            .find(|a| a.action_id == action)?
+            .reply_guard
+    }
+
+    #[test]
+    fn proposed_replies_are_blocked_once_the_user_replied() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        assert!(crate::providers::set_mail_me(&store, &["not an address".into()]).is_err());
+        assert_eq!(
+            crate::providers::set_mail_me(
+                &store,
+                &["You@Example.invalid".into(), "you@example.invalid".into()]
+            )
+            .unwrap(),
+            1
+        );
+        let t0 = Utc::now() - chrono::Duration::hours(2);
+        push_mail(
+            &mut store,
+            json!([msg("m1", "sam@example.invalid", t0)]),
+            t0,
+        );
+        let fix = request_in(
+            &store,
+            Request::Fix {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "m1".into(),
+                },
+                prompt: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let t1 = t0 + chrono::Duration::minutes(10);
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done", "proposal": {
+            "summary": "Reply and forward",
+            "actions": [
+                {"action_id": "reply", "type": "reply_mail", "title": "Reply", "preview": "Reply: Thursday",
+                 "to": [{"email": "sam@example.invalid"}], "editable_text": "Thursday."},
+                {"action_id": "fwd", "type": "forward_mail", "title": "Forward", "preview": "To Ada",
+                 "to": [{"email": "ada@example.invalid"}]}
+            ]}}]),
+            t1,
+        );
+        assert_eq!(guard_of(&store, &fix, "reply"), None);
+        let state = |store: &Store| {
+            activity_in(store, Utc::now())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == fix)
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(&store), ActivityState::NeedsYou);
+
+        // The user replies from their own mail client; the agent pushes the sent message.
+        let t2 = t1 + chrono::Duration::minutes(5);
+        let ev = push_mail(
+            &mut store,
+            json!([msg("m2", "YOU@example.invalid", t2)]),
+            t2,
+        );
+        let changed: Vec<&AgentResult> = ev
+            .iter()
+            .filter_map(|e| match e {
+                SyncEvent::AgentResult(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            guard_of(&store, &fix, "reply"),
+            Some(daily_core::ReplyGuard::RepliedByYou)
+        );
+        assert_eq!(
+            guard_of(&store, &fix, "fwd"),
+            None,
+            "forwards are not replies"
+        );
+        // The forward still waits for the user.
+        assert_eq!(state(&store), ActivityState::NeedsYou);
+        let err = request_in(
+            &store,
+            Request::Approve {
+                request_id: fix.clone(),
+                action_id: "reply".into(),
+                edited_text: None,
+            },
+            t2,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Already replied"), "{err}");
+        assert!(
+            request_in(
+                &store,
+                Request::Approve {
+                    request_id: fix.clone(),
+                    action_id: "fwd".into(),
+                    edited_text: None,
+                },
+                t2,
+            )
+            .is_ok()
+        );
+
+        // A second proposal (send_mail via exec.thread_id) made before a newer incoming message.
+        let act = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Event,
+                    id: "ev-1".into(),
+                },
+                prompt: "tell sam".into(),
+            },
+            t2,
+        )
+        .unwrap();
+        let t3 = t2 + chrono::Duration::minutes(1);
+        agent_push(
+            &store,
+            json!([{"request_id": act, "kind": "act", "status": "done", "proposal": {
+                "summary": "Mail Sam",
+                "actions": [{"action_id": "s", "type": "send_mail", "title": "Send", "preview": "Mail Sam",
+                    "to": [{"email": "sam@example.invalid"}], "editable_text": "Hi", "exec": {"thread_id": "thr-1"}}]}}]),
+            t3,
+        );
+        // The thread's latest message is already the user's own.
+        assert_eq!(
+            guard_of(&store, &act, "s"),
+            Some(daily_core::ReplyGuard::RepliedByYou)
+        );
+        // Without the "me" list only a newer message blocks it.
+        crate::providers::set_mail_me(&store, &[]).unwrap();
+        refresh_reply_guards(&store, t3).unwrap();
+        assert_eq!(guard_of(&store, &act, "s"), None);
+        let t4 = t3 + chrono::Duration::minutes(1);
+        push_mail(
+            &mut store,
+            json!([msg("m3", "sam@example.invalid", t4)]),
+            t4,
+        );
+        assert_eq!(
+            guard_of(&store, &act, "s"),
+            Some(daily_core::ReplyGuard::NewerMessage)
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }

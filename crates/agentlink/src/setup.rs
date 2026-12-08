@@ -149,7 +149,11 @@ CLI: `{cli}`
    (`claude -p "ping" --output-format json` returns JSON). Then
    `{cli} sources enable ai` and `{cli} sources test ai`.
 4. **Mail** (provider `agent-bridge`, the default): `{cli} sources enable mail`,
-   then push the inbox as described in "Feeding mail" below.
+   then `{cli} sources configure mail --me <the user's address>` (repeat
+   `--me` for each address they send from; it stays on this Mac), then push
+   the inbox as described in "Feeding mail" below. Also push the user's own
+   sent replies in threads you push: Daily uses them to never offer a reply
+   the user already sent.
 5. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
    push events as described in "Feeding the calendar" below.
 6. **Your webhook** (recommended): Daily's AI features (reply drafts, "Fix",
@@ -331,6 +335,11 @@ Daily stores it verbatim and sends it back on `approve` (a JSON object, at most
 32 KiB, nested at most 8 levels). Results and actions may carry an
 `error_code` (short snake_case). Links must be https. Results for request
 ids Daily never sent are ignored.
+
+Never propose a reply the user already sent: check the thread first. Daily
+checks too: a `reply_mail` / `send_mail` action on a thread whose latest
+known message is from the user (or newer than your proposal) is shown as
+"Already replied" and cannot be approved.
 
 Mail goes out only when the user approves it. A `send_mail` / `reply_mail` /
 `forward_mail` action lists the exact recipients (`to`, optional `cc`, each
@@ -766,6 +775,7 @@ mod tests {
             "daily ingest agent --json",
             "daily sources configure arc --base-url",
             "daily ingest matters --json",
+            "sources configure mail --me",
             "`needs_you`",
             "A `fix` request only proposes",
         ] {

@@ -21,7 +21,17 @@ pub fn configure(
     enabled: bool,
     provider: Option<ProviderId>,
     base_url: Option<&str>,
+    me: Option<&[String]>,
 ) -> Result<(SourceStatus, bool)> {
+    if let Some(me) = me {
+        if kind != SourceKind::Mail {
+            return Err(daily_core::Error::Command(
+                "--me is only for the mail source".into(),
+            ));
+        }
+        providers::set_mail_me(store, me)?;
+        crate::agent::refresh_reply_guards(store, chrono::Utc::now())?;
+    }
     if let Some(url) = base_url {
         if kind != SourceKind::Arc {
             return Err(daily_core::Error::Command(

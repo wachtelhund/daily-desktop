@@ -1285,6 +1285,30 @@ impl Store {
         Ok(())
     }
 
+    /// The newest known message of a mail thread (any mailbox), if any.
+    pub fn latest_in_thread(&self, thread_id: &str) -> Result<Option<MailItem>> {
+        let mut v: Vec<MailItem> = self.query(
+            "SELECT json FROM items WHERE kind = 'mail' AND json_extract(json, '$.thread_id') = ?1
+             ORDER BY ts DESC LIMIT 1",
+            [thread_id],
+            1,
+        )?;
+        Ok(v.pop())
+    }
+
+    /// Stored agent results received at or after `since` (unix seconds), as JSON.
+    pub fn agent_results_since(&self, since: i64) -> Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare_cached(
+                "SELECT json FROM agent_results WHERE received_at >= ?1
+                 ORDER BY received_at DESC LIMIT 500",
+            )
+            .map_err(st)?;
+        let rows = q.query_map([since], |r| r.get(0)).map_err(st)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(st)
+    }
+
     pub fn agent_result(&self, request_id: &str) -> Result<Option<String>> {
         self.conn
             .query_row(
