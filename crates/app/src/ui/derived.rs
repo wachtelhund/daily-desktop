@@ -362,6 +362,7 @@ pub struct Derived {
     mail_starred: Vec<u32>,
     pub events: Vec<EventRow>,
     /// Today's events by start time.
+    #[allow(dead_code)] // calendar day agenda
     pub today_events: Vec<u32>,
     /// Days that have at least one event (mini-month dots).
     pub event_days: std::collections::HashSet<NaiveDate>,
@@ -372,6 +373,73 @@ pub struct Derived {
     pub kpi: Kpis,
     pub palette: Vec<Entry>,
     pub week: Week,
+    /// Home: the ranked "Do next" list.
+    pub do_next: Vec<DoRow>,
+}
+
+/// One "Do next" row, display-ready.
+pub struct DoRow {
+    pub item: daily_core::rank::DoItem,
+    /// Where a click goes (None: no page for it yet, e.g. Arc before its view lands).
+    pub sel: Option<super::Sel>,
+    /// "12m ago", "in 10 min", "Due Fri 11 Dec".
+    pub when: String,
+}
+
+fn do_rows(snap: &Snapshot, now: DateTime<Local>) -> Vec<DoRow> {
+    use daily_core::rank::DoKind;
+    let pos = |v: &[&str], id: &str| v.iter().position(|x| *x == id).map(|i| i as u32);
+    let mail_ids: Vec<&str> = snap.mail.iter().map(|m| m.id.as_str()).collect();
+    let event_ids: Vec<&str> = snap.events.iter().map(|e| e.id.as_str()).collect();
+    let pr_ids: Vec<&str> = snap.pull_requests.iter().map(|p| p.id.as_str()).collect();
+    let issue_ids: Vec<&str> = snap.issues.iter().map(|i| i.id.as_str()).collect();
+    daily_core::rank::do_next(snap, now.with_timezone(&chrono::Utc))
+        .into_iter()
+        .map(|item| {
+            let at = item.at.map(|t| t.with_timezone(&Local));
+            let (sel, when) = match item.kind {
+                DoKind::Mail => (
+                    pos(&mail_ids, &item.id).map(super::Sel::Mail),
+                    at.map(|t| ago(t, now)),
+                ),
+                DoKind::Event => (
+                    pos(&event_ids, &item.id).map(super::Sel::Event),
+                    at.map(|t| {
+                        let m = (t - now).num_minutes();
+                        if (0..60).contains(&m) {
+                            format!("in {m} min")
+                        } else {
+                            format!("{:02}:{:02}", t.hour(), t.minute())
+                        }
+                    }),
+                ),
+                DoKind::Pr => (
+                    pos(&pr_ids, &item.id).map(super::Sel::Pr),
+                    at.map(|t| ago(t, now)),
+                ),
+                DoKind::Issue => (
+                    pos(&issue_ids, &item.id).map(super::Sel::Issue),
+                    at.map(|t| ago(t, now)),
+                ),
+                DoKind::Arc => (
+                    None,
+                    at.map(|t| {
+                        format!(
+                            "Due {} {} {}",
+                            WEEKDAYS_SHORT[t.weekday().num_days_from_monday() as usize],
+                            t.day(),
+                            MONTHS_SHORT[t.month0() as usize]
+                        )
+                    }),
+                ),
+            };
+            DoRow {
+                item,
+                sel,
+                when: when.unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 impl Derived {
@@ -644,6 +712,7 @@ impl Derived {
             kpi,
             palette,
             week: week_layout(&snap.events, week_start),
+            do_next: do_rows(snap, now),
         }
     }
 

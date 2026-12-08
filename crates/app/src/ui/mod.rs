@@ -122,7 +122,7 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Overview",
+            Page::Overview => "Home",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
@@ -248,11 +248,12 @@ pub enum Message {
     Focus(bool),
 
     Select(Sel),
+    /// "Fix" on a Do-next item: hand it to the user's agent.
+    Fix(daily_core::rank::DoKind, String),
     /// Go to the item's page and select it.
     Show(Sel),
     Open(Sel),
     CopyLink(Sel),
-    BriefOpen(usize),
 
     MailFilter(MailFilter),
     MailScrolled(vlist::Scroll),
@@ -818,6 +819,17 @@ impl App {
             }
 
             Message::Select(s) => return self.select(s),
+            Message::Fix(kind, id) => {
+                // Until the agent webhook lands (daily-link), Fix opens the
+                // "Let AI fix it" sheet on the item.
+                let sel = self
+                    .derived
+                    .do_next
+                    .iter()
+                    .find(|r| r.item.kind == kind && r.item.id == id)
+                    .and_then(|r| r.sel);
+                return self.open_ai(sel);
+            }
             Message::Show(s) => {
                 return self.run_target(match s {
                     Sel::Mail(i) => Target::Mail(i),
@@ -834,17 +846,6 @@ impl App {
             Message::CopyLink(s) => {
                 if let Some(u) = self.url(s).map(str::to_owned) {
                     return self.copy(u);
-                }
-            }
-            Message::BriefOpen(i) => {
-                let item = self
-                    .snap
-                    .brief
-                    .as_ref()
-                    .and_then(|b| b.priorities.get(i))
-                    .and_then(|p| p.item.clone());
-                if let Some(s) = item.and_then(|r| self.resolve(&r)) {
-                    return self.update(Message::Show(s));
                 }
             }
 
