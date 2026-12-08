@@ -479,7 +479,7 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     }
     let placeholder = match (s.mode, &s.focus) {
         (Mode::Draft, _) => "Anything the reply should say? Tone, dates, a yes or a no…",
-        (Mode::Plan, Some(_)) => "What do you want done with this?",
+        (Mode::Plan, Some(_)) => "Tell your agent what to do…",
         (Mode::Plan, None) => "Ask for anything: “clear my review queue”, “what can wait?”…",
     };
     c = c.push(

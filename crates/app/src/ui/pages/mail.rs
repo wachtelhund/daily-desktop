@@ -5,7 +5,7 @@
 //! - Thread: subject, earlier messages in the thread (collapsed), the message.
 //! - AI insight: priority badge, why it matters, the reply-draft editor.
 //!
-//! Daily never sends mail; the draft is copied into the user's mail client.
+//! Mail is sent only when the user approves it (through the agent).
 
 use super::mail_body::{Rendered, Seg};
 use super::{avatar, dec, dot_soft, empty_state, fit, hline, label, priority_badge};
@@ -469,6 +469,9 @@ fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
     let mut tags = row![container(tags.wrap().vertical_spacing(space::XS)).width(Length::Fill)]
         .spacing(space::SM)
         .align_y(Alignment::Start);
+    if let Some(i) = selected(app) {
+        tags = tags.push(super::act_button(Message::ActFor(Sel::Mail(i as u32))));
+    }
     if !m.unread {
         tags = tags.push(
             button(
@@ -775,6 +778,7 @@ fn draft_section(app: &App, i: usize) -> Element<'_, Message> {
                 (!app.draft.is_empty()).then_some(Message::CopyDraft)
             ),
             iced::widget::space::horizontal(),
+            super::act_button(Message::ActFor(Sel::Mail(i as u32))),
             crate::ui::fix::button(Message::FixFor(FixSubject::Item(Sel::Mail(i as u32)))),
             crate::ui::widgets::primary(ask, (!drafting).then_some(Message::AgentDraft)),
         ]
@@ -783,9 +787,9 @@ fn draft_section(app: &App, i: usize) -> Element<'_, Message> {
     );
     c.push(
         muted(if !app.agent_missing {
-            "Your agent drafts; Daily never sends mail. Copy the draft into your mail client."
+            "Sends only when you approve. Or copy the draft into your mail client."
         } else {
-            "Connect your agent in ~/.daily/agent.json to get drafts. Daily never sends mail."
+            "Connect your agent in ~/.daily/agent.json to get drafts. Sends only when you approve."
         })
         .size(size::CAPTION),
     )

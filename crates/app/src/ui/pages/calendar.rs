@@ -10,7 +10,7 @@ use super::{dec, dot, empty_state, fit, fit_owned, hline, label};
 use crate::jobs;
 use crate::theme::{self, color, layout, size, size_extra, space};
 use crate::ui::derived::{MONTHS_LONG, Placed, Week, monday_of};
-use crate::ui::widgets::{ai_button, ghost, mono, muted, pill};
+use crate::ui::widgets::{ghost, mono, muted, pill};
 use crate::ui::{App, Message, Sel};
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
 use daily_core::{Attendance, CalendarEvent};
@@ -619,9 +619,14 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
     if e.end.with_timezone(&Local) < app.now {
         c = c.push(muted("This already happened."));
     }
-    let mut actions = row![ai_button(Message::AiFor(Sel::Event(i as u32)))]
-        .spacing(space::SM)
-        .align_y(Alignment::Center);
+    let mut actions = row![
+        super::act_button(Message::ActFor(Sel::Event(i as u32))),
+        crate::ui::fix::button(Message::FixFor(crate::ui::FixSubject::Item(Sel::Event(
+            i as u32
+        )))),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
     if e.video_url.as_deref().is_some_and(jobs::is_openable) {
         actions = actions.push(ghost("Join meeting", Some(Message::OpenVideo(i as u32))));
     }

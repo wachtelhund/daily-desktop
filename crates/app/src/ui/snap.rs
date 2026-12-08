@@ -109,6 +109,19 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "mail-act",
+            "Act on a mail: the prompt box with the mail attached",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+                let _ = a.update(Message::ActFor(Sel::Mail(0)));
+            }),
+        ),
+        (
             "mail-draft-pending",
             "Reply draft requested from the user's agent: drafting card with sweep",
             with(demo_app(demo::snapshot()), |a| {
