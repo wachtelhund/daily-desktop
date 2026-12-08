@@ -13,7 +13,8 @@
 //! - Runs only when inputs changed (mail, events, PRs, issues), so an idle day
 //!   costs no `claude` calls. Its own writes do not re-trigger it.
 //! - A missing or logged-out `claude` becomes the source status
-//!   "setup needed: claude …", which `daily status` shows to the agent.
+//!   the source state `setup_needed` (tool `claude`, with a one-line fix),
+//!   which `daily status` shows to the agent.
 //! - Answers are cached in the store's kv table, a few per job kind (bounded).
 
 use super::{Ctx, SyncTask};
@@ -22,6 +23,7 @@ use daily_ai::{
     AiCache, AiError, AiRunner, ClaudeCli, Context, FixtureAi, Job, JobEvent, JobHandle, JobOutput,
     RunCtl,
 };
+use daily_ai::{event_inputs, mail_inputs};
 use daily_core::{Error, ItemRef, MailItem, Result, Snapshot, SourceKind, SyncEvent};
 use daily_store::{Change, Changes, Collection, Store};
 use std::sync::mpsc::Receiver;
@@ -41,7 +43,8 @@ const IDLE_INTERVAL: Duration = Duration::from_secs(60);
 /// How often finished background jobs are collected.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Source status message when the CLI is missing or not logged in.
-pub const SETUP_MESSAGE: &str = "setup needed: claude (install Claude Code, run `claude` once and log in, then `daily sync ai`)";
+pub const SETUP_HINT: &str =
+    "install Claude Code, run `claude` once and sign in, then run `daily sync ai`";
 /// Cached answers kept per job kind.
 const CACHE_PER_JOB: usize = 16;
 
@@ -97,7 +100,10 @@ fn claude_cli() -> ClaudeCli {
 /// AI errors as the source status shows them.
 fn to_core(e: AiError) -> Error {
     match e {
-        AiError::SetupNeeded { .. } => Error::Command(SETUP_MESSAGE.into()),
+        AiError::SetupNeeded { tool } => Error::SetupNeeded {
+            tool: tool.into(),
+            hint: SETUP_HINT.into(),
+        },
         other => other.into(),
     }
 }
@@ -154,7 +160,7 @@ impl AiTask {
         self.more_mail = todo.len() > PRIORITIZE_MAX;
         if !todo.is_empty() {
             jobs.push(Job::Prioritize {
-                mail: todo.into_iter().take(PRIORITIZE_MAX).collect(),
+                mail: mail_inputs(&todo[..todo.len().min(PRIORITIZE_MAX)]),
             });
         }
         if self.input_dirty {
@@ -166,8 +172,8 @@ impl AiTask {
             self.brief_stale = false;
             jobs.push(Job::DayOverview {
                 ctx: Context {
-                    mail: snap.mail.clone(),
-                    events: snap.events.clone(),
+                    mail: mail_inputs(&snap.mail),
+                    events: event_inputs(&snap.events),
                     pull_requests: snap.pull_requests.clone(),
                     issues: snap.issues.clone(),
                     now,
@@ -437,6 +443,36 @@ mod tests {
         assert!(t.more_mail && t.wants_run(), "the rest follows next pass");
     }
 
+    /// The UI animates new arrivals: an incremental pass emits insights for
+    /// exactly the new mail ids (stable ids, nothing re-sent).
+    #[test]
+    fn insight_events_carry_only_new_ids() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.put_mail(&fixtures::mail()).unwrap();
+        let mut t = AiTask::new(Engine::Fixture, None);
+        let events = RefCell::new(Vec::new());
+        run_once(&mut t, &mut store, &events).unwrap();
+
+        let mut fresh = fixtures::mail().remove(0);
+        fresh.id = "fixture-mail-new".into();
+        let mut all = fixtures::mail();
+        all.push(fresh);
+        store.put_mail(&all).unwrap();
+        t.input_dirty = true;
+        events.borrow_mut().clear();
+        run_once(&mut t, &mut store, &events).unwrap();
+        let ids: Vec<ItemRef> = events
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                SyncEvent::Insights(v) => Some(v.iter().map(|i| i.item.clone())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(ids, [ItemRef::Mail("fixture-mail-new".into())]);
+    }
+
     #[test]
     fn brief_is_throttled() {
         let now = fixtures::now();
@@ -489,12 +525,12 @@ mod tests {
             std::fs::write(dir.join("prio"), env(json!({ "items": items }).to_string())).unwrap();
             std::fs::write(
                 dir.join("brief"),
-                env(r#"{"text":"Fejkad brief.","priorities":[]}"#.into()),
+                env(r#"{"text":"Fake brief.","priorities":[]}"#.into()),
             )
             .unwrap();
             let script = format!(
                 "#!/bin/sh\nD='{}'\nn=$(cat \"$D/count\" 2>/dev/null || echo 0); echo $((n+1)) > \"$D/count\"\n\
-                 {delay}\nif grep -q 'Bedöm hur viktigt' ; then cat \"$D/prio\"; else cat \"$D/brief\"; fi\n",
+                 {delay}\nif grep -q 'Rate how important' ; then cat \"$D/prio\"; else cat \"$D/brief\"; fi\n",
                 dir.display()
             );
             let p = dir.join("claude");
@@ -555,7 +591,7 @@ mod tests {
             store.count(Collection::Insights).unwrap(),
             fixtures::mail().len()
         );
-        assert_eq!(store.brief().unwrap().unwrap().text, "Fejkad brief.");
+        assert_eq!(store.brief().unwrap().unwrap().text, "Fake brief.");
         let ev = events.borrow();
         assert!(
             ev.iter()
@@ -596,16 +632,22 @@ mod tests {
             .into_iter()
             .find(|s| s.kind == SourceKind::Ai)
             .unwrap();
-        match ai.state {
-            SourceState::Error { message } => {
-                assert!(message.contains("setup needed: claude"), "{message}")
+        match &ai.state {
+            SourceState::SetupNeeded { tool, hint } => {
+                assert_eq!(tool, "claude");
+                assert_eq!(hint, SETUP_HINT);
             }
             s => panic!("{s:?}"),
         }
+        assert!(ai.state.needs_action());
         // Shown to the agent by `daily status`.
         let status =
             crate::runtime::status_json(&store, &daily_updater::UpdateState::Idle, false).unwrap();
-        assert!(status.to_string().contains("setup needed: claude"));
+        let status = status.to_string();
+        assert!(
+            status.contains("setup_needed") && status.contains(SETUP_HINT),
+            "{status}"
+        );
     }
 
     #[test]

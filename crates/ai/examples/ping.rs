@@ -3,11 +3,12 @@
 //! ```sh
 //! cargo run -p daily-ai --example ping                 # version + tiny ping
 //! cargo run -p daily-ai --example ping -- --jobs       # + prioritise fictional fixture mail
+//! cargo run -p daily-ai --example ping -- --swedish    # fictional Swedish mail -> English output
 //! cargo run -p daily-ai --example ping -- --model sonnet
 //! ```
 //!
 //! Prints only the CLI version, a short ping reply, counts and timings. It sends
-//! no real user data: `--jobs` uses the fabricated fixtures from `daily-core`.
+//! no real user data: `--jobs` and `--swedish` use fabricated fixtures.
 
 use daily_ai::{ClaudeCli, Job, JobEvent, JobOutput, parse::truncate_chars};
 use std::time::Instant;
@@ -30,7 +31,7 @@ fn main() {
     }
 
     let t = Instant::now();
-    match cli.ask("Svara exakt med ett ord: pong") {
+    match cli.ask("Reply with exactly one word: pong") {
         Ok(r) => println!(
             "ping ({model}): {:?} in {} ms",
             truncate_chars(r.trim(), 40),
@@ -46,7 +47,9 @@ fn main() {
         let mail = daily_core::fixtures::mail();
         let runner = daily_ai::AiRunner::new(cli, 2, None);
         let t = Instant::now();
-        let h = runner.submit(Job::Prioritize { mail: mail.clone() });
+        let h = runner.submit(Job::Prioritize {
+            mail: daily_ai::mail_inputs(&mail),
+        });
         match h.wait() {
             Ok(JobOutput::Priorities(v)) => println!(
                 "prioritize: {}/{} fixture mails scored in {} ms",
@@ -59,8 +62,7 @@ fn main() {
 
         let t = Instant::now();
         let h = runner.submit(Job::DraftReply {
-            mail: mail[0].clone(),
-            body: mail[0].snippet.clone(),
+            mail: daily_ai::MailInput::from(&mail[0]),
             instructions: None,
         });
         let mut deltas = 0;
@@ -82,5 +84,49 @@ fn main() {
                 _ => {}
             }
         }
+    }
+
+    if args.iter().any(|a| a == "--swedish") {
+        swedish_smoke(daily_ai::ClaudeCli::default().with_model(model));
+    }
+}
+
+/// A fabricated Swedish email; every answer about it must be English.
+fn swedish_smoke(cli: daily_ai::ClaudeCli) {
+    use daily_ai::{MailInput, RunCtl, language::looks_non_english};
+    let mut mail = MailInput::from(&daily_core::fixtures::mail()[0]);
+    mail.subject = "Avtal f\u{f6}r pilotprojektet".into();
+    let mail = mail.with_body(
+        "Hej! Kan du titta p\u{e5} avtalet innan fredag? Vi beh\u{f6}ver ett svar den h\u{e4}r \
+         veckan, annars skjuts piloten upp. H\u{e4}lsningar, Anna",
+    );
+    let t = Instant::now();
+    match cli.run(
+        &Job::MailInsight { mail: mail.clone() },
+        &mut RunCtl::default(),
+    ) {
+        Ok(JobOutput::MailInsight(i)) => println!(
+            "insight ({} ms, english={}): {}",
+            t.elapsed().as_millis(),
+            !looks_non_english(&i.summary),
+            truncate_chars(&i.summary, 120)
+        ),
+        other => println!("insight: {other:?}"),
+    }
+    let t = Instant::now();
+    match cli.run(
+        &Job::DraftReply {
+            mail,
+            instructions: None,
+        },
+        &mut RunCtl::default(),
+    ) {
+        Ok(JobOutput::Draft(d)) => println!(
+            "draft ({} ms, english={}): {}",
+            t.elapsed().as_millis(),
+            !looks_non_english(&d),
+            truncate_chars(&d.replace('\n', " "), 120)
+        ),
+        other => println!("draft: {other:?}"),
     }
 }
