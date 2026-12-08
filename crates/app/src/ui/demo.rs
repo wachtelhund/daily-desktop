@@ -709,7 +709,7 @@ fn base_snapshot() -> Snapshot {
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
         arc: arc(),
-        matters: Vec::new(),
+        matters: matters(),
     }
 }
 
@@ -796,6 +796,27 @@ pub fn long_snapshot() -> Snapshot {
             p.title = format!("{} &amp; confirm the follow-ups with {LONG_NAME}", p.title);
         }
     }
+    // Matters: long titles, status, steps and labels with entities (the agent
+    // may send them raw).
+    if let Some(m) = s.matters.first_mut() {
+        m.title = format!(
+            "{} &amp; data-retention addendum &#39;v7&#39; for {LONG_NAME}",
+            m.title
+        );
+        m.status = format!("{} {}", m.status, LONG_SNIPPET);
+        m.blocking = m.blocking.as_ref().map(|b| {
+            format!("{b} &ndash; and the sub-processor list in annex B, which legal wants re-checked against the October DPA")
+        });
+        for st in &mut m.next_steps {
+            st.text = format!("{} &amp; copy {LONG_NAME} on the thread", st.text);
+        }
+        for src in &mut m.sources {
+            src.label = format!("{} &ndash; {LONG_NAME}", src.label);
+        }
+    }
+    if let Some(m) = s.matters.get_mut(1) {
+        m.waiting_on = Some(format!("Westbrook Grid (DSO) &amp; {LONG_NAME}"));
+    }
     s
 }
 
@@ -851,11 +872,100 @@ pub const MATTERS_JSON: &str = include_str!("../../fixtures/matters.json");
 /// Fabricated agent activity (requests with human titles and states).
 pub const ACTIVITY_JSON: &str = include_str!("../../fixtures/activity.json");
 
+/// The fixtures' "now"; their times move by (demo now - this).
+const FIXTURE_NOW: &str = "2026-12-08T08:00:00Z";
+
+fn fixture_shift() -> Duration {
+    let base = DateTime::parse_from_rfc3339(FIXTURE_NOW).expect("valid");
+    now().with_timezone(&Utc) - base.with_timezone(&Utc)
+}
+
+fn shift_time(v: &mut serde_json::Value, key: &str, by: Duration) {
+    if let Some(t) = v[key]
+        .as_str()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+    {
+        v[key] = serde_json::Value::String((t.with_timezone(&Utc) + by).to_rfc3339());
+    }
+}
+
+/// The demo matters (agent-ordered), from [`MATTERS_JSON`]: wire `progress`
+/// (0..1) and `due` (date or time) mapped onto the stored fields, times moved
+/// to the demo day.
+pub fn matters() -> Vec<daily_core::matters::Matter> {
+    let doc: serde_json::Value = serde_json::from_str(MATTERS_JSON).expect("fixture parses");
+    let by = fixture_shift();
+    let mut out: Vec<daily_core::matters::Matter> = doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if let Some(p) = m.get("progress").and_then(serde_json::Value::as_f64) {
+                m["progress_permille"] = ((p * 1000.0).round() as u16).into();
+            }
+            if let Some(o) = m.as_object_mut() {
+                o.remove("progress");
+            }
+            if let Some(d) = m["due"].as_str().map(str::to_owned) {
+                if let Ok(day) = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d") {
+                    let day = day + by;
+                    let t = Local
+                        .from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
+                        .single()
+                        .expect("local midnight")
+                        .with_timezone(&Utc);
+                    m["due"] = t.to_rfc3339().into();
+                    m["due_all_day"] = true.into();
+                } else {
+                    shift_time(&mut m, "due", by);
+                }
+            }
+            shift_time(&mut m, "updated_at", by);
+            serde_json::from_value(m).expect("fixture matter")
+        })
+        .collect();
+    daily_core::matters::sort_matters(&mut out);
+    out
+}
+
+/// The demo agent activity, from [`ACTIVITY_JSON`], times moved to the demo day.
+pub fn activity() -> Vec<daily_core::matters::ActivityEntry> {
+    let doc: serde_json::Value = serde_json::from_str(ACTIVITY_JSON).expect("fixture parses");
+    let by = fixture_shift();
+    doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|a| {
+            let mut a = a.clone();
+            shift_time(&mut a, "created_at", by);
+            shift_time(&mut a, "finished_at", by);
+            serde_json::from_value(a).expect("fixture activity")
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod fixture_contract {
     use super::{ACTIVITY_JSON, MATTERS_JSON};
     use serde_json::Value;
     use std::collections::HashSet;
+
+    #[test]
+    fn fixtures_load_into_the_stored_types() {
+        let m = super::matters();
+        assert_eq!(m.len(), 8);
+        assert_eq!(m[0].priority, 1, "agent order");
+        assert_eq!(m[1].progress_permille, Some(550));
+        assert!(m.iter().any(|x| x.due_all_day));
+        let a = super::activity();
+        assert_eq!(a.len(), 6);
+        assert!(
+            a.iter()
+                .all(|x| x.created_at <= super::now().with_timezone(&chrono::Utc))
+        );
+    }
 
     fn s<'a>(v: &'a Value, k: &str) -> &'a str {
         v[k].as_str()
