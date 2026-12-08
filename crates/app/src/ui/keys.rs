@@ -52,6 +52,7 @@ pub enum Go {
     Mail,
     Calendar,
     Github,
+    Ai,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,7 @@ impl Shortcuts {
                 K::Char('m') => Some(Action::Go(Go::Mail)),
                 K::Char('k') => Some(Action::Go(Go::Calendar)),
                 K::Char('p') => Some(Action::Go(Go::Github)),
+                K::Char('a') => Some(Action::Go(Go::Ai)),
                 // "g g" starts over.
                 K::Char('g') if !p.repeat => {
                     self.prefix_at = Some(now);

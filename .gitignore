@@ -19,3 +19,5 @@ BRIEF-*.md
 .config/
 .daily/
 .DS_Store
+# screenshots (scripts/snap.sh)
+/snap/

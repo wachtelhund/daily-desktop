@@ -13,7 +13,6 @@ crates/app/src/ui/mail.rs
 crates/app/src/ui/mod.rs
 crates/app/src/ui/overview.rs
 crates/app/src/ui/palette.rs
-crates/app/src/ui/widgets.rs
 crates/calendar/src/lib.rs
 crates/calendar/src/memory.rs
 crates/core/src/fixtures.rs

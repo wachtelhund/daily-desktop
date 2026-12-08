@@ -1,0 +1,608 @@
+//! Fabricated, realistic demo data for screenshots (`scripts/snap.sh`) and UI
+//! tests. Every person, company, repo and address here is invented
+//! (`example.com`); nothing comes from a real mailbox, calendar or GitHub.
+
+use chrono::{DateTime, Duration, Local, TimeZone, Utc};
+use daily_core::{
+    Attendance, Brief, BriefPriority, CalendarEvent, CiState, Insight, Issue, ItemRef, MailItem,
+    PrRole, Priority, PullRequest, Snapshot, SourceKind, SourceState, SourceStatus,
+};
+
+/// The fixed "now" of every screenshot: Tue 8 Dec 2026, 09:41 local time.
+pub fn now() -> DateTime<Local> {
+    Local
+        .with_ymd_and_hms(2026, 12, 8, 9, 41, 0)
+        .single()
+        .expect("valid local time")
+}
+
+fn at(day_offset: i64, h: u32, m: u32) -> DateTime<Utc> {
+    let d = now().date_naive() + Duration::days(day_offset);
+    Local
+        .from_local_datetime(&d.and_hms_opt(h, m, 0).expect("valid time"))
+        .single()
+        .expect("valid local time")
+        .with_timezone(&Utc)
+}
+
+fn mins_ago(m: i64) -> DateTime<Utc> {
+    now().with_timezone(&Utc) - Duration::minutes(m)
+}
+
+struct M {
+    from: &'static str,
+    subject: &'static str,
+    snippet: &'static str,
+    ago: i64,
+    unread: bool,
+    reply: bool,
+}
+
+const MAIL: &[M] = &[
+    M {
+        from: "Maya Chen",
+        subject: "Pilot contract: final redlines before Friday",
+        snippet: "Hi! Legal signed off on most of it, but clause 7.2 on data retention still needs your call before we send it back.",
+        ago: 18,
+        unread: true,
+        reply: true,
+    },
+    M {
+        from: "Jonas Berg",
+        subject: "Re: Q1 roadmap review",
+        snippet: "Thanks for the draft. Can we move the sync-engine work ahead of the billing revamp? Happy to discuss at 14:00.",
+        ago: 42,
+        unread: true,
+        reply: true,
+    },
+    M {
+        from: "Priya Natarajan",
+        subject: "Invoice #4471 overdue",
+        snippet: "Friendly reminder that invoice #4471 for the November hosting is now 12 days overdue. Could you confirm a payment date?",
+        ago: 95,
+        unread: true,
+        reply: true,
+    },
+    M {
+        from: "Northwind Status",
+        subject: "Weekly uptime report: 99.98 %",
+        snippet: "All systems operational. One brief latency spike on Thursday 02:14 UTC, auto-resolved in 3 minutes.",
+        ago: 130,
+        unread: false,
+        reply: false,
+    },
+    M {
+        from: "Leo Fischer",
+        subject: "Lunch on Thursday?",
+        snippet: "Are you around on Thursday? There is a new ramen place next to the office I have been meaning to try.",
+        ago: 210,
+        unread: false,
+        reply: true,
+    },
+    M {
+        from: "Sofia Alvarez",
+        subject: "Design review notes – onboarding flow",
+        snippet: "Attached are the notes from yesterday. The biggest open question is whether we keep the 3-step wizard.",
+        ago: 320,
+        unread: true,
+        reply: false,
+    },
+    M {
+        from: "GitHub",
+        subject: "[acme/daily] Review requested on #212",
+        snippet: "octo-amy requested your review on 'Stream mail sync in pages of 500'.",
+        ago: 400,
+        unread: false,
+        reply: false,
+    },
+    M {
+        from: "Hannah Okafor",
+        subject: "Offer letter – Senior Rust Engineer",
+        snippet: "We would love to move forward. Could you review the attached offer before I send it to the candidate tomorrow?",
+        ago: 610,
+        unread: true,
+        reply: true,
+    },
+    M {
+        from: "Travel Desk",
+        subject: "Your trip to Berlin is confirmed",
+        snippet: "Flight AC 812 departs Monday 07:05. Hotel check-in from 15:00. Your itinerary is attached.",
+        ago: 900,
+        unread: false,
+        reply: false,
+    },
+    M {
+        from: "Tom Lindqvist",
+        subject: "Customer escalation: export timeouts",
+        snippet: "Two enterprise customers report CSV exports timing out above 50k rows. Can someone from platform take a look today?",
+        ago: 1300,
+        unread: false,
+        reply: true,
+    },
+    M {
+        from: "Figma",
+        subject: "Sofia mentioned you in Daily v2",
+        snippet: "\"@you does this sidebar density work for the 13-inch layout?\"",
+        ago: 1500,
+        unread: false,
+        reply: false,
+    },
+    M {
+        from: "Nadia Rahman",
+        subject: "Board deck – numbers check",
+        snippet: "Could you sanity-check the ARR bridge on slide 6? Finance updated the churn figures this morning.",
+        ago: 2900,
+        unread: false,
+        reply: true,
+    },
+    M {
+        from: "Stripe",
+        subject: "Your December payout is on its way",
+        snippet: "A payout of $18,240.55 is expected to arrive in your bank account on 10 Dec.",
+        ago: 3100,
+        unread: false,
+        reply: false,
+    },
+    M {
+        from: "Erik Sandberg",
+        subject: "Conference talk accepted",
+        snippet: "Great news – your talk 'Local-first apps in Rust' was accepted for RustNation. Please confirm by 15 Dec.",
+        ago: 4400,
+        unread: false,
+        reply: true,
+    },
+];
+
+pub fn mail() -> Vec<MailItem> {
+    MAIL.iter()
+        .enumerate()
+        .map(|(i, m)| MailItem {
+            id: format!("demo-mail-{i}"),
+            thread_id: Some(format!("demo-thread-{i}")),
+            from_name: m.from.to_owned(),
+            from_addr: format!(
+                "{}@example.com",
+                m.from.to_lowercase().replace([' ', '–'], ".")
+            ),
+            subject: m.subject.to_owned(),
+            snippet: m.snippet.to_owned(),
+            received: mins_ago(m.ago),
+            unread: m.unread,
+            flagged: i == 0,
+            needs_reply: m.reply,
+            mailbox: "INBOX".to_owned(),
+        })
+        .collect()
+}
+
+pub fn events() -> Vec<CalendarEvent> {
+    #[allow(clippy::type_complexity)]
+    let spec: &[(i64, u32, u32, i64, &str, &str, Attendance, Option<&str>)] = &[
+        (
+            0,
+            9,
+            0,
+            15,
+            "Daily standup",
+            "Work",
+            Attendance::Accepted,
+            Some("https://meet.example.com/standup"),
+        ),
+        (
+            0,
+            10,
+            30,
+            60,
+            "Pilot kickoff with Northwind",
+            "Work",
+            Attendance::NeedsAction,
+            Some("https://meet.example.com/northwind"),
+        ),
+        (
+            0,
+            12,
+            0,
+            45,
+            "Lunch with Leo",
+            "Personal",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            0,
+            14,
+            0,
+            60,
+            "Q1 roadmap review",
+            "Work",
+            Attendance::Organizer,
+            Some("https://meet.example.com/roadmap"),
+        ),
+        (
+            0,
+            14,
+            30,
+            30,
+            "1:1 Sofia",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            0,
+            16,
+            0,
+            90,
+            "Focus: sync engine",
+            "Focus",
+            Attendance::Organizer,
+            None,
+        ),
+        (
+            -1,
+            9,
+            0,
+            15,
+            "Daily standup",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            -1,
+            13,
+            0,
+            60,
+            "Design review – onboarding",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            1,
+            9,
+            0,
+            15,
+            "Daily standup",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            1,
+            11,
+            0,
+            30,
+            "Customer call: Contoso",
+            "Work",
+            Attendance::Tentative,
+            Some("https://meet.example.com/contoso"),
+        ),
+        (
+            1,
+            15,
+            0,
+            120,
+            "Hiring loop – Rust engineer",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            2,
+            9,
+            0,
+            15,
+            "Daily standup",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+        (
+            2,
+            12,
+            0,
+            60,
+            "Ramen with Leo",
+            "Personal",
+            Attendance::Tentative,
+            None,
+        ),
+        (
+            2,
+            17,
+            30,
+            60,
+            "Gym",
+            "Personal",
+            Attendance::Organizer,
+            None,
+        ),
+        (
+            3,
+            10,
+            0,
+            90,
+            "Board deck dry run",
+            "Work",
+            Attendance::NeedsAction,
+            None,
+        ),
+        (
+            4,
+            8,
+            0,
+            60,
+            "Planning: sprint 51",
+            "Work",
+            Attendance::Accepted,
+            None,
+        ),
+    ];
+    let mut v: Vec<CalendarEvent> = spec
+        .iter()
+        .enumerate()
+        .map(|(i, &(d, h, m, len, title, cal, ref att, url))| {
+            let start = at(d, h, m);
+            CalendarEvent {
+                id: format!("demo-event-{i}"),
+                calendar: cal.to_owned(),
+                title: title.to_owned(),
+                start,
+                end: start + Duration::minutes(len),
+                all_day: false,
+                location: (cal == "Work" && url.is_none())
+                    .then(|| "Room Nebula, 4th floor".to_owned()),
+                video_url: url.map(str::to_owned),
+                attendance: att.clone(),
+            }
+        })
+        .collect();
+    let start = at(5, 0, 0);
+    v.push(CalendarEvent {
+        id: "demo-event-allday".to_owned(),
+        calendar: "Personal".to_owned(),
+        title: "Berlin trip".to_owned(),
+        start,
+        end: start + Duration::days(2),
+        all_day: true,
+        location: Some("Berlin".to_owned()),
+        video_url: None,
+        attendance: Attendance::Organizer,
+    });
+    v.sort_by_key(|e| e.start);
+    v
+}
+
+pub fn pull_requests() -> Vec<PullRequest> {
+    let pr = |n: u64,
+              repo: &str,
+              title: &str,
+              author: &str,
+              role: PrRole,
+              ci: CiState,
+              ago: i64,
+              draft: bool| PullRequest {
+        id: format!("{repo}#{n}"),
+        repo: repo.to_owned(),
+        number: n,
+        title: title.to_owned(),
+        author: author.to_owned(),
+        url: format!("https://github.com/{repo}/pull/{n}"),
+        role,
+        draft,
+        ci,
+        updated: mins_ago(ago),
+    };
+    vec![
+        pr(
+            212,
+            "acme/daily",
+            "Stream mail sync in pages of 500",
+            "octo-amy",
+            PrRole::ReviewRequested,
+            CiState::Passing,
+            35,
+            false,
+        ),
+        pr(
+            208,
+            "acme/daily",
+            "Calendar: render recurring all-day events",
+            "devon-k",
+            PrRole::ReviewRequested,
+            CiState::Pending,
+            140,
+            false,
+        ),
+        pr(
+            87,
+            "acme/infra",
+            "Bump Postgres to 17.2 in staging",
+            "renovate-bot",
+            PrRole::ReviewRequested,
+            CiState::Failing,
+            380,
+            false,
+        ),
+        pr(
+            215,
+            "acme/daily",
+            "Command palette fuzzy ranking",
+            "you",
+            PrRole::Authored,
+            CiState::Passing,
+            20,
+            false,
+        ),
+        pr(
+            214,
+            "acme/daily",
+            "Self-update: verify minisign signature",
+            "you",
+            PrRole::Authored,
+            CiState::Failing,
+            95,
+            false,
+        ),
+        pr(
+            31,
+            "acme/website",
+            "New pricing page copy",
+            "you",
+            PrRole::Authored,
+            CiState::None,
+            1800,
+            true,
+        ),
+    ]
+}
+
+pub fn issues() -> Vec<Issue> {
+    let issue = |n: u64, repo: &str, title: &str, labels: &[&str], ago: i64| Issue {
+        id: format!("{repo}#{n}"),
+        repo: repo.to_owned(),
+        number: n,
+        title: title.to_owned(),
+        url: format!("https://github.com/{repo}/issues/{n}"),
+        labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+        updated: mins_ago(ago),
+    };
+    vec![
+        issue(
+            198,
+            "acme/daily",
+            "Crash when the calendar has no events this week",
+            &["bug", "p1"],
+            60,
+        ),
+        issue(
+            190,
+            "acme/daily",
+            "Export timeouts above 50k rows",
+            &["bug", "customer"],
+            400,
+        ),
+        issue(
+            176,
+            "acme/daily",
+            "Keyboard shortcut to snooze mail",
+            &["enhancement"],
+            2600,
+        ),
+        issue(
+            44,
+            "acme/infra",
+            "Rotate staging TLS certificates",
+            &["ops"],
+            5000,
+        ),
+    ]
+}
+
+pub fn insights() -> Vec<Insight> {
+    let ins = |i: usize, p: Priority, why: &str, draft: Option<&str>| Insight {
+        item: ItemRef::Mail(format!("demo-mail-{i}")),
+        priority: p,
+        why: why.to_owned(),
+        draft: draft.map(str::to_owned),
+        created: mins_ago(5),
+    };
+    vec![
+        ins(
+            0,
+            Priority::Urgent,
+            "Contract must be signed by Friday; legal is waiting on your decision on clause 7.2.",
+            Some(
+                "Hi Maya,\n\nThanks for pushing this through legal. On 7.2, let's keep the 90-day retention and add deletion on request – that matches what we promised Northwind.\n\nI can sign on Thursday.\n\nBest,",
+            ),
+        ),
+        ins(
+            1,
+            Priority::High,
+            "Roadmap decision needed before the 14:00 review today.",
+            Some(
+                "Hi Jonas,\n\nAgreed – the sync engine unblocks two customer pilots, so let's move it ahead of billing. I'll update the doc before 14:00.",
+            ),
+        ),
+        ins(
+            2,
+            Priority::High,
+            "Overdue payment; vendor may suspend hosting.",
+            None,
+        ),
+        ins(
+            7,
+            Priority::High,
+            "Candidate is waiting; offer goes out tomorrow.",
+            None,
+        ),
+        ins(
+            9,
+            Priority::Normal,
+            "Customer escalation, but platform team is already on it.",
+            None,
+        ),
+        ins(
+            4,
+            Priority::Low,
+            "Social, no deadline.",
+            Some("Sounds great – Thursday 12:00 works for me!"),
+        ),
+    ]
+}
+
+pub fn brief() -> Brief {
+    Brief {
+        text: "Three things need you before lunch: Maya's contract redlines, Jonas's roadmap question ahead of the 14:00 review, and an overdue invoice. Two PRs wait for your review; CI is red on your self-update PR.".to_owned(),
+        priorities: vec![
+            BriefPriority {
+                title: "Decide on clause 7.2 for the Northwind pilot".to_owned(),
+                why: Some("Contract due Friday".to_owned()),
+                item: Some(ItemRef::Mail("demo-mail-0".to_owned())),
+            },
+            BriefPriority {
+                title: "Answer Jonas before the roadmap review".to_owned(),
+                why: Some("Meeting at 14:00".to_owned()),
+                item: Some(ItemRef::Mail("demo-mail-1".to_owned())),
+            },
+            BriefPriority {
+                title: "Review \"Stream mail sync in pages of 500\"".to_owned(),
+                why: Some("CI green, requested 35 min ago".to_owned()),
+                item: Some(ItemRef::PullRequest("acme/daily#212".to_owned())),
+            },
+        ],
+        created: mins_ago(6),
+    }
+}
+
+pub fn sources(state: impl Fn(SourceKind) -> SourceState) -> Vec<SourceStatus> {
+    SourceKind::ALL
+        .iter()
+        .map(|&k| SourceStatus {
+            kind: k,
+            enabled: true,
+            state: state(k),
+            last_sync: Some(mins_ago(2)),
+            item_count: match k {
+                SourceKind::Mail => MAIL.len() as u32,
+                SourceKind::Calendar => 17,
+                SourceKind::Github => 10,
+                SourceKind::Ai => 6,
+            },
+        })
+        .collect()
+}
+
+pub fn snapshot() -> Snapshot {
+    Snapshot {
+        setup_complete: true,
+        mail: mail(),
+        events: events(),
+        pull_requests: pull_requests(),
+        issues: issues(),
+        insights: insights(),
+        brief: Some(brief()),
+        sources: sources(|_| SourceState::Ok),
+    }
+}

@@ -415,6 +415,26 @@ Rules:
 - Contrast: a unit test checks that every text token used on every surface reaches at least 4.5:1 (WCAG AA).
   Violet is never used as text.
 
+## UI shell and page convention (v0.2.0)
+
+`ui/shell.rs` draws the sidebar (logo, Overview / Mail / Calendar / GitHub / AI,
+source dots, update pill, version), the top bar (search / palette trigger with
+the Cmd+K hint, sync indicator) and the content area. A page is a module under
+`crates/app/src/ui/` with two functions, wired in `ui/page.rs::parts`:
+
+- `header(app) -> Option<page::Header>`: title, subtitle, optional actions. With
+  a header the shell renders the standard page header and a centred, scrolling
+  content column (max `layout::CONTENT_MAX`). `None` = full-bleed page (3-pane
+  mail, week grid) that draws its own chrome.
+- `view(app) -> Element<Message>`: the body.
+
+Page state lives on `App`, page messages are `Message` variants. Bodies are
+built from `ui/widgets.rs` (panel/section with gradient edge, label, stat,
+dot, pill, buttons, rows, skeletons) and theme tokens only; no ad-hoc colours.
+To add a page: add a `Page` variant (label, icon, shortcut), a module with
+`header`/`view`, and one line in `page::parts`. `scripts/snap.sh` renders every
+screen headlessly to `snap/` (see `ui/snap.rs`).
+
 ## Self-update (milestone 1)
 
 Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sources/verify, `local.rs`,
