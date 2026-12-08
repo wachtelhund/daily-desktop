@@ -166,7 +166,8 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Go to",
         &[
-            ("g o", "Overview"),
+            ("g o", "Ongoing"),
+            ("g d", "Do next"),
             ("g m", "Mail"),
             ("g k", "Calendar"),
             ("g p", "GitHub"),

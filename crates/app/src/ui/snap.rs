@@ -216,6 +216,34 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             demo_app(first_run.clone()),
         ),
         (
+            "ongoing-home",
+            "Ongoing (home): agent matters with status, steps and Do it for me",
+            demo_app(demo::snapshot()),
+        ),
+        (
+            "matter-detail",
+            "A matter: full next steps, Do it preview, Sources collapsed",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.update(Message::OpenMatter(0));
+            }),
+        ),
+        (
+            "matter-detail-sources-open",
+            "A matter with the Sources chips shown",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.update(Message::OpenMatter(0));
+                let _ = a.update(Message::ToggleSources);
+            }),
+        ),
+        (
+            "ongoing-empty",
+            "Ongoing before the agent has pushed any matters",
+            with(demo_app(demo::snapshot()), |a| {
+                a.snap.matters.clear();
+                a.rebuild();
+            }),
+        ),
+        (
             "first-run-clicked",
             "After the click: open-agent actions and the webhook hint",
             with(demo_app(first_run.clone()), |a| {
@@ -229,7 +257,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "home-do-next",
-            "Do next: ranked across all sources, agent activity rail",
+            "Do next: ranked items across all sources, agent activity rail",
             with(demo_app(demo::snapshot()), |a| a.page = Page::Overview),
         ),
         (
@@ -245,7 +273,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             "Sidebar: Ongoing + Activity, the Sources group expanded on Mail",
             with(demo_app(demo::snapshot()), |a| {
                 a.page = Page::Mail;
-                a.sources_open = true;
+                a.nav_sources_open = true;
             }),
         ),
         (

@@ -72,7 +72,13 @@ fn logo<'a>() -> Element<'a, Message> {
 fn nav_count(app: &App, p: Page) -> usize {
     let k = &app.derived.kpi;
     match p {
-        Page::Ongoing | Page::Activity | Page::Overview => 0,
+        Page::Ongoing => app
+            .snap
+            .matters
+            .iter()
+            .filter(|m| m.state != daily_core::matters::MatterState::Done)
+            .count(),
+        Page::Activity | Page::Overview => 0,
         Page::Mail => k.unread,
         Page::Calendar => k.meetings,
         Page::Github => k.reviews,
@@ -222,7 +228,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         nav = nav.push(nav_item(app, p, false));
     }
     // "Sources": the raw views behind the matters, collapsed by default.
-    let open = app.sources_open;
+    let open = app.nav_sources_open;
     nav = nav.push(Space::new().height(Length::Fixed(space::MD)));
     nav = nav.push(
         button(
@@ -238,7 +244,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .padding([space::XS, space::MD])
         .style(theme::button_link)
-        .on_press(Message::ToggleSources),
+        .on_press(Message::ToggleNavSources),
     );
     if open {
         for p in Page::SOURCES {

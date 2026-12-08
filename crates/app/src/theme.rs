@@ -162,6 +162,12 @@ pub mod layout {
     pub const EDGE: f32 = 1.0;
     /// Do-next source icon tile.
     pub const KIND_ICON: f32 = 28.0;
+    /// Matter progress bar height.
+    pub const PROGRESS_H: f32 = 4.0;
+    /// Next-step checkbox.
+    pub const CHECK: f32 = 18.0;
+    /// Empty-state copy width.
+    pub const EMPTY_W: f32 = 460.0;
     /// Do-next right-aligned time column.
     pub const WHEN_W: f32 = 104.0;
     /// First-run logo tile.
@@ -782,6 +788,28 @@ pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
 }
 
 /// The per-item "Fix" button: neon magenta outline; fills and glows on hover.
+/// Next-step checkbox: outlined; filled magenta with a glow when done.
+pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: done.then_some(Background::Color(color::MAGENTA)),
+        border: Border {
+            color: if done {
+                color::MAGENTA
+            } else {
+                color::BORDER_HOVER
+            },
+            width: 1.5,
+            radius: radius::SM.into(),
+        },
+        shadow: if done {
+            glow(color::MAGENTA, glow::ALPHA)
+        } else {
+            Shadow::default()
+        },
+        ..Default::default()
+    }
+}
+
 pub fn button_fix(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {

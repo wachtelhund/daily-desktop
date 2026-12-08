@@ -698,6 +698,39 @@ fn arc() -> Vec<daily_core::ArcItem> {
     v
 }
 
+/// Long-text worst cases for the Ongoing cards.
+fn long_matters() -> Vec<daily_core::matters::Matter> {
+    let mut v = matters();
+    // [0] Northwind contract (blocked): long title, status, blocking, steps, entities.
+    if let Some(m) = v.first_mut() {
+        m.title = "Northwind pilot contract &amp; data-retention addendum &#39;v7&#39;: final redlines, annex B sub-processors and the October DPA re-check".into();
+        m.status = format!(
+            "Legal at {LONG_NAME} is waiting on your call on clause 7.2 (data retention) &ndash; and on the &lt;annex B&gt; sub-processor list &ndash; before they can send the countersigned version back on Monday."
+        );
+        m.blocking = Some("Your decision on 90-day telemetry retention, deletion on request within 30 days, and whether derived analytics count as personal data".into());
+        m.phase = Some("Contract, second round of redlines after the DPA review".into());
+        if let Some(st) = m.next_steps.first_mut() {
+            st.text = format!(
+                "Decide on 90-day retention for raw telemetry &amp; tell {LONG_NAME} whether backups are in scope"
+            );
+        }
+        for src in &mut m.sources {
+            src.label = format!("{} &ndash; {LONG_NAME}", src.label);
+        }
+    }
+    // [1] Harbor Street grid (waiting): long waiting-on line.
+    if let Some(m) = v.get_mut(1) {
+        m.waiting_on = Some(format!(
+            "{LONG_NAME}, Westbrook Grid distribution system operator, connection desk"
+        ));
+    }
+    // [2] App release (blocked): long blocking line.
+    if let Some(m) = v.get_mut(2) {
+        m.blocking = Some("App review rejected build 2.4.1 twice: the login screen needs a working demo account and the privacy label must list crash diagnostics".into());
+    }
+    v
+}
+
 fn base_snapshot() -> Snapshot {
     Snapshot {
         setup_complete: true,
@@ -732,6 +765,7 @@ pub fn long_snapshot() -> Snapshot {
         "Re: Re: Re: Q1 roadmap review &ndash; can we move the sync-engine work ahead of the billing revamp &amp; the &#x27;quick wins&#x27; list?",
         "Invoice #4471 for November hosting is overdue (&amp;lt;b&amp;gt;second reminder&amp;lt;/b&amp;gt;) &mdash; action required",
     ];
+    s.matters = long_matters();
     if let Some(a) = s.arc.first_mut() {
         a.name = "Hillside 12 &amp; Hillside 14 combined battery, solar and heat-pump retrofit &ndash; phase&nbsp;two".to_owned();
         a.next_step = Some(format!(
@@ -795,27 +829,6 @@ pub fn long_snapshot() -> Snapshot {
         for p in &mut b.priorities {
             p.title = format!("{} &amp; confirm the follow-ups with {LONG_NAME}", p.title);
         }
-    }
-    // Matters: long titles, status, steps and labels with entities (the agent
-    // may send them raw).
-    if let Some(m) = s.matters.first_mut() {
-        m.title = format!(
-            "{} &amp; data-retention addendum &#39;v7&#39; for {LONG_NAME}",
-            m.title
-        );
-        m.status = format!("{} {}", m.status, LONG_SNIPPET);
-        m.blocking = m.blocking.as_ref().map(|b| {
-            format!("{b} &ndash; and the sub-processor list in annex B, which legal wants re-checked against the October DPA")
-        });
-        for st in &mut m.next_steps {
-            st.text = format!("{} &amp; copy {LONG_NAME} on the thread", st.text);
-        }
-        for src in &mut m.sources {
-            src.label = format!("{} &ndash; {LONG_NAME}", src.label);
-        }
-    }
-    if let Some(m) = s.matters.get_mut(1) {
-        m.waiting_on = Some(format!("Westbrook Grid (DSO) &amp; {LONG_NAME}"));
     }
     s
 }
