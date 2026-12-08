@@ -789,6 +789,7 @@ mod tests {
             expired: false,
             retried_as: None,
             retry_of: None,
+            warning: None,
         };
         // A fresh app (after a restart) gets the list back.
         let mut t = Tray::default();
