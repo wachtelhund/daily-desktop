@@ -92,8 +92,11 @@ pub struct Fix {
     pub target: Target,
     /// The item's title, for the card header.
     pub title: String,
-    /// For "Act": what the user asked the agent to do.
+    /// For "Act": what the user asked the agent to do; for "Do it for me"
+    /// on a step, the step.
     pub prompt: Option<String>,
+    /// Card label: FIX, ACT or DO IT FOR ME.
+    pub label: &'static str,
     pub since: Instant,
     pub state: State,
 }
@@ -131,6 +134,11 @@ pub enum Outgoing {
         target: Target,
         prompt: String,
     },
+    /// "Do it for me" on a matter or one of its steps.
+    DoIt {
+        request_id: String,
+        matter: daily_core::matters::MatterRef,
+    },
     /// A free question from the AI panel, optionally about an item.
     Ask {
         request_id: String,
@@ -146,7 +154,8 @@ impl Outgoing {
             | Outgoing::Approve { request_id, .. }
             | Outgoing::Dismiss { request_id, .. }
             | Outgoing::Ask { request_id, .. }
-            | Outgoing::Act { request_id, .. } => request_id,
+            | Outgoing::Act { request_id, .. }
+            | Outgoing::DoIt { request_id, .. } => request_id,
         }
     }
 
@@ -160,6 +169,10 @@ impl Outgoing {
                 prompt,
             },
             Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
+            Outgoing::DoIt { matter, .. } => Request::DoIt {
+                matter,
+                prompt: None,
+            },
             Outgoing::Act { target, prompt, .. } => Request::Act {
                 item: target,
                 prompt,
@@ -267,6 +280,7 @@ impl Fixes {
             target: target.clone(),
             title,
             prompt: None,
+            label: "FIX",
             since: now,
             state: State::Pending,
         });
@@ -274,6 +288,44 @@ impl Fixes {
             request_id,
             target,
             prompt: None,
+        })
+    }
+
+    /// "Do it for me" on a matter (or one step): a card, pending until the
+    /// agent answers (with a proposal, or straight to done).
+    pub fn do_it(
+        &mut self,
+        target: Target,
+        title: String,
+        step: Option<(String, String)>,
+        now: Instant,
+    ) -> Option<Outgoing> {
+        let step_id = step.as_ref().map(|s| s.0.clone());
+        let step_text = step.map(|s| s.1);
+        if self.list.iter().any(|f| {
+            f.target == target
+                && f.label == "DO IT FOR ME"
+                && f.prompt == step_text
+                && matches!(f.state, State::Pending)
+        }) {
+            return None;
+        }
+        let request_id = self.next_id();
+        self.list.push(Fix {
+            request_id: request_id.clone(),
+            target: target.clone(),
+            title,
+            prompt: step_text,
+            label: "DO IT FOR ME",
+            since: now,
+            state: State::Pending,
+        });
+        Some(Outgoing::DoIt {
+            request_id,
+            matter: daily_core::matters::MatterRef {
+                id: target.id,
+                step_id,
+            },
         })
     }
 
@@ -301,6 +353,7 @@ impl Fixes {
             target: c.target.clone(),
             title: c.title,
             prompt: Some(prompt.clone()),
+            label: "ACT",
             since: now,
             state: State::Pending,
         });
@@ -597,7 +650,7 @@ fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
         .style(theme::empty_ring(color::MAGENTA)),
         {
             let mut c = column![
-                text(if f.prompt.is_some() { "ACT" } else { "FIX" })
+                text(f.label)
                     .size(size::CAPTION)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::TEXT_MUTED),
@@ -909,6 +962,23 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
     )
 }
 
+/// The primary neon "Do it for me" button (matters, steps).
+#[allow(dead_code, reason = "used by the Ongoing matter cards (dd-ui)")]
+pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Message> {
+    iced::widget::button(
+        row![
+            text("▶").size(size::CAPTION),
+            text(label).size(size::SMALL).font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XS + space::XXS, space::LG])
+    .style(theme::button_primary)
+    .on_press(on_press)
+    .into()
+}
+
 /// The "Act" button for a row or a reader.
 pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
     iced::widget::button(
@@ -941,9 +1011,13 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                         .into()
                 ),
                 sweep(f.since, now),
-                text(format!("{agent} is looking into it…"))
-                    .size(size::BODY)
-                    .color(color::MAGENTA),
+                text(if f.label == "DO IT FOR ME" {
+                    format!("{agent} is on it…")
+                } else {
+                    format!("{agent} is looking into it…")
+                })
+                .size(size::BODY)
+                .color(color::MAGENTA),
                 muted("You will get a proposal here. Nothing happens until you approve it.")
                     .size(size::SMALL),
             ]

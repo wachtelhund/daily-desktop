@@ -347,6 +347,7 @@ fn push_result(
 ) {
     let r = daily_core::AgentResult {
         request_id: request_id.into(),
+        matter_id: None,
         kind,
         status,
         summary: summary.map(Into::into),
@@ -416,6 +417,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         a.fixes.apply(fix_update(&rid, false, 0));
         let mut r = daily_core::AgentResult {
             request_id: rid,
+            matter_id: None,
             kind: K::Fix,
             status: R::Done,
             summary: None,
@@ -446,6 +448,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             .unwrap_or_default();
         let mut f = daily_core::AgentResult {
             request_id: fid,
+            matter_id: None,
             kind: K::Fix,
             status: R::Failed,
             summary: None,
@@ -475,6 +478,45 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         let _ = a.update(Message::Tray(super::tray::Msg::Open));
     }
     a
+}
+
+/// A fabricated agent matter for the Do it screens.
+pub fn matter() -> daily_core::matters::Matter {
+    use daily_core::matters::{DoIt, Matter, MatterState, NextStep};
+    let step = |id: &str, text: &str, do_it: bool| NextStep {
+        id: id.into(),
+        text: text.into(),
+        done: false,
+        do_it,
+    };
+    Matter {
+        id: "m-harbor-grid".into(),
+        title: "Harbor Street battery: grid connection".into(),
+        status: "Waiting on the grid operator to confirm the meter swap date".into(),
+        state: MatterState::Waiting,
+        priority: 1,
+        phase: Some("Grid connection".into()),
+        progress_permille: Some(600),
+        blocking: None,
+        waiting_on: Some("Grid operator".into()),
+        next_steps: vec![
+            step("s1", "Confirm the installer can be on site Thursday", false),
+            step(
+                "s2",
+                "Send the signed connection form to the grid operator",
+                true,
+            ),
+        ],
+        do_it: Some(DoIt {
+            label: "Do it for me".into(),
+            preview: "Sends the signed form and asks for the meter swap date".into(),
+        }),
+        due: None,
+        due_all_day: false,
+        updated_at: chrono::Utc::now(),
+        sources: vec![],
+        tags: vec![],
+    }
 }
 
 /// The app with a fix for PR 0 at `stage` (None = still pending).
@@ -523,6 +565,16 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "tray-needs-you",
             "Activity tray: a proposal needs you, one failed",
             tray_app(true, true),
+        ),
+        (
+            "fix-do-it",
+            "Do it for me on a matter step: the agent is on it",
+            with(base(), |a| {
+                a.agent_name = Some("Master Chief".into());
+                a.snap.matters = vec![matter()];
+                let _ = a.update(Message::DoIt(0, Some(1)));
+                a.fixes.list[0].since -= std::time::Duration::from_secs(9);
+            }),
         ),
         (
             "act-compose",

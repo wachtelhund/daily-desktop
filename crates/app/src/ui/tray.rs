@@ -167,6 +167,60 @@ impl Tray {
         self.list.iter_mut().find(|e| e.request_id == id)
     }
 
+    /// Merge the persisted activity list (dd-link's outbox + results): it
+    /// survives restarts and knows titles and seen marks. Rows this session
+    /// already has keep what they reopen.
+    pub fn load(&mut self, entries: Vec<daily_core::matters::ActivityEntry>, now: Instant) {
+        use daily_core::matters::ActivityState as A;
+        let ago = |t: DateTime<Utc>| {
+            (Utc::now() - t)
+                .to_std()
+                .map_or(now, |d| now.checked_sub(d).unwrap_or(now))
+        };
+        for e in entries {
+            let state = match e.state {
+                A::Queued => State::Queued,
+                A::Sent => State::Sent,
+                A::Running => State::Running,
+                A::NeedsYou => State::NeedsYou,
+                A::Done => State::Done,
+                A::Failed => State::Failed,
+            };
+            let summary = e
+                .summary
+                .or_else(|| e.delivery_error.as_ref().map(|x| format!("Retrying: {x}")));
+            let unseen = !e.seen && (state.finished() || state == State::NeedsYou);
+            match self.list.iter_mut().find(|x| x.request_id == e.request_id) {
+                Some(x) => {
+                    x.state = state;
+                    if summary.is_some() {
+                        x.summary = summary;
+                    }
+                    if e.link.is_some() {
+                        x.link = e.link;
+                    }
+                    if state.finished() && x.finished.is_none() {
+                        x.finished = Some(e.finished_at.map_or(now, ago));
+                    }
+                    x.unseen = unseen;
+                }
+                None => self.list.push(Entry {
+                    request_id: e.request_id,
+                    title: e.title,
+                    kind: e.kind,
+                    created_at: e.created_at,
+                    since: ago(e.created_at),
+                    state,
+                    finished: e.finished_at.filter(|_| state.finished()).map(ago),
+                    summary,
+                    link: e.link,
+                    opens: Opens::Inline,
+                    unseen,
+                }),
+            }
+        }
+    }
+
     /// Delivery progress from the outbox.
     pub fn on_delivery(&mut self, id: &str, d: &AgentDelivery) {
         let Some(e) = self.find(id) else { return };
@@ -195,6 +249,7 @@ impl Tray {
                 .any(|a| a.status == daily_core::ActionStatus::Proposed)
         });
         let state = match r.status {
+            ResultStatus::NeedsYou => State::NeedsYou,
             ResultStatus::Pending => State::Sent,
             ResultStatus::Running => State::Running,
             ResultStatus::Failed | ResultStatus::Error => State::Failed,
@@ -280,6 +335,8 @@ fn kind_glyph(k: AgentKind) -> &'static str {
         AgentKind::Approve => "✓",
         AgentKind::Dismiss => "×",
         AgentKind::MarkRead | AgentKind::MarkUnread => "✉",
+        AgentKind::DoIt => "▶",
+        AgentKind::StepDone | AgentKind::StepUndone => "☑",
     }
 }
 
@@ -583,6 +640,7 @@ mod tests {
     fn result(id: &str, status: ResultStatus) -> AgentResult {
         AgentResult {
             request_id: id.into(),
+            matter_id: None,
             kind: AgentKind::Ask,
             status,
             summary: Some("ok".into()),
@@ -638,6 +696,45 @@ mod tests {
         assert_eq!(a.badge(), 0);
         a.prune(Instant::now() + KEEP + Duration::from_secs(1));
         assert!(a.list.is_empty());
+    }
+
+    #[test]
+    fn persisted_list_survives_restart_and_keeps_seen_marks() {
+        use daily_core::matters::{ActivityEntry, ActivityState as A};
+        let e = |id: &str, state: A, seen: bool| ActivityEntry {
+            request_id: id.into(),
+            title: format!("Request {id}"),
+            kind: AgentKind::Act,
+            created_at: Utc::now() - chrono::Duration::minutes(5),
+            state,
+            finished_at: Some(Utc::now() - chrono::Duration::minutes(1)),
+            delivery_error: None,
+            link: None,
+            summary: Some("Note added".into()),
+            item: None,
+            matter_id: None,
+            has_proposal: false,
+            seen,
+        };
+        // A fresh app (after a restart) gets the list back.
+        let mut t = Tray::default();
+        t.load(
+            vec![
+                e("a", A::Running, true),
+                e("b", A::Done, false),
+                e("c", A::Done, true),
+            ],
+            Instant::now(),
+        );
+        assert_eq!(t.list.len(), 3);
+        assert_eq!(t.list[0].state, State::Running);
+        assert!(t.list[0].since < Instant::now());
+        assert_eq!(t.badge(), 1);
+        // A later load updates in place.
+        t.load(vec![e("a", A::Done, false)], Instant::now());
+        assert_eq!(t.list.len(), 3);
+        assert_eq!(t.list[0].state, State::Done);
+        assert_eq!(t.badge(), 2);
     }
 
     #[test]
