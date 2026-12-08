@@ -698,6 +698,162 @@ fn arc() -> Vec<daily_core::ArcItem> {
     v
 }
 
+/// Fabricated agent matters (names and orgs invented), in push order.
+pub fn matters() -> Vec<daily_core::matters::Matter> {
+    use daily_core::matters::{
+        DoIt, Matter, MatterSource, MatterSourceType as T, MatterState as S, NextStep,
+    };
+    let step = |id: &str, text: &str, done: bool, do_it: bool| NextStep {
+        id: id.into(),
+        text: text.into(),
+        done,
+        do_it,
+    };
+    let src = |kind, r: &str, label: &str, url: Option<&str>| MatterSource {
+        kind,
+        reference: r.into(),
+        label: label.into(),
+        url: url.map(Into::into),
+    };
+    let base = |id: &str, prio: u32, state, title: &str, status: &str, mins_old: i64| Matter {
+        id: id.into(),
+        title: title.into(),
+        status: status.into(),
+        state,
+        priority: prio,
+        phase: None,
+        progress_permille: None,
+        blocking: None,
+        waiting_on: None,
+        next_steps: Vec::new(),
+        do_it: None,
+        due: None,
+        due_all_day: false,
+        updated_at: mins_ago(mins_old),
+        sources: Vec::new(),
+        tags: Vec::new(),
+    };
+    vec![
+        Matter {
+            phase: Some("Grid application".into()),
+            progress_permille: Some(450),
+            waiting_on: Some("Northgrid DSO (connection desk)".into()),
+            next_steps: vec![
+                step("s1", "Confirm the 2 MW export limit with the site owner", false, true),
+                step("s2", "Sign the revised single-line diagram", false, false),
+                step("s3", "Upload the signed diagram to the DSO portal", false, true),
+                step("s4", "Book the commissioning slot", false, false),
+            ],
+            do_it: Some(DoIt {
+                label: "Do it for me".into(),
+                preview: "Email the site owner at Hillside Logistics asking to confirm the 2 MW export limit, cc the DSO case handler, and note the answer on the Arc site.".into(),
+            }),
+            due: Some(at(3, 0, 0)),
+            due_all_day: true,
+            sources: vec![
+                src(T::Thread, "t-118", "DSO case thread (6)", Some("https://mail.example.invalid/t/118")),
+                src(T::Arc, "sites/hillside-12", "Hillside 12 site", Some("https://arc.example.invalid/sites/hillside-12")),
+                src(T::Issue, "acme/ops#41", "ops#41 export limit", Some("https://github.com/acme/ops/issues/41")),
+                src(T::Doc, "sld-v3", "Single-line diagram v3", None),
+                src(T::Discord, "grid-ops", "#grid-ops thread", None),
+            ],
+            tags: vec!["bess".into(), "grid".into()],
+            ..base("m-hillside-grid", 1, S::Waiting, "Hillside 12 battery: grid connection", "The DSO wants the export limit confirmed before it books the connection.", 35)
+        },
+        Matter {
+            phase: Some("Store review".into()),
+            progress_permille: Some(800),
+            blocking: Some("App review rejected build 2.4.1: login screen needs a demo account".into()),
+            next_steps: vec![
+                step("s1", "Create a reviewer demo account", false, true),
+                step("s2", "Reply in the review thread with the credentials", false, true),
+                step("s3", "Resubmit build 2.4.1", false, false),
+            ],
+            do_it: Some(DoIt {
+                label: "Do it for me".into(),
+                preview: "Create a demo account for the store reviewer, reply in the review thread with its credentials, and resubmit build 2.4.1.".into(),
+            }),
+            sources: vec![
+                src(T::Mail, "rev-22", "Store review notice", None),
+                src(T::Pr, "acme/app#212", "app#212 demo login", Some("https://github.com/acme/app/pull/212")),
+            ],
+            tags: vec!["app".into()],
+            ..base("m-app-release", 2, S::Blocked, "App 2.4 release", "Blocked on store review; the fix is small and ready.", 90)
+        },
+        Matter {
+            phase: Some("Quote".into()),
+            progress_permille: Some(600),
+            next_steps: vec![
+                step("s1", "Approve the discount (8%)", false, false),
+                step("s2", "Send the quote to Northwind Facilities", false, true),
+            ],
+            do_it: Some(DoIt {
+                label: "Send the quote".into(),
+                preview: "Send quote Q-2291 (2 x 250 kWh, 8% discount) to the buyer at Northwind Facilities with the usual cover note.".into(),
+            }),
+            due: Some(at(1, 0, 0)),
+            due_all_day: true,
+            sources: vec![
+                src(T::Thread, "t-131", "Northwind thread (4)", None),
+                src(T::Doc, "q-2291", "Quote Q-2291 draft", None),
+            ],
+            tags: vec!["sales".into()],
+            ..base("m-northwind-quote", 3, S::Active, "Quote for Northwind Facilities", "Draft is ready; it needs your discount approval before it goes out.", 12)
+        },
+        Matter {
+            phase: Some("Dispute".into()),
+            waiting_on: Some("Harbour Hosting billing".into()),
+            next_steps: vec![
+                step("s1", "Decide whether to pay the undisputed part now", false, false),
+            ],
+            do_it: Some(DoIt {
+                label: "Do it for me".into(),
+                preview: "Reply to Harbour Hosting billing disputing the duplicate line on invoice 4471 and ask for a corrected invoice.".into(),
+            }),
+            due: Some(at(-1, 0, 0)),
+            due_all_day: true,
+            sources: vec![src(T::Mail, "inv-4471", "Invoice 4471", None)],
+            tags: vec!["finance".into()],
+            ..base("m-invoice-4471", 4, S::Waiting, "Invoice 4471 dispute", "You disputed a duplicate line; billing has not answered in 3 days.", 300)
+        },
+        Matter {
+            phase: Some("Rollout".into()),
+            progress_permille: Some(400),
+            next_steps: vec![step("s1", "Check the canary dashboard after 24 h", true, false)],
+            sources: vec![src(T::Pr, "acme/fw#88", "fw#88 rollout config", None)],
+            tags: vec!["firmware".into()],
+            ..base("m-fleet-fw", 5, S::Active, "Fleet firmware 3.2 rollout", "40% of the fleet updated, no errors in the canary group.", 180)
+        },
+        Matter {
+            sources: vec![src(T::Event, "ev-9", "Board deck review", None)],
+            ..base("m-board-deck", 6, S::Done, "Board deck numbers", "Numbers checked and sent to the board secretary.", 120)
+        },
+    ]
+}
+
+/// Long-text worst cases for the Ongoing cards.
+fn long_matters() -> Vec<daily_core::matters::Matter> {
+    let mut v = matters();
+    if let Some(m) = v.first_mut() {
+        m.title = "Hillside 12 &amp; Hillside 14 combined battery, solar and heat-pump retrofit: grid connection, export limit and commissioning".into();
+        m.status = format!(
+            "{LONG_NAME} at the DSO wants the export limit confirmed in writing, a revised single-line diagram and a new protection study before booking the connection window in Q1."
+        );
+        m.waiting_on = Some(format!(
+            "{LONG_NAME}, Northgrid Distribution System Operator connection desk"
+        ));
+        m.phase = Some("Grid application, second round after protection study".into());
+        m.tags = vec!["bess".into(), "grid".into(), "commissioning".into()];
+        if let Some(s) = m.next_steps.first_mut() {
+            s.text = "Confirm the 2 MW export limit with the site owner and ask for the signed protection study, the revised single-line diagram and the metering plan".into();
+        }
+    }
+    if let Some(m) = v.get_mut(1) {
+        m.blocking = Some("App review rejected build 2.4.1 twice: the login screen needs a working demo account and the privacy label must list crash diagnostics".into());
+    }
+    v
+}
+
 fn base_snapshot() -> Snapshot {
     Snapshot {
         setup_complete: true,
@@ -709,7 +865,7 @@ fn base_snapshot() -> Snapshot {
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
         arc: arc(),
-        matters: Vec::new(),
+        matters: matters(),
     }
 }
 
@@ -732,6 +888,7 @@ pub fn long_snapshot() -> Snapshot {
         "Re: Re: Re: Q1 roadmap review &ndash; can we move the sync-engine work ahead of the billing revamp &amp; the &#x27;quick wins&#x27; list?",
         "Invoice #4471 for November hosting is overdue (&amp;lt;b&amp;gt;second reminder&amp;lt;/b&amp;gt;) &mdash; action required",
     ];
+    s.matters = long_matters();
     if let Some(a) = s.arc.first_mut() {
         a.name = "Hillside 12 &amp; Hillside 14 combined battery, solar and heat-pump retrofit &ndash; phase&nbsp;two".to_owned();
         a.next_step = Some(format!(

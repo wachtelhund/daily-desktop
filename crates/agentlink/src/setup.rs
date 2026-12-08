@@ -703,7 +703,10 @@ mod tests {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");
         }
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
-        assert_eq!(j["agent"]["kinds"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            j["agent"]["kinds"].as_array().unwrap().len(),
+            daily_core::AgentKind::ALL.len()
+        );
         assert!(crate::ingest::parse_agent(&j["agent"]["example_result"]).is_ok());
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
         assert_eq!(j["sources"][0]["provider"], "agent-bridge");

@@ -22,6 +22,7 @@ mod fuzzy;
 mod github;
 mod horizon;
 mod keys;
+mod ongoing;
 mod overview;
 mod page;
 mod pages;
@@ -103,6 +104,23 @@ fn decode_snapshot(s: &mut Snapshot) {
     for i in &mut s.issues {
         fix(&mut i.title);
     }
+    for m in &mut s.matters {
+        fix(&mut m.title);
+        fix(&mut m.status);
+        fix_opt(&mut m.phase);
+        fix_opt(&mut m.blocking);
+        fix_opt(&mut m.waiting_on);
+        for st in &mut m.next_steps {
+            fix(&mut st.text);
+        }
+        if let Some(d) = &mut m.do_it {
+            fix(&mut d.label);
+            fix(&mut d.preview);
+        }
+        for so in &mut m.sources {
+            fix(&mut so.label);
+        }
+    }
     for a in &mut s.arc {
         fix(&mut a.name);
         fix_opt(&mut a.status);
@@ -132,6 +150,9 @@ const CLOCK_TICK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
+    /// Home: what the agent is working on, as matters.
+    Ongoing,
+    /// The ranked item list (v0.3.0 home), now a source view.
     Overview,
     Mail,
     Calendar,
@@ -141,7 +162,8 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
+        Page::Ongoing,
         Page::Overview,
         Page::Mail,
         Page::Calendar,
@@ -152,7 +174,8 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Home",
+            Page::Ongoing => "Ongoing",
+            Page::Overview => "Do next",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
@@ -164,7 +187,8 @@ impl Page {
     /// Sidebar glyph.
     fn icon(self) -> &'static str {
         match self {
-            Page::Overview => "◈",
+            Page::Ongoing => "◈",
+            Page::Overview => "≡",
             Page::Mail => "✉",
             Page::Calendar => "▦",
             Page::Github => "⑂",
@@ -175,7 +199,8 @@ impl Page {
 
     fn shortcut(self) -> &'static str {
         match self {
-            Page::Overview => "g o",
+            Page::Ongoing => "g o",
+            Page::Overview => "g d",
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
@@ -200,6 +225,8 @@ pub enum Sel {
 pub enum FixSubject {
     Item(Sel),
     Arc(u32),
+    /// An agent matter (index into `snap.matters`).
+    Matter(u32),
 }
 
 #[derive(Debug)]
@@ -244,6 +271,13 @@ pub struct App {
     anim_bench: Option<bench::AnimBench>,
     /// Live agent requests and results (Home rail).
     activity: activity::Feed,
+    /// Ongoing: the matter open in the detail view (by id: survives pushes).
+    matter_open: Option<String>,
+    /// Ongoing detail: the Sources expander is open.
+    sources_open: bool,
+    /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
+    /// Local state that outlives agent pushes; each toggle is also sent.
+    step_overrides: std::collections::HashMap<(String, String), bool>,
     mail_body: Option<(String, Result<String, String>)>,
     /// The loaded body, rendered once (links, quotes, signature) for the reader.
     mail_render: Option<(String, pages::mail_body::Rendered)>,
@@ -339,6 +373,15 @@ pub enum Message {
     DoOpen(usize),
     /// Go to the item's page and select it.
     Show(Sel),
+    /// Ongoing: open a matter's detail (index into `snap.matters`).
+    OpenMatter(u32),
+    CloseMatter,
+    /// Ongoing detail: show/hide the Sources chips.
+    ToggleSources,
+    /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
+    StepToggle(u32, u32),
+    /// "Do it for me" on a matter, or on one of its steps.
+    DoIt(u32, Option<u32>),
     Open(Sel),
     CopyLink(Sel),
 
@@ -459,7 +502,7 @@ impl App {
             snap,
             derived,
             now,
-            page: Page::Overview,
+            page: Page::Ongoing,
             first_run,
             update: UpdateState::Idle,
             load_error,
@@ -478,6 +521,9 @@ impl App {
             scroll_bench: None,
             anim_bench: None,
             activity: activity::Feed::default(),
+            matter_open: None,
+            sources_open: false,
+            step_overrides: std::collections::HashMap::new(),
             mail_body: None,
             mail_render: None,
             show_quoted: false,
@@ -525,6 +571,78 @@ impl App {
             || self.fixes.animating()
             || self.draft_pending().is_some()
             || (self.page == Page::Overview && self.activity.live());
+    }
+
+    /// Tick/untick a next step: local at once (kept across pushes), and the
+    /// agent is told (step_done / step_undone, batched by the outbox).
+    fn step_toggle(&mut self, mi: u32, si: u32) -> Task<Message> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Task::none();
+        };
+        if (si as usize) >= m.next_steps.len() {
+            return Task::none();
+        }
+        let done = !ongoing::step_done(self, m, si as usize);
+        let key = (m.id.clone(), m.next_steps[si as usize].id.clone());
+        self.step_overrides.insert(key.clone(), done);
+        if self.agent_live
+            && let Err(e) = crate::agent::tick_step(&key.0, &key.1, done)
+        {
+            log::warn!("agent outbox: {e}");
+            self.notice = Some("Could not queue the request for your agent");
+        }
+        Task::none()
+    }
+
+    /// "Do it for me" on a matter (or one step): one `do_it` request, shown in
+    /// the activity tray under a human title.
+    fn do_it(&mut self, mi: u32, si: Option<u32>) -> Task<Message> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Task::none();
+        };
+        let step_id = si
+            .and_then(|i| m.next_steps.get(i as usize))
+            .map(|s| s.id.clone());
+        let req = crate::agent::Request::DoIt {
+            matter: daily_core::matters::MatterRef {
+                id: m.id.clone(),
+                step_id,
+            },
+            prompt: None,
+        };
+        if self.agent_live {
+            match crate::agent::request(req) {
+                Ok(id) => {
+                    let state = if crate::agent::configured() {
+                        daily_core::AgentDelivery::Queued
+                    } else {
+                        daily_core::AgentDelivery::NotConfigured
+                    };
+                    self.activity.on_queued(
+                        &id,
+                        daily_core::AgentKind::DoIt,
+                        None,
+                        state,
+                        chrono::Utc::now(),
+                    );
+                }
+                Err(e) => {
+                    log::warn!("agent outbox: {e}");
+                    self.notice = Some("Could not queue the request for your agent");
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Index of the matter open in the Ongoing detail, if it still exists.
+    fn open_matter(&self) -> Option<u32> {
+        let id = self.matter_open.as_deref()?;
+        self.snap
+            .matters
+            .iter()
+            .position(|m| m.id == id)
+            .map(|i| i as u32)
     }
 
     /// Progress of the page's view transition.
@@ -661,7 +779,7 @@ impl App {
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
             // Arc items are not AI subjects (read-only, no Sel).
             Page::Arc => None,
-            Page::Overview | Page::Ai => self
+            Page::Ongoing | Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
                 .first()
@@ -746,7 +864,7 @@ impl App {
     /// `j` / `k` on the current page.
     fn step(&mut self, delta: i32) -> Task<Message> {
         let order: Vec<Sel> = match self.page {
-            Page::Mail | Page::Overview | Page::Ai => self
+            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(self.mail_filter)
                 .iter()
@@ -759,12 +877,12 @@ impl App {
         if order.is_empty() {
             return Task::none();
         }
-        if matches!(self.page, Page::Overview | Page::Ai) {
+        if matches!(self.page, Page::Ongoing | Page::Overview | Page::Ai) {
             self.page = Page::Mail;
         }
         let cur = self
             .current_sel()
-            .filter(|_| self.page != Page::Overview)
+            .filter(|_| !matches!(self.page, Page::Ongoing | Page::Overview))
             .and_then(|c| order.iter().position(|&x| x == c));
         let next = match cur {
             None => 0,
@@ -893,6 +1011,16 @@ impl App {
                     dec(&a.name),
                 )
             }
+            FixSubject::Matter(i) => {
+                let m = self.snap.matters.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Matter,
+                        id: m.id.clone(),
+                    },
+                    dec(&m.title),
+                )
+            }
         })
     }
 
@@ -909,7 +1037,7 @@ impl App {
         }
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
-            FixSubject::Arc(_) => None,
+            FixSubject::Arc(_) | FixSubject::Matter(_) => None,
         };
         self.close_modal();
         self.refresh_agent();
@@ -926,7 +1054,7 @@ impl App {
         };
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
-            FixSubject::Arc(_) => None,
+            FixSubject::Arc(_) | FixSubject::Matter(_) => None,
         };
         self.close_modal();
         self.refresh_agent();
@@ -1021,6 +1149,7 @@ impl App {
         match action {
             A::Go(g) => {
                 self.page = match g {
+                    Go::Ongoing => Page::Ongoing,
                     Go::Overview => Page::Overview,
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
@@ -1115,7 +1244,24 @@ impl App {
             | Message::Handshake(_)
             | Message::OpenAgent(_)
             | Message::AgentOpened(..)) => return self.first_run.update(m),
-            Message::Navigate(p) => self.page = p,
+            Message::Navigate(p) => {
+                // The sidebar's Ongoing always lands on the list.
+                if p == Page::Ongoing {
+                    self.matter_open = None;
+                }
+                self.page = p;
+            }
+            Message::OpenMatter(i) => {
+                if let Some(m) = self.snap.matters.get(i as usize) {
+                    self.matter_open = Some(m.id.clone());
+                    self.sources_open = false;
+                    self.page = Page::Ongoing;
+                }
+            }
+            Message::CloseMatter => self.matter_open = None,
+            Message::ToggleSources => self.sources_open = !self.sources_open,
+            Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
+            Message::DoIt(mi, si) => return self.do_it(mi, si),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::AgentResult(res) = &e

@@ -72,6 +72,12 @@ fn logo<'a>() -> Element<'a, Message> {
 fn nav_count(app: &App, p: Page) -> usize {
     let k = &app.derived.kpi;
     match p {
+        Page::Ongoing => app
+            .snap
+            .matters
+            .iter()
+            .filter(|m| m.state != daily_core::matters::MatterState::Done)
+            .count(),
         Page::Overview => 0,
         Page::Mail => k.unread,
         Page::Calendar => k.meetings,
