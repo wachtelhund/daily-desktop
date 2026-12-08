@@ -518,7 +518,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "daily-agentlink"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "daily-core",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "daily-ai"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "daily-core",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "daily-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "clap",
@@ -562,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "daily-calendar"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "block2 0.6.2",
  "chrono",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "daily-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "daily-github"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "daily-core",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "daily-mail"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "daily-core",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "daily-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "daily-core",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "daily-updater"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "daily-core",
