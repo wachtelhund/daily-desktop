@@ -75,6 +75,8 @@ pub mod dist {
     /// Estimated height of one Ongoing card row plus its gap (the layout
     /// animation's step; cards are not measured).
     pub const CARD_ROW: f32 = 212.0;
+    /// Side panel (AI, Activity) slide in/out.
+    pub const PANEL: f32 = 48.0;
     /// View transition slide.
     pub const SLIDE: f32 = 24.0;
     /// Streamed-in item slide.

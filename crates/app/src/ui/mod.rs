@@ -225,6 +225,8 @@ pub struct App {
     handles: Handles,
     shortcuts: keys::Shortcuts,
     modal: Option<Modal>,
+    /// A side panel (AI, Activity) that just closed, drawn sliding out.
+    closing: Option<(Modal, Instant)>,
     /// One-line feedback in the rail ("Kopierat", "Synkar …").
     notice: Option<&'static str>,
 
@@ -438,6 +440,7 @@ impl App {
             handles,
             shortcuts: keys::Shortcuts::default(),
             modal: None,
+            closing: None,
             notice: None,
             sel_mail: None,
             anim_bench: None,
@@ -473,6 +476,22 @@ impl App {
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
         self.note_cards(Instant::now());
+        // Sync now: running -> finished shows a check on the button.
+        let running = self.sync_gate(Instant::now()) == sync_now::Gate::Running;
+        if self.sync_now.was_running && !running {
+            let t = Instant::now();
+            self.sync_now.finished = Some(t);
+            self.clock.keep_until(t + motion::dur::DONE_HOLD);
+        }
+        self.sync_now.was_running = running;
+        if self.modal.is_some()
+            || self
+                .closing
+                .as_ref()
+                .is_some_and(|(_, t)| self.panel_progress(*t) >= 0.999)
+        {
+            self.closing = None;
+        }
         // "Activity" is the tray panel over the current page, not a page of
         // its own: one place for every request (sidebar, g y, palette).
         if self.page == Page::Activity {
@@ -1191,7 +1210,19 @@ impl App {
     /// in the activity tray (a local offline draft still saves itself).
     fn close_modal(&mut self) {
         self.fixes.compose = None;
-        self.modal = None;
+        // Side panels slide out; the palette and help just go.
+        if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
+            && self.drawn
+        {
+            let t = Instant::now();
+            self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
+            self.closing = Some((m, t));
+        }
+    }
+
+    /// Progress of a side panel sliding in (open) or out (`closing`).
+    fn panel_progress(&self, since: Instant) -> f32 {
+        motion::Tween::spring(since, motion::Spring::SNAPPY).at(self.clock.now)
     }
 
     fn run_target(&mut self, t: Target) -> Task<Message> {
@@ -1908,6 +1939,30 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         None => base.into(),
     };
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
+        // A side panel that just closed slides out over the page.
+        if let Some((m, t)) = &app.closing {
+            let p = app.panel_progress(*t);
+            if p < 0.999 && !first {
+                let sheet = match m {
+                    Modal::Ai(s) => ai_sheet::view(app, s),
+                    _ => tray::panel(app),
+                };
+                let out = anim::slide_from(
+                    sheet,
+                    (1.0 - p).clamp(0.0, 1.0),
+                    theme::color::BG,
+                    motion::dist::PANEL,
+                );
+                return stack![
+                    base,
+                    container(out)
+                        .align_right(Length::Fill)
+                        .height(Length::Fill)
+                        .padding(space::MD)
+                ]
+                .into();
+            }
+        }
         return base;
     };
     let (sheet, top) = match modal {
@@ -1920,8 +1975,24 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Ai(s) => (ai_sheet::view(app, s), false),
-        Modal::Tray => (tray::panel(app), false),
+        Modal::Ai(s) => (
+            anim::slide_from(
+                ai_sheet::view(app, s),
+                app.panel_progress(app.modal_since),
+                theme::color::BG,
+                motion::dist::PANEL,
+            ),
+            false,
+        ),
+        Modal::Tray => (
+            anim::slide_from(
+                tray::panel(app),
+                app.panel_progress(app.modal_since),
+                theme::color::BG,
+                motion::dist::PANEL,
+            ),
+            false,
+        ),
     };
     let _ = top;
     let placed = match modal {

@@ -617,12 +617,16 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     col = col.push(
         container(links).padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
     );
-    button(col)
+    let row_el: Element<'a, Message> = button(col)
         .width(Length::Fill)
         .padding(space::MD)
         .style(theme::row_item(expanded))
         .on_press(Message::Tray(Msg::Row(i)))
-        .into()
+        .into();
+    // A request that just arrived slides in.
+    let p =
+        motion::Tween::new(e.since, motion::dur::ENTER, motion::ease::out_cubic).at(app.clock.now);
+    super::anim::slide_from(row_el, p, color::SURFACE, -motion::dist::STREAM)
 }
 
 /// The tray panel (docked right like the AI panel).

@@ -12,6 +12,7 @@ use iced::{Alignment, Element};
 
 use super::widgets::mono;
 use super::{App, Message};
+use crate::motion;
 use crate::theme::{self, color, size, space};
 
 /// The shortest gap between two syncs started by hand.
@@ -26,6 +27,10 @@ pub struct SyncNow {
     pub started: Option<Instant>,
     /// Its request id (tray row), if it went through the agent outbox.
     pub request_id: Option<String>,
+    /// Running at the last look (to catch running -> finished).
+    pub was_running: bool,
+    /// When the last sync finished: the button shows a check for a moment.
+    pub finished: Option<Instant>,
 }
 
 /// Can "Sync now" run?
@@ -82,7 +87,14 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
             ),
         ),
     };
-    let ready = gate == Gate::Ready;
+    // Just finished: spinner -> check for a moment (it pops in).
+    let check = app.sync_now.finished.and_then(|t| {
+        let since = app.clock.now.saturating_duration_since(t);
+        (since < motion::dur::DONE_HOLD && gate != Gate::Running).then(|| {
+            motion::Tween::new(t, motion::dur::CHECK, motion::ease::out_back).at(app.clock.now)
+        })
+    });
+    let ready = gate == Gate::Ready && check.is_none();
     let c = if gate == Gate::Running {
         color::CYAN
     } else if ready {
@@ -90,9 +102,17 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
     } else {
         color::TEXT_FAINT
     };
+    let (glyph, label, c): (Element<'_, Message>, String, iced::Color) = match check {
+        Some(p) => (
+            super::anim::pop(mono("✓").size(size::SMALL).color(color::CYAN), p),
+            "Synced".to_owned(),
+            color::CYAN,
+        ),
+        None => (mono(glyph).size(size::SMALL).color(c).into(), label, c),
+    };
     let b = button(
         row![
-            mono(glyph).size(size::SMALL).color(c),
+            glyph,
             text(label).size(size::SMALL).color(if ready {
                 color::TEXT
             } else {
