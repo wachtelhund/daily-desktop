@@ -696,7 +696,7 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
     c = c.push(
         row![
             mono("◇").size(size::CAPTION).color(color::TEXT_MUTED),
-            muted("Proposals only. Daily never acts on its own.")
+            muted("Proposals only. Nothing happens until you approve.")
         ]
         .spacing(space::SM)
         .align_y(Alignment::Center),
@@ -724,7 +724,10 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     let mut c = column![head].spacing(space::XL);
-    if let Some(fi) = s.fix {
+    let agent = super::fix::agent_name(app);
+    if let Some(box_) = super::fix::composer(&app.fixes, agent) {
+        c = c.push(box_);
+    } else if let Some(fi) = s.fix {
         c = c.push(super::fix::card(
             &app.fixes,
             fi,
@@ -734,7 +737,10 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     } else {
         c = c.push(context_block(s));
     }
-    c = c.push(prompt_block(s));
+    // The Act box is the prompt while it is open.
+    if app.fixes.compose.is_none() {
+        c = c.push(prompt_block(s));
+    }
     if app.agent_missing && s.mode == Mode::Plan {
         c = c.push(connect_hint());
     }
