@@ -1697,6 +1697,24 @@ pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The agent "working" track and its travelling neon segment.
+/// The filled part of an action's progress track (flat, no glow).
+pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, a))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        ..Default::default()
+    }
+}
+
+/// An action's progress track at opacity `a` (fades out once done).
+pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(color::VIOLET, 0.18 * a))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        ..Default::default()
+    }
+}
+
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(alpha(color::VIOLET, 0.18))),

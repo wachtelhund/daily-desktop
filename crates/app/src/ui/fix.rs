@@ -274,6 +274,9 @@ pub struct Fixes {
     seq: u64,
     /// The open Act prompt box.
     pub compose: Option<Compose>,
+    /// Last status change per (request id, action id): the status it came
+    /// from and when (status transition animation).
+    pub status_since: std::collections::HashMap<(String, String), (ActionStatus, Instant)>,
 }
 
 /// The agent no longer has the proposal an approve refers to (its runs are
@@ -511,7 +514,15 @@ impl Fixes {
                         Some(x)
                             if x.status == ActionStatus::Dismissed
                                 && a.status == ActionStatus::Proposed => {}
-                        Some(x) => *x = a,
+                        Some(x) => {
+                            if x.status != a.status {
+                                self.status_since.insert(
+                                    (u.request_id.clone(), a.action_id.clone()),
+                                    (x.status, Instant::now()),
+                                );
+                            }
+                            *x = a
+                        }
                         None => actions.push(a),
                     }
                 }
@@ -555,13 +566,17 @@ impl Fixes {
                 if !matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) {
                     return None;
                 }
+                let key = (rid.to_owned(), a.action_id.clone());
+                let prev = a.status;
                 a.status = ActionStatus::Approved;
                 a.error = None;
-                Some(Outgoing::Approve {
-                    request_id: rid.to_owned(),
+                let out = Outgoing::Approve {
+                    request_id: key.0.clone(),
                     action_id: a.action_id.clone(),
                     edited_text: edited,
-                })
+                };
+                self.status_since.insert(key, (prev, now));
+                Some(out)
             }
             Msg::Edit(fi, ai) => {
                 let current = self
@@ -646,18 +661,24 @@ impl Fixes {
         }
     }
 
-    /// Whether any card animates (pending sweep or running action).
+    /// Whether any card animates (pending sweep, running action, or a
+    /// status change still settling).
     pub fn animating(&self) -> bool {
-        self.list.iter().any(|f| match &f.state {
-            State::Pending => true,
-            State::Proposal { actions, .. } => actions.iter().any(|a| {
-                matches!(
-                    a.status,
-                    ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
-                )
-            }),
-            _ => false,
-        })
+        let now = Instant::now();
+        let settling = self.status_since.values().any(|(_, t)| {
+            now.saturating_duration_since(*t) < motion::dur::STATUS + motion::dur::DONE_HOLD
+        });
+        settling
+            || self.list.iter().any(|f| match &f.state {
+                State::Pending => true,
+                State::Proposal { actions, .. } => actions.iter().any(|a| {
+                    matches!(
+                        a.status,
+                        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                    )
+                }),
+                _ => false,
+            })
     }
 
     fn edited_text(&self, fi: usize, ai: usize) -> Option<&str> {
@@ -698,6 +719,37 @@ pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     .height(Length::Fixed(3.0))
     .style(theme::agent_track)
     .into()
+}
+
+/// How far an action is along proposed -> approved -> sending -> sent.
+fn stage(s: ActionStatus) -> f32 {
+    match s {
+        ActionStatus::Proposed | ActionStatus::Dismissed | ActionStatus::Failed => 0.0,
+        ActionStatus::Approved => 0.34,
+        ActionStatus::Running | ActionStatus::Sending => 0.68,
+        ActionStatus::Sent | ActionStatus::Done => 1.0,
+    }
+}
+
+/// A thin determinate track: filled to `frac` in `c`, the whole thing at
+/// opacity `a`.
+fn progress<'a>(frac: f32, c: Color, a: f32) -> Element<'a, Message> {
+    let on = ((frac.clamp(0.0, 1.0) * 1000.0) as u16).max(1);
+    let off = 1000u16.saturating_sub(on).max(1);
+    let mut r = iced::widget::Row::new().push(
+        container(Space::new())
+            .width(Length::FillPortion(on))
+            .height(Length::Fill)
+            .style(theme::progress_fill(c, a)),
+    );
+    if frac < 0.999 {
+        r = r.push(Space::new().width(Length::FillPortion(off)));
+    }
+    container(r.height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(3.0))
+        .style(theme::progress_track(a))
+        .into()
 }
 
 fn elapsed(since: Instant, now: Instant) -> String {
@@ -778,6 +830,24 @@ fn action_card<'a>(
     now: Instant,
 ) -> Element<'a, Message> {
     let st = a.status;
+    // Status transition: where it came from and how far the change is.
+    let (prev, p, done_q) = match fixes.list.get(fi).and_then(|f| {
+        fixes
+            .status_since
+            .get(&(f.request_id.clone(), a.action_id.clone()))
+    }) {
+        Some(&(prev, t)) => (
+            prev,
+            motion::Tween::new(t, motion::dur::STATUS, motion::ease::out_cubic).at(now),
+            motion::Tween::new(t, motion::dur::DONE_HOLD, motion::ease::in_out_cubic)
+                .delay(motion::dur::STATUS)
+                .fade()
+                .at(now),
+        ),
+        None => (st, 1.0, 1.0),
+    };
+    let tone = motion::Lerp::lerp(status_color(prev), status_color(st), p.clamp(0.0, 1.0));
+    let frac = stage(prev) + (stage(st) - stage(prev)) * p.clamp(0.0, 1.0);
     let guard = fixes.guard(fi, ai);
     let replied = guard.is_some();
     let mut top = row![
@@ -796,7 +866,7 @@ fn action_card<'a>(
             color::TEXT_MUTED,
         ));
     } else if st != ActionStatus::Proposed {
-        top = top.push(chip(status_label(st), status_color(st)));
+        top = top.push(chip(status_label(st), tone));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
     let send = sends_mail(a);
@@ -933,7 +1003,9 @@ fn action_card<'a>(
             .into()
         }
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
-            sweep(since, now),
+            // Determinate stage (approved 1/3, sending 2/3) with the agent's
+            // shimmer on top while it works.
+            iced::widget::stack![progress(frac, color::MAGENTA, 1.0), sweep(since, now)],
             muted(match st {
                 ActionStatus::Approved if send => "Approved. Your agent sends it next…",
                 ActionStatus::Approved => "Approved. Waiting for your agent to start…",
@@ -946,13 +1018,15 @@ fn action_card<'a>(
         .into(),
         ActionStatus::Done | ActionStatus::Sent => {
             let sent = st == ActionStatus::Sent;
-            let mut r = row![
+            let mark = row![
+                super::anim::pop(text("✓").size(size::SMALL).color(color::CYAN), p),
                 text(if sent { "Sent." } else { "Done." })
                     .size(size::SMALL)
                     .color(color::CYAN)
             ]
-            .spacing(space::MD)
+            .spacing(space::SM)
             .align_y(Alignment::Center);
+            let mut r = row![mark].spacing(space::MD).align_y(Alignment::Center);
             if a.link.is_some() {
                 r = r.push(super::widgets::link(
                     if sent {
@@ -963,7 +1037,14 @@ fn action_card<'a>(
                     Message::Fix(Msg::Open(fi, ai)),
                 ));
             }
-            r.into()
+            // Just finished here: the track completes, then fades away.
+            if prev != st && done_q < 0.999 {
+                column![progress(frac, color::CYAN, 1.0 - done_q), r]
+                    .spacing(space::SM)
+                    .into()
+            } else {
+                r.into()
+            }
         }
         ActionStatus::Failed => row![
             text(a.error.as_deref().unwrap_or("The agent could not do this."))

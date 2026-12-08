@@ -844,6 +844,33 @@ pub fn animations() -> Vec<super::snap::Anim> {
             },
         ),
         (
+            "action-status",
+            "An approved reply: approved (0 ms) -> sending (300 ms) -> sent (600 ms), progress fills, check pops",
+            |t| {
+                at(fix_app(false, Some(0)), t, |a, t0| {
+                    use super::fix::ActionStatus as S;
+                    a.fixes.list[0].since = t0 - std::time::Duration::from_secs(20);
+                    let rid = a.fixes.list[0].request_id.clone();
+                    let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+                    let (st, prev, at_) = if t.as_millis() >= 600 {
+                        (S::Sent, S::Sending, ms(600))
+                    } else if t.as_millis() >= 300 {
+                        (S::Sending, S::Approved, ms(300))
+                    } else {
+                        (S::Approved, S::Proposed, t0)
+                    };
+                    if let super::fix::State::Proposal { actions, .. } = &mut a.fixes.list[0].state
+                    {
+                        actions[1].status = st;
+                        if st == S::Sent {
+                            actions[1].link = Some("https://example.invalid/mail/thread/7".into());
+                        }
+                    }
+                    a.fixes.status_since.insert((rid, "a2".into()), (prev, at_));
+                })
+            },
+        ),
+        (
             "step-tick",
             "Next step ticked: the check pops, the strike-through draws across",
             |t| {
