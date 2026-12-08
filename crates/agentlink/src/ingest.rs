@@ -79,6 +79,9 @@ pub struct MailBatch {
     pub meta: Vec<(String, Meta)>,
     pub deleted: Vec<String>,
     pub warnings: Vec<String>,
+    /// Ids that sent `needs_reply` explicitly. For the others an existing item keeps its stored
+    /// value (absent = keep); only new items get the default heuristic.
+    pub needs_reply_given: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +94,25 @@ pub struct EventBatch {
     /// For `replace`: only events overlapping this window are replaced.
     pub window: Option<Window>,
     pub warnings: Vec<String>,
+    /// Ids that sent `response` explicitly (absent = keep the stored attendance).
+    pub response_given: HashSet<String>,
+}
+
+impl Meta {
+    /// Field by field: what the new push sent wins, what it left out is kept.
+    pub fn merged_over(self, old: Meta) -> Meta {
+        Meta {
+            source: self.source.or(old.source),
+            labels: if self.labels.is_empty() {
+                old.labels
+            } else {
+                self.labels
+            },
+            to_count: self.to_count.or(old.to_count),
+            attendees_count: self.attendees_count.or(old.attendees_count),
+            color: self.color.or(old.color),
+        }
+    }
 }
 
 /// Every problem found, each prefixed with its JSON path.
@@ -365,6 +387,7 @@ fn tombstones(e: &mut Errs, deleted: Vec<String>, ids: &HashSet<String>) -> Vec<
 /// Validate a mail payload.
 pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
     let mut e = Errs(Vec::new());
+    let mut needs_reply_given = HashSet::new();
     let Some(env) = envelope(v, &mut e) else {
         return Err(IngestError { errors: e.0 });
     };
@@ -443,6 +466,9 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         if let Some((b, _)) = body {
             bodies.push((m.id.clone(), b));
         }
+        if m.needs_reply.is_some() {
+            needs_reply_given.insert(m.id.clone());
+        }
         let needs_reply = m
             .needs_reply
             .unwrap_or_else(|| m.unread && !is_automated(email, &m.labels));
@@ -477,6 +503,7 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         meta,
         deleted,
         warnings,
+        needs_reply_given,
     })
 }
 
@@ -492,6 +519,7 @@ fn valid_color(c: &str) -> bool {
 /// Validate a calendar payload.
 pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
     let mut e = Errs(Vec::new());
+    let mut response_given = HashSet::new();
     let Some(env) = envelope(v, &mut e) else {
         return Err(IngestError { errors: e.0 });
     };
@@ -570,6 +598,9 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
                 ..Meta::default()
             },
         ));
+        if ev.response.is_some() {
+            response_given.insert(ev.id.clone());
+        }
         items.push(CalendarEvent {
             id: ev.id,
             calendar: if ev.calendar.trim().is_empty() {
@@ -599,6 +630,7 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
         deleted,
         window,
         warnings,
+        response_given,
     })
 }
 
@@ -941,6 +973,10 @@ struct ActionV1 {
     #[serde(default)]
     to: Option<Vec<RecipientV1>>,
     #[serde(default)]
+    cc: Option<Vec<RecipientV1>>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
     target: Option<AgentItem>,
     #[serde(default)]
     status: Option<ActionStatus>,
@@ -988,6 +1024,8 @@ pub struct ActionUpdate {
     pub preview: Option<String>,
     pub editable_text: Option<String>,
     pub to: Option<Vec<Recipient>>,
+    pub cc: Option<Vec<Recipient>>,
+    pub subject: Option<String>,
     pub target: Option<AgentItem>,
     pub status: Option<ActionStatus>,
     pub link: Option<String>,
@@ -1088,8 +1126,8 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
         });
         let (mut proposal_summary, mut proposal_actions) = (None, None);
         if let Some(pr) = a.proposal {
-            if a.kind != AgentKind::Fix {
-                e.push(p("proposal"), "only for kind \"fix\"");
+            if !a.kind.proposes() {
+                e.push(p("proposal"), "only for kinds \"fix\" and \"act\"");
             }
             if pr.actions.len() > MAX_PROPOSAL_ACTIONS {
                 e.push(
@@ -1104,21 +1142,28 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                 let q = format!("items[{i}].proposal.actions[{j}]");
                 check_id(&mut e, &format!("{q}.action_id"), &x.action_id, &mut seen);
                 check_link(&mut e, &format!("{q}.link"), &x.link);
-                let to = x.to.map(|v| {
-                    v.into_iter()
-                        .enumerate()
-                        .map(|(k, r)| {
-                            let email = r.email.trim().to_owned();
-                            if !email.contains('@') || email.len() > 320 {
-                                e.push(format!("{q}.to[{k}].email"), "not an email address");
-                            }
-                            Recipient {
-                                name: short(r.name, 200),
-                                email,
-                            }
-                        })
-                        .collect()
-                });
+                let mut people = |field: &str, v: Option<Vec<RecipientV1>>| {
+                    v.map(|v| {
+                        v.into_iter()
+                            .enumerate()
+                            .map(|(k, r)| {
+                                let email = r.email.trim().to_owned();
+                                if !email.contains('@') || email.len() > 320 {
+                                    e.push(
+                                        format!("{q}.{field}[{k}].email"),
+                                        "not an email address",
+                                    );
+                                }
+                                Recipient {
+                                    name: short(r.name, 200),
+                                    email,
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                };
+                let to = people("to", x.to);
+                let cc = people("cc", x.cc);
                 out.push(ActionUpdate {
                     action_id: x.action_id,
                     kind: x.kind,
@@ -1132,6 +1177,8 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                         x.editable_text,
                     ),
                     to,
+                    cc,
+                    subject: short(x.subject, MAX_TEXT_CHARS),
                     target: x.target,
                     status: x.status,
                     link: x.link,
@@ -1232,6 +1279,12 @@ pub fn merge_result(
                     if let Some(v) = x.to {
                         a.to = v;
                     }
+                    if let Some(v) = x.cc {
+                        a.cc = v;
+                    }
+                    if x.subject.is_some() {
+                        a.subject = x.subject;
+                    }
                     if x.target.is_some() {
                         a.target = x.target;
                     }
@@ -1253,6 +1306,14 @@ pub fn merge_result(
                             u.request_id, x.action_id
                         ));
                     };
+                    if kind == ProposalActionType::SendMail
+                        && (x.to.as_ref().is_none_or(Vec::is_empty) || x.editable_text.is_none())
+                    {
+                        return Err(format!(
+                            "{}: send_mail action {:?} needs to and editable_text",
+                            u.request_id, x.action_id
+                        ));
+                    }
                     if p.actions.len() >= MAX_PROPOSAL_ACTIONS {
                         return Err(format!(
                             "{}: a proposal has at most {MAX_PROPOSAL_ACTIONS} actions",
@@ -1266,6 +1327,8 @@ pub fn merge_result(
                         preview,
                         editable_text: x.editable_text,
                         to: x.to.unwrap_or_default(),
+                        cc: x.cc.unwrap_or_default(),
+                        subject: x.subject,
                         target: x.target,
                         status: x.status.unwrap_or(ActionStatus::Proposed),
                         link: x.link,
@@ -1315,6 +1378,68 @@ mod tests {
     }
 
     const BASE: &str = "https://arc.example.invalid/";
+
+    /// Addendum 2: act proposals, mail sends through approve (cc, subject, sending -> sent).
+    #[test]
+    fn act_and_send_mail_results() {
+        let now = Utc::now();
+        let v = json!({"schema": "v1", "source": "agent", "items": [{
+            "request_id": "r-act", "kind": "act", "status": "done",
+            "proposal": {"summary": "Reply and loop in Bo.", "actions": [{
+                "action_id": "s1", "type": "send_mail", "title": "Send the reply",
+                "preview": "Send to ada@example.com, cc bo@example.com",
+                "subject": "Re: Delivery &amp; dates", "editable_text": "Hi Ada, Thursday works.",
+                "to": [{"name": "Ada Example", "email": "ada@example.com"}],
+                "cc": [{"email": "bo@example.com"}], "status": "proposed"
+            }]}
+        }]});
+        let u = parse_agent(&v).unwrap().items.remove(0);
+        let r = merge_result(None, u, now).unwrap();
+        let a = &r.proposal.as_ref().unwrap().actions[0];
+        assert_eq!(a.kind, ProposalActionType::SendMail);
+        assert!(a.kind.sends_mail());
+        assert_eq!(a.cc[0].email, "bo@example.com");
+        assert_eq!(a.subject.as_deref(), Some("Re: Delivery & dates"));
+
+        let mut prev = r;
+        for st in ["approved", "sending", "sent"] {
+            let mut x = json!({"action_id": "s1", "status": st});
+            if st == "sent" {
+                x["link"] = json!("https://mail.example.invalid/thread/9");
+            }
+            let v = json!({"schema": "v1", "items": [{"request_id": "r-act", "kind": "act",
+                "status": "running", "proposal": {"actions": [x]}}]});
+            prev = merge_result(Some(prev), parse_agent(&v).unwrap().items.remove(0), now).unwrap();
+        }
+        let a = &prev.proposal.as_ref().unwrap().actions[0];
+        assert_eq!(a.status, ActionStatus::Sent);
+        assert_eq!(a.cc.len(), 1, "absent cc keeps the stored one");
+        assert_eq!(
+            a.link.as_deref(),
+            Some("https://mail.example.invalid/thread/9")
+        );
+
+        // A new send_mail action without recipients or text is ignored with a reason.
+        let v = json!({"schema": "v1", "items": [{"request_id": "r-act", "kind": "act",
+            "status": "done", "proposal": {"actions": [{"action_id": "s2", "type": "send_mail",
+            "title": "Send", "preview": "Send it"}]}}]});
+        let u = parse_agent(&v).unwrap().items.remove(0);
+        assert!(
+            merge_result(Some(prev), u, now)
+                .unwrap_err()
+                .contains("needs to and editable_text")
+        );
+        // cc addresses are checked; proposals stay limited to fix and act.
+        let mut bad = v.clone();
+        bad["items"][0]["proposal"]["actions"][0]["cc"] = json!([{"email": "nobody"}]);
+        assert!(errs(parse_agent(&bad)).join("\n").contains("cc[0].email"));
+        bad["items"][0]["kind"] = json!("ask");
+        assert!(
+            errs(parse_agent(&bad))
+                .join("\n")
+                .contains("only for kinds")
+        );
+    }
 
     #[test]
     fn arc_payloads_validate_and_reject_foreign_links() {
@@ -1383,7 +1508,10 @@ mod tests {
             bad(&|v| v["items"][0]["proposal"]["actions"][0]["surprise"] = json!(1))
                 .contains("items[0]")
         );
-        assert!(bad(&|v| v["items"][0]["kind"] = json!("ask")).contains("only for kind \"fix\""));
+        assert!(
+            bad(&|v| v["items"][0]["kind"] = json!("ask"))
+                .contains("only for kinds \"fix\" and \"act\"")
+        );
         assert!(bad(&|v| v["source"] = json!("gmail")).contains("source"));
         assert!(bad(&|v| v["mode"] = json!("replace")).contains("$"));
         assert!(

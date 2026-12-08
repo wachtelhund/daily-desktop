@@ -561,6 +561,19 @@ impl Store {
         Ok(n)
     }
 
+    /// The stored items of one type with these ids (missing ids are skipped).
+    pub fn get_many<T: Item>(&self, ids: &[&str]) -> Result<Vec<T>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.extend(self.query::<T>(
+                "SELECT json FROM items WHERE kind = ?1 AND id = ?2",
+                params![T::COLLECTION.as_str(), id],
+                1,
+            )?);
+        }
+        Ok(out)
+    }
+
     pub fn count(&self, c: Collection) -> Result<usize> {
         self.conn
             .prepare_cached("SELECT count(*) FROM items WHERE kind = ?1")

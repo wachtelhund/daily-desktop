@@ -449,10 +449,12 @@ pub enum AgentKind {
     Approve,
     /// The user dismissed a proposal or one of its actions.
     Dismiss,
+    /// "Act" on any item: the user typed what to do; answered like `fix` (a proposal).
+    Act,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 7] = [
+    pub const ALL: [AgentKind; 8] = [
         Self::MarkRead,
         Self::MarkUnread,
         Self::DraftReply,
@@ -460,6 +462,7 @@ impl AgentKind {
         Self::Fix,
         Self::Approve,
         Self::Dismiss,
+        Self::Act,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -471,7 +474,13 @@ impl AgentKind {
             Self::Fix => "fix",
             Self::Approve => "approve",
             Self::Dismiss => "dismiss",
+            Self::Act => "act",
         }
+    }
+
+    /// Answered with a proposal of actions the user approves (`fix`, `act`).
+    pub fn proposes(self) -> bool {
+        matches!(self, Self::Fix | Self::Act)
     }
 }
 
@@ -553,7 +562,16 @@ pub enum ProposalActionType {
     StartAgents,
     ArcNote,
     CalendarReply,
+    /// A new mail (needs `to` and `editable_text`; `subject`, `cc` optional).
+    SendMail,
     Other,
+}
+
+impl ProposalActionType {
+    /// Sends mail when approved ("Approve & send"): recipients and text are shown and editable.
+    pub fn sends_mail(self) -> bool {
+        matches!(self, Self::ReplyMail | Self::ForwardMail | Self::SendMail)
+    }
 }
 
 /// Lifecycle of one proposed action.
@@ -563,6 +581,10 @@ pub enum ActionStatus {
     Proposed,
     Approved,
     Running,
+    /// A mail action is being sent.
+    Sending,
+    /// A mail action was sent (`link` points at the thread).
+    Sent,
     Done,
     Failed,
     Dismissed,
@@ -590,6 +612,11 @@ pub struct ProposalAction {
     pub editable_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<Recipient>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<Recipient>,
+    /// Mail subject for send/forward/reply actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<AgentItem>,
     pub status: ActionStatus,
