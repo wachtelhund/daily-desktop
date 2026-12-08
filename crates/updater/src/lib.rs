@@ -51,14 +51,34 @@ pub const CURRENT_VERSION: &str = match option_env!("DAILY_BUILD_VERSION") {
 /// `.minisig`; when absent, updates are verified by SHA256 only.
 pub const BUILTIN_PUBKEY: Option<&str> = option_env!("DAILY_UPDATE_PUBKEY");
 
-/// Bundle identifier written by `scripts/bundle.sh`; staged bundles must match.
-pub const BUNDLE_ID: &str = "dev.wachtelhund.daily";
+/// Bundle identifier written by `scripts/bundle.sh` (v0.5.0+: Nod).
+pub const BUNDLE_ID: &str = "dev.wachtelhund.nod";
 
-/// Executable inside `Daily.app/Contents/MacOS/`.
-pub const BUNDLE_EXE: &str = "daily";
+/// The pre-rename identifier. The 0.4.x updater only accepts this id, so the
+/// compatibility asset (`Daily-<v>-aarch64.zip`) carries Nod.app with it.
+pub const LEGACY_BUNDLE_ID: &str = "dev.wachtelhund.daily";
+
+/// Identifiers a staged bundle may carry.
+pub const ACCEPTED_BUNDLE_IDS: [&str; 2] = [BUNDLE_ID, LEGACY_BUNDLE_ID];
+
+/// Executable inside `Nod.app/Contents/MacOS/`.
+pub const BUNDLE_EXE: &str = "nod";
+
+/// Pre-rename executable; kept in the bundle as a copy of `nod` so
+/// `~/Applications/Daily.app/Contents/MacOS/daily` keeps working.
+pub const LEGACY_BUNDLE_EXE: &str = "daily";
+
+/// Installed bundle name, and the pre-rename one.
+pub const APP_NAME: &str = "Nod.app";
+pub const LEGACY_APP_NAME: &str = "Daily.app";
 
 /// Release archive name for a version (Apple silicon build).
 pub fn archive_name(v: &Version) -> String {
+    format!("Nod-{v}-aarch64.zip")
+}
+
+/// The archive name the 0.4.x updater looks for (contains Nod.app, legacy id).
+pub fn legacy_archive_name(v: &Version) -> String {
     format!("Daily-{v}-aarch64.zip")
 }
 
@@ -177,13 +197,12 @@ pub struct Release {
 }
 
 impl Release {
-    /// `Daily-<ver>-aarch64.zip` (any `.zip` as a fallback), its `.sha256`,
-    /// and an optional `.minisig`.
+    /// `Nod-<ver>-aarch64.zip`, else the legacy `Daily-<ver>-aarch64.zip`,
+    /// else any `.zip`; plus its `.sha256` and an optional `.minisig`.
     pub fn archive(&self) -> Option<&Asset> {
-        let want = archive_name(&self.version);
-        self.assets
-            .iter()
-            .find(|a| a.name == want)
+        let named = |n: String| self.assets.iter().find(move |a| a.name == n);
+        named(archive_name(&self.version))
+            .or_else(|| named(legacy_archive_name(&self.version)))
             .or_else(|| self.assets.iter().find(|a| a.name.ends_with(".zip")))
     }
     /// The checksum for [`Release::archive`]: `<archive>.sha256`, else any `.sha256`.

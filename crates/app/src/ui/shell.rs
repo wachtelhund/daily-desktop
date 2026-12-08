@@ -252,7 +252,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
     let search = button(
         row![
             text("⌕").size(size::BODY).color(color::TEXT_FAINT),
-            text("Search matters, mail, PRs or jump to…")
+            text("Search matters or jump to…")
                 .size(size::SMALL)
                 .color(color::TEXT_FAINT)
                 .width(Length::Fill),

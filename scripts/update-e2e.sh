@@ -1,34 +1,45 @@
 #!/usr/bin/env bash
-# Local self-update e2e: v0.0.1 -> v0.0.2 from a fake release directory.
-# Everything lives in a temp dir; nothing touches ~/Applications, the real
-# data dir or the network.
+# Local self-update e2e from a fake release directory. Everything lives in a
+# temp dir; nothing touches ~/Applications, the real data dir or the network.
 #
-#   scripts/update-e2e.sh            headless: check, bad checksum, install,
-#                                     watchdog rollback, skip, manual rollback
-#   scripts/update-e2e.sh --gui      also: start v0.0.1 as an app, let it stage
-#                                     0.0.2, `daily update install`, and wait
-#                                     until 0.0.2 is running and healthy
-#                                     (needs an unlocked screen)
+#   scripts/update-e2e.sh            Nod 0.0.1 -> 0.0.2, headless: check, bad
+#                                     checksum, install, watchdog rollback, skip,
+#                                     manual rollback
+#   scripts/update-e2e.sh --gui      also: start 0.0.1 as an app, let it stage
+#                                     0.0.2, `update install`, and wait until
+#                                     0.0.2 is running and healthy
+#   scripts/update-e2e.sh --rename [--from-ref REF]
+#                                     the Daily -> Nod rename instead: build the
+#                                     pre-rename app from REF (default: main) as
+#                                     Daily.app 0.4.1, then let ITS updater install
+#                                     Nod 0.5.0 from this tree (Daily-0.5.0 asset),
+#                                     check Daily.app/.../daily, rollback, and
+#                                     with --gui the self-move to Nod.app +
+#                                     Daily.app symlink
 #   scripts/update-e2e.sh --fast     bundle debug builds (quicker)
 #   KEEP=1 scripts/update-e2e.sh     keep the temp dir for inspection
 #
-# The real GitHub e2e (publish v0.0.1 and v0.0.2 on the public repo) is the
+# --gui needs a logged-in session (windows open). The real GitHub e2e is the
 # operator's step.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-gui=0
-for a in "$@"; do
-  case "$a" in
+gui=0 rename=0 from_ref=main
+while [ $# -gt 0 ]; do
+  case "$1" in
     --gui) gui=1 ;;
+    --rename) rename=1 ;;
+    --from-ref) from_ref="$2"; shift ;;
     --fast) export DAILY_BUNDLE_PROFILE=debug ;;
-    *) echo "update-e2e.sh: unknown argument: $a" >&2; exit 2 ;;
+    *) echo "update-e2e.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
-T=$(mktemp -d "${TMPDIR:-/tmp}/daily-e2e.XXXXXX")
+T=$(mktemp -d "${TMPDIR:-/tmp}/nod-e2e.XXXXXX")
 cleanup() {
   if [ -f "$T/data/daily.pid" ]; then kill "$(cat "$T/data/daily.pid")" 2>/dev/null || true; fi
+  if [ -d "$T/old" ]; then git worktree remove --force "$T/old" >/dev/null 2>&1 || true; fi
   if [ "${KEEP:-0}" = 1 ]; then echo "kept: $T"; else rm -rf "$T"; fi
 }
 trap cleanup EXIT
@@ -38,84 +49,151 @@ fail() { printf '  \033[31mFAIL\033[0m %s\n' "$*" >&2; exit 1; }
 expect() { # expect <description> <actual> <wanted>
   if [ "$2" = "$3" ]; then pass "$1 ($2)"; else fail "$1: got '$2', want '$3'"; fi
 }
+installed() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"; }
+ver() { "$1" --version 2>/dev/null | awk '{print $2}'; }
+wait_for() { # wait_for <seconds> <jq filter> <command...>
+  local secs=$1 filter=$2; shift 2
+  for _ in $(seq $((secs * 2))); do
+    if "$@" 2>/dev/null | jq -e "$filter" >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+open_app() { # open_app <bundle>: start it with the temp-dir environment
+  open -n --env "DAILY_DATA_DIR=$DAILY_DATA_DIR" --env "DAILY_HOME=$DAILY_HOME" \
+    --env "DAILY_INSTALL_PATH=$DAILY_INSTALL_PATH" --env "DAILY_UPDATE_DIR=$DAILY_UPDATE_DIR" \
+    "$1"
+}
 
-echo "== build v0.0.1 and v0.0.2 (temp dir: $T)"
+mkdir -p "$T/Applications"
+export DAILY_DATA_DIR="$T/data"
+export DAILY_HOME="$T/home"
+export DAILY_UPDATE_DIR="$T/releases"
+
+if [ "$rename" = 1 ]; then
+  # ---------------------------------------------------------------- rename
+  OLD=0.4.1 NEW=0.5.0
+  echo "== build Daily $OLD from $from_ref and Nod $NEW from this tree (temp dir: $T)"
+  git worktree add --detach "$T/old" "$from_ref" >/dev/null 2>&1
+  (cd "$T/old" && CARGO_TARGET_DIR="$OLDPWD/target" DAILY_BUILD_VERSION=$OLD \
+    DIST_DIR="$T/dist-old" scripts/release.sh "$OLD" >/dev/null)
+  DAILY_BUILD_VERSION=$NEW DIST_DIR="$T/dist" scripts/release.sh "$NEW" >/dev/null
+  mkdir -p "$T/releases/v$NEW"
+  mv "$T"/dist/*-$NEW-aarch64.zip* "$T/releases/v$NEW/"
+  ditto -x -k "$T/dist-old/Daily-$OLD-aarch64.zip" "$T/Applications"
+
+  export DAILY_INSTALL_PATH="$T/Applications/Daily.app"
+  DAPP="$DAILY_INSTALL_PATH" NAPP="$T/Applications/Nod.app"
+  legacy() { "$DAPP/Contents/MacOS/daily" --json "$@"; }
+
+  echo "== headless: the $OLD updater installs Nod $NEW"
+  expect "installed Daily" "$(ver "$DAPP/Contents/MacOS/daily")" "$OLD"
+  out=$(legacy update check)
+  expect "old updater finds" "$(jq -r '.update.state + " " + .update.version' <<<"$out")" "available $NEW"
+  out=$(legacy update install)
+  expect "old updater installs" "$(jq -r .installed <<<"$out")" "$NEW"
+  expect "Daily.app/.../daily runs Nod" "$(ver "$DAPP/Contents/MacOS/daily")" "$NEW"
+  expect "Daily.app/.../nod" "$(ver "$DAPP/Contents/MacOS/nod")" "$NEW"
+  expect "bundle name" "$(plutil -extract CFBundleName raw -o - "$DAPP/Contents/Info.plist")" "Nod"
+  codesign --verify --strict --deep "$DAPP" && pass "installed bundle signature valid"
+  # Rollback with the NEW updater (still inside Daily.app), then forget it.
+  out=$("$DAPP/Contents/MacOS/nod" --json update rollback)
+  expect "rollback to Daily" "$(jq -r .rolled_back.to <<<"$out")" "$OLD"
+  expect "Daily restored" "$(ver "$DAPP/Contents/MacOS/daily")" "$OLD"
+  rm -rf "$T/data" "$DAPP.previous"
+
+  if [ "$gui" = 1 ]; then
+    echo "== gui: running Daily $OLD updates itself to Nod $NEW, Nod moves to Nod.app"
+    open_app "$DAPP"
+    wait_for 60 '.update.state == "ready"' legacy update status \
+      || fail "Daily $OLD did not stage $NEW: $(legacy update status)"
+    pass "Daily $OLD running, Nod $NEW staged"
+    legacy update install >/dev/null || true
+    # The running Nod answers on the same socket through the Daily.app symlink.
+    wait_for 90 ".app_running and .version == \"$NEW\"" legacy status \
+      || fail "Nod $NEW is not running: $(legacy status)"
+    pass "Nod $NEW running"
+    wait_for 30 ".details.healthy_version == \"$NEW\" and .details.pending == null" legacy update status \
+      || fail "Nod $NEW not healthy: $(legacy update status)"
+    pass "Nod $NEW healthy"
+    for _ in $(seq 20); do [ -L "$DAPP" ] && break; sleep 0.5; done
+    [ -L "$DAPP" ] && pass "Daily.app is a symlink -> $(readlink "$DAPP")" || fail "Daily.app was not migrated"
+    expect "Nod.app" "$(installed "$NAPP")" "$NEW"
+    expect "Nod.app.previous" "$(installed "$NAPP.previous")" "$OLD"
+    expect "Daily.app/.../daily after the move" "$(ver "$DAPP/Contents/MacOS/daily")" "$NEW"
+    out=$("$NAPP/Contents/MacOS/nod" --json update status)
+    expect "install path" "$(jq -r .details.install_path <<<"$out" | sed 's#.*/##')" "Nod.app"
+  fi
+  echo "update-e2e (rename): OK"
+  exit 0
+fi
+
+# -------------------------------------------------------------------- default
+echo "== build 0.0.1 and 0.0.2 (temp dir: $T)"
 for v in 0.0.1 0.0.2; do
   DAILY_BUILD_VERSION=$v DIST_DIR="$T/dist" scripts/release.sh "$v" >/dev/null
 done
-mkdir -p "$T/releases/v0.0.2" "$T/Applications"
-mv "$T"/dist/Daily-0.0.2-aarch64.zip* "$T/releases/v0.0.2/"
-ditto -x -k "$T/dist/Daily-0.0.1-aarch64.zip" "$T/Applications"
+mkdir -p "$T/releases/v0.0.2"
+mv "$T"/dist/*-0.0.2-aarch64.zip* "$T/releases/v0.0.2/"
+ditto -x -k "$T/dist/Nod-0.0.1-aarch64.zip" "$T/Applications"
 
-export DAILY_DATA_DIR="$T/data"
-export DAILY_HOME="$T/home"
-export DAILY_INSTALL_PATH="$T/Applications/Daily.app"
-export DAILY_UPDATE_DIR="$T/releases"
+export DAILY_INSTALL_PATH="$T/Applications/Nod.app"
 APP="$DAILY_INSTALL_PATH"
-PREV="$T/Applications/Daily.app.previous"
-daily() { "$APP/Contents/MacOS/daily" --json "$@"; }
-installed() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"; }
+PREV="$T/Applications/Nod.app.previous"
+nod() { "$APP/Contents/MacOS/nod" --json "$@"; }
 
 echo "== headless"
-expect "installed binary" "$("$APP/Contents/MacOS/daily" --version)" "daily 0.0.1"
-out=$(daily update check)
+expect "installed binary" "$(ver "$APP/Contents/MacOS/nod")" "0.0.1"
+expect "compat executable" "$(ver "$APP/Contents/MacOS/daily")" "0.0.1"
+out=$(nod update check)
 expect "check finds" "$(jq -r '.update.state + " " + .update.version' <<<"$out")" "available 0.0.2"
 
 # Tampered archive: verification must fail and change nothing.
 cp -R "$T/releases" "$T/releases-bad"
-printf 'x' >> "$T/releases-bad/v0.0.2/Daily-0.0.2-aarch64.zip"
-if out=$(DAILY_UPDATE_DIR="$T/releases-bad" daily update install); then
+printf 'x' >> "$T/releases-bad/v0.0.2/Nod-0.0.2-aarch64.zip"
+if out=$(DAILY_UPDATE_DIR="$T/releases-bad" nod update install); then
   fail "tampered install succeeded: $out"
 fi
 expect "tampered install rejected" "$(jq -r .error <<<"$out")" "parse error: SHA256 mismatch"
 expect "install untouched" "$(installed "$APP")" "0.0.1"
 
-out=$(daily update install)
+out=$(nod update install)
 expect "install" "$(jq -r .installed <<<"$out")" "0.0.2"
-expect "new binary" "$("$APP/Contents/MacOS/daily" --version)" "daily 0.0.2"
+expect "new binary" "$(ver "$APP/Contents/MacOS/nod")" "0.0.2"
+expect "new bundle id" "$(plutil -extract CFBundleIdentifier raw -o - "$APP/Contents/Info.plist")" "dev.wachtelhund.nod"
 expect "previous kept" "$(installed "$PREV")" "0.0.1"
 expect "pending until healthy" "$(jq -r .details.pending.version <<<"$out")" "0.0.2"
-codesign --verify --strict "$APP" && pass "swapped bundle signature valid"
+codesign --verify --strict --deep "$APP" && pass "swapped bundle signature valid"
 
 # The new version never writes its health marker -> watchdog rolls back.
 out=$(DAILY_LAUNCH=none DAILY_HEALTH_GRACE_SECS=2 \
-  "$PREV/Contents/MacOS/daily" --json __update-watchdog --version 0.0.2)
+  "$PREV/Contents/MacOS/nod" --json __update-watchdog --version 0.0.2)
 expect "watchdog" "$(jq -r '.outcome + " " + .to' <<<"$out")" "rolled_back 0.0.1"
 expect "rolled back" "$(installed "$APP")" "0.0.1"
-out=$(daily update check)
+out=$(nod update check)
 expect "rolled-back version skipped" "$(jq -r .update.state <<<"$out")" "up_to_date"
 
 # Manual rollback.
 rm -f "$T/data/update-state.json"
-daily update install >/dev/null
+nod update install >/dev/null
 expect "reinstall" "$(installed "$APP")" "0.0.2"
-out=$(daily update rollback)
+out=$(nod update rollback)
 expect "manual rollback" "$(jq -r .rolled_back.to <<<"$out")" "0.0.1"
 expect "installed after rollback" "$(installed "$APP")" "0.0.1"
 
 if [ "$gui" = 1 ]; then
-  echo "== gui: running v0.0.1 updates itself to v0.0.2"
+  echo "== gui: running 0.0.1 updates itself to 0.0.2"
   rm -rf "$PREV" "$T/data"
-  wait_for() { # wait_for <seconds> <jq filter> <command...>
-    local secs=$1 filter=$2; shift 2
-    for _ in $(seq $((secs * 2))); do
-      if "$@" 2>/dev/null | jq -e "$filter" >/dev/null 2>&1; then return 0; fi
-      sleep 0.5
-    done
-    return 1
-  }
-  open -n --env "DAILY_DATA_DIR=$DAILY_DATA_DIR" --env "DAILY_HOME=$DAILY_HOME" \
-    --env "DAILY_INSTALL_PATH=$DAILY_INSTALL_PATH" --env "DAILY_UPDATE_DIR=$DAILY_UPDATE_DIR" \
-    "$APP"
-  wait_for 60 '.update.state == "ready"' daily update status \
-    || fail "v0.0.1 did not stage 0.0.2: $(daily update status)"
-  pass "v0.0.1 running, 0.0.2 staged"
-  daily update install >/dev/null
-  wait_for 90 '.app_running and .version == "0.0.2"' daily status \
-    || fail "0.0.2 is not running: $(daily status)"
+  open_app "$APP"
+  wait_for 60 '.update.state == "ready"' nod update status \
+    || fail "0.0.1 did not stage 0.0.2: $(nod update status)"
+  pass "0.0.1 running, 0.0.2 staged"
+  nod update install >/dev/null
+  wait_for 90 '.app_running and .version == "0.0.2"' nod status \
+    || fail "0.0.2 is not running: $(nod status)"
   pass "0.0.2 running"
-  wait_for 30 '.details.healthy_version == "0.0.2" and .details.pending == null' daily update status \
-    || fail "0.0.2 not healthy: $(daily update status)"
+  wait_for 30 '.details.healthy_version == "0.0.2" and .details.pending == null' nod update status \
+    || fail "0.0.2 not healthy: $(nod update status)"
   pass "0.0.2 healthy"
   expect "previous kept" "$(installed "$PREV")" "0.0.1"
   expect "installed" "$(installed "$APP")" "0.0.2"

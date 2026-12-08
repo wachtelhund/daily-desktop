@@ -167,7 +167,7 @@ pub fn start() -> Handles {
 
     // Benchmarks measure the UI alone: no source sync, no update checks
     // (and so no real mailbox, calendar or network access).
-    let bench = crate::startup::bench() || crate::startup::bench_scroll();
+    let bench = crate::startup::bench();
     if !bench {
         let bus = bus_tx.clone();
         let changes = changes.clone();

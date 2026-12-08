@@ -27,10 +27,10 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Daily shows your upcoming meetings in the overview and the week view. Your calendar is only read, never changed.</string>
+	<string>@NAME@ shows your upcoming meetings in the overview and the week view. Your calendar is only read, never changed.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Daily shows your upcoming meetings in the overview and the week view. Your calendar is only read, never changed.</string>
+	<string>@NAME@ shows your upcoming meetings in the overview and the week view. Your calendar is only read, never changed.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Daily reads your recent mail from Mail when the mail database cannot be read directly.</string>
+	<string>@NAME@ reads your recent mail from Mail when the mail database cannot be read directly.</string>
 </dict>
 </plist>

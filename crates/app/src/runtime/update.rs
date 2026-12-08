@@ -58,7 +58,7 @@ pub(super) fn run(
     bus: &Sender<Bus>,
 ) {
     note_user_input();
-    let updater = Updater::from_env(daily_store::data_dir());
+    let mut updater = Updater::from_env(daily_store::data_dir());
     let (tx, rx) = channel::<Action>();
     // Bridge control actions; `status` needs no work.
     let _ = std::thread::Builder::new()

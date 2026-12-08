@@ -16,7 +16,6 @@ mod runtime;
 mod startup;
 mod theme;
 mod ui;
-mod vlist;
 
 use clap::Parser;
 use std::process::ExitCode;
@@ -51,7 +50,6 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         startup::set_bench(args.bench_startup);
-        startup::set_bench_scroll(args.bench_scroll);
         startup::set_bench_anim(args.bench_anim);
         return match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
