@@ -76,11 +76,25 @@ pub fn is_green(s: &SourceStatus) -> bool {
 
 /// Green sources out of all [`SourceKind::ALL`].
 pub fn progress(sources: &[SourceStatus]) -> (usize, usize) {
-    let green = SourceKind::ALL
+    let counted = counted(sources);
+    let green = counted
         .iter()
         .filter(|k| sources.iter().any(|s| s.kind == **k && is_green(s)))
         .count();
-    (green, SourceKind::ALL.len())
+    (green, counted.len())
+}
+
+/// Sources every setup needs, plus optional ones (Arc) once they are enabled.
+fn counted(sources: &[SourceStatus]) -> Vec<SourceKind> {
+    SourceKind::ALL
+        .into_iter()
+        .filter(|k| !is_optional(*k) || sources.iter().any(|s| s.kind == *k && s.enabled))
+        .collect()
+}
+
+/// Sources only some users have (Arc): never a setup step until enabled.
+pub fn is_optional(kind: SourceKind) -> bool {
+    kind == SourceKind::Arc
 }
 
 /// Every source is enabled and synced.
@@ -92,7 +106,7 @@ pub fn all_green(sources: &[SourceStatus]) -> bool {
 /// What the agent should do next, in order. Empty when setup is finished and everything is green.
 pub fn next_steps(sources: &[SourceStatus], setup_complete: bool, cli: &str) -> Vec<String> {
     let mut steps = Vec::new();
-    for kind in SourceKind::ALL {
+    for kind in counted(sources) {
         let st = sources.iter().find(|s| s.kind == kind);
         match st {
             None => steps.push(format!("{cli} sources enable {kind}")),

@@ -67,7 +67,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                 binary: "Daily.app".into(),
             },
             SourceKind::Github => SourceState::Syncing,
-            SourceKind::Ai => SourceState::Off,
+            SourceKind::Ai | SourceKind::Arc => SourceState::Off,
         });
         s
     };
