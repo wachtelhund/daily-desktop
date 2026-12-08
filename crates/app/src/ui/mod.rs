@@ -54,6 +54,22 @@ use std::time::{Duration, Instant};
 /// Decode HTML entities that leak from providers (`&amp;`, `&#39;`,
 /// `&amp;lt;` …) in every text the UI shows, once per data change. Borrowing
 /// fast path: strings without '&' are not touched.
+/// The webhook `item` for a Do-next entry.
+fn kind_item(kind: daily_core::rank::DoKind, id: &str) -> daily_core::AgentItem {
+    use daily_core::AgentItemType as T;
+    use daily_core::rank::DoKind as K;
+    daily_core::AgentItem {
+        kind: match kind {
+            K::Mail => T::Mail,
+            K::Event => T::Event,
+            K::Pr => T::Pr,
+            K::Issue => T::Issue,
+            K::Arc => T::Arc,
+        },
+        id: id.to_owned(),
+    }
+}
+
 fn decode_snapshot(s: &mut Snapshot) {
     fn fix(t: &mut String) {
         if t.contains('&')
@@ -263,6 +279,8 @@ pub enum Message {
     Fix(daily_core::rank::DoKind, String),
     /// Click on a Do-next row (index into `derived.do_next`).
     DoOpen(usize),
+    /// A `fix` request was queued in the outbox (request id) or failed to queue.
+    FixQueued(daily_core::AgentItem, Result<String, String>),
     /// Open an https link (agent results, actions).
     OpenLink(String),
     /// Go to the item's page and select it.
@@ -655,7 +673,7 @@ impl App {
     }
 
     fn copy(&mut self, s: String) -> Task<Message> {
-        self.notice = Some("Kopierat");
+        self.notice = Some("Copied");
         iced::clipboard::write(s)
     }
 
@@ -872,16 +890,42 @@ impl App {
                 }
             }
             Message::Fix(kind, id) => {
-                // Until the agent webhook lands (daily-link), Fix opens the
-                // "Let AI fix it" sheet on the item.
-                let sel = self
-                    .derived
-                    .do_next
-                    .iter()
-                    .find(|r| r.item.kind == kind && r.item.id == id)
-                    .and_then(|r| r.sel);
-                return self.open_ai(sel);
+                if self.activity.fixing(&kind_item(kind, &id)) {
+                    return Task::none();
+                }
+                // Through the user's agent (signed webhook, persistent outbox).
+                let item = kind_item(kind, &id);
+                return Task::perform(
+                    {
+                        let item = item.clone();
+                        async move {
+                            crate::agent::request(crate::agent::Request::Fix { item, prompt: None })
+                                .map_err(|e| e.to_string())
+                        }
+                    },
+                    move |r| Message::FixQueued(item.clone(), r),
+                );
             }
+            Message::FixQueued(item, r) => match r {
+                Ok(request_id) => {
+                    let state = if crate::agent::configured() {
+                        daily_core::AgentDelivery::Queued
+                    } else {
+                        daily_core::AgentDelivery::NotConfigured
+                    };
+                    self.activity.on_queued(
+                        &request_id,
+                        daily_core::AgentKind::Fix,
+                        item,
+                        state,
+                        chrono::Utc::now(),
+                    );
+                }
+                Err(e) => {
+                    eprintln!("daily: fix request not queued: {e}");
+                    self.notice = Some("Could not queue the request for your agent");
+                }
+            },
             Message::Show(s) => {
                 return self.run_target(match s {
                     Sel::Mail(i) => Target::Mail(i),

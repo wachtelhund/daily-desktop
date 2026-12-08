@@ -138,6 +138,27 @@ impl Feed {
         self.slot(id, kind, now).delivery = Some(state);
     }
 
+    /// A request Daily just queued (the worker reports delivery later).
+    pub fn on_queued(
+        &mut self,
+        id: &str,
+        kind: AgentKind,
+        item: AgentItem,
+        state: AgentDelivery,
+        now: Timestamp,
+    ) {
+        let e = self.slot(id, kind, now);
+        e.item = Some(item);
+        e.delivery = Some(state);
+    }
+
+    /// A `fix` for this item is still moving (the Fix button shows it, no double send).
+    pub fn fixing(&self, item: &AgentItem) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.kind == AgentKind::Fix && e.item.as_ref() == Some(item) && e.phase().live())
+    }
+
     pub fn on_result(&mut self, r: AgentResult, now: Timestamp) {
         let e = self.slot(&r.request_id, r.kind, now);
         if e.item.is_none() {
@@ -427,6 +448,36 @@ pub mod tests {
         f.on_result(result("c", ResultStatus::Error), now);
         let ph: Vec<Phase> = f.entries().iter().map(Entry::phase).collect();
         assert_eq!(ph, [Phase::Failed, Phase::Retrying(3), Phase::NoAgent]);
+    }
+
+    #[test]
+    fn a_live_fix_blocks_a_second_one_for_the_same_item() {
+        let now = chrono::Utc::now();
+        let item = AgentItem {
+            kind: AgentItemType::Mail,
+            id: "m1".into(),
+        };
+        let other = AgentItem {
+            kind: AgentItemType::Pr,
+            id: "m1".into(),
+        };
+        let mut f = Feed::default();
+        f.on_queued(
+            "r1",
+            AgentKind::Fix,
+            item.clone(),
+            AgentDelivery::Queued,
+            now,
+        );
+        assert!(f.fixing(&item));
+        assert!(!f.fixing(&other), "same id, other source");
+        f.on_result(result("r1", ResultStatus::Failed), now);
+        assert!(!f.fixing(&item), "a failed fix can be retried");
+        assert_eq!(
+            f.entries()[0].item.as_ref(),
+            Some(&item),
+            "item kept from the request"
+        );
     }
 
     #[test]

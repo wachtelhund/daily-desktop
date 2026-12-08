@@ -180,7 +180,7 @@ fn kind_mark(k: DoKind) -> (&'static str, Color) {
     }
 }
 
-fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
+fn do_row<'a>(app: &'a App, n: usize, r: &'a DoRow) -> Element<'a, Message> {
     let (glyph, c) = kind_mark(r.item.kind);
     let icon = container(text(glyph).size(size::SMALL).color(c))
         .center_x(Length::Fixed(layout::KIND_ICON))
@@ -195,17 +195,23 @@ fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
             color::TEXT_FAINT
         })
         .wrapping(text::Wrapping::None);
+    // A fix for this item is already with the agent: say so, do not send twice.
+    let fixing = app
+        .activity
+        .fixing(&super::kind_item(r.item.kind, &r.item.id));
     let fix = button(
         row![
             text("✦").size(size::CAPTION),
-            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+            text(if fixing { "Working…" } else { "Fix" })
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
         ]
         .spacing(space::XS)
         .align_y(Alignment::Center),
     )
     .padding([space::XS, space::MD])
     .style(theme::button_fix)
-    .on_press(Message::Fix(r.item.kind, r.item.id.clone()));
+    .on_press_maybe((!fixing).then(|| Message::Fix(r.item.kind, r.item.id.clone())));
     let body = row![
         rank,
         icon,
@@ -250,7 +256,7 @@ fn do_next(app: &App) -> Element<'_, Message> {
     } else {
         Column::with_children(d.do_next.iter().enumerate().map(|(n, r)| {
             anim::enter(
-                do_row(n, r),
+                do_row(app, n, r),
                 app.card_progress(n.min(8) + 1),
                 color::SURFACE,
             )
