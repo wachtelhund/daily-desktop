@@ -1,0 +1,72 @@
+{
+  "data": {
+    "viewer": { "login": "octo-me" },
+    "authored": {
+      "issueCount": 2,
+      "nodes": [
+        {
+          "number": 43, "title": "Ny kalendervy", "url": "https://github.com/example/daily/pull/43",
+          "isDraft": false, "updatedAt": "2026-12-08T06:00:00Z", "reviewDecision": "CHANGES_REQUESTED",
+          "repository": { "nameWithOwner": "example/daily" }, "author": { "login": "octo-me" },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
+            "state": "FAILURE",
+            "contexts": {
+              "checkRunCountsByState": [ { "state": "SUCCESS", "count": 3 }, { "state": "FAILURE", "count": 1 }, { "state": "SKIPPED", "count": 1 } ],
+              "statusContextCountsByState": [ { "state": "PENDING", "count": 1 } ]
+            } } } } ] }
+        },
+        {
+          "number": 12, "title": "Rensa gamla skript", "url": "https://github.com/example/tools/pull/12",
+          "isDraft": true, "updatedAt": "2026-12-05T10:00:00Z", "reviewDecision": null,
+          "repository": { "nameWithOwner": "example/tools" }, "author": { "login": "octo-me" },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] }
+        }
+      ]
+    },
+    "review": {
+      "issueCount": 3,
+      "nodes": [
+        {
+          "number": 42, "title": "Snabbare kallstart", "url": "https://github.com/example/daily/pull/42",
+          "isDraft": false, "updatedAt": "2026-12-08T07:30:00Z", "reviewDecision": "REVIEW_REQUIRED",
+          "repository": { "nameWithOwner": "example/daily" }, "author": { "login": "octo" },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
+            "state": "SUCCESS",
+            "contexts": { "checkRunCountsByState": [ { "state": "SUCCESS", "count": 5 } ], "statusContextCountsByState": [] }
+          } } } ] }
+        },
+        {
+          "number": 7, "title": "Uppdatera beroenden", "url": "https://github.com/example/infra/pull/7",
+          "isDraft": false, "updatedAt": "2026-12-07T12:00:00Z", "reviewDecision": "APPROVED",
+          "repository": { "nameWithOwner": "example/infra" }, "author": null,
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": {
+            "state": "PENDING",
+            "contexts": { "checkRunCountsByState": [ { "state": "IN_PROGRESS", "count": 2 }, { "state": "QUEUED", "count": 1 } ], "statusContextCountsByState": [] }
+          } } } ] }
+        },
+        {
+          "number": 43, "title": "Ny kalendervy", "url": "https://github.com/example/daily/pull/43",
+          "isDraft": false, "updatedAt": "2026-12-08T06:00:00Z", "reviewDecision": "CHANGES_REQUESTED",
+          "repository": { "nameWithOwner": "example/daily" }, "author": { "login": "octo-me" },
+          "commits": { "nodes": [] }
+        }
+      ]
+    },
+    "issues": {
+      "issueCount": 61,
+      "nodes": [
+        {
+          "number": 40, "title": "Kraschar när kalendern är tom", "url": "https://github.com/example/daily/issues/40",
+          "updatedAt": "2026-12-07T02:00:00Z", "repository": { "nameWithOwner": "example/daily" },
+          "labels": { "nodes": [ { "name": "bug" }, { "name": "kalender" } ] }
+        },
+        {},
+        {
+          "number": 3, "title": "Dokumentera release-flödet", "url": "https://github.com/example/tools/issues/3",
+          "updatedAt": "2026-12-08T05:00:00Z", "repository": { "nameWithOwner": "example/tools" },
+          "labels": { "nodes": [] }
+        }
+      ]
+    }
+  }
+}

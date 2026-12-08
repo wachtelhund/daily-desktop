@@ -4,6 +4,7 @@
 //! not running it works on the store directly. Output is JSON.
 
 mod runtime;
+mod startup;
 mod theme;
 mod ui;
 
@@ -83,6 +84,7 @@ enum DevCmd {
 }
 
 fn main() -> ExitCode {
+    startup::begin();
     let cli = Cli::parse();
     let Some(cmd) = cli.cmd else {
         // Crash-loop guard for a freshly installed update (one small file).
@@ -166,12 +168,8 @@ fn run_cli(cmd: Cmd) -> daily_core::Result<serde_json::Value> {
         Cmd::Sync { source } => ask_app(&Request::Sync { source }).unwrap_or_else(|| {
             let mut store = open_store()?;
             let req = source.map_or(runtime::SyncRequest::All, runtime::SyncRequest::One);
-            runtime::sync_once(
-                &mut store,
-                &runtime::Sources::new(runtime::fixtures_mode()),
-                req,
-                &|_| {},
-            )?;
+            let mut tasks = runtime::sync::tasks(runtime::fixtures_mode(), None);
+            runtime::sync::run_pass(&mut store, &mut tasks, req, &|_| {})?;
             Ok(serde_json::to_value(store.source_statuses()?)?)
         }),
         Cmd::Update { action } => {
@@ -204,7 +202,7 @@ fn run_cli(cmd: Cmd) -> daily_core::Result<serde_json::Value> {
             let mut out = json!({ "app_running": false });
             match action {
                 UpdateAction::Status => {}
-                UpdateAction::Check => out["update"] = json!(runtime::check_update(&u)),
+                UpdateAction::Check => out["update"] = json!(runtime::update::check_update(&u)),
                 UpdateAction::Install => out["installed"] = json!(u.install_now()?),
                 UpdateAction::Rollback => {
                     let (from, to) = u.rollback()?;
