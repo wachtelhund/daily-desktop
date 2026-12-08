@@ -259,5 +259,6 @@ pub fn snapshot() -> Snapshot {
         insights: insights(),
         brief: Some(brief()),
         sources,
+        arc: Vec::new(),
     }
 }

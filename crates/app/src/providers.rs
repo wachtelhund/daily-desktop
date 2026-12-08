@@ -75,6 +75,7 @@ pub fn set_provider(store: &mut Store, kind: SourceKind, p: ProviderId) -> Resul
     match kind {
         SourceKind::Mail => store.replace::<MailItem>(&[])?,
         SourceKind::Calendar => store.replace::<CalendarEvent>(&[])?,
+        SourceKind::Arc => store.replace::<daily_core::ArcItem>(&[])?,
         SourceKind::Github | SourceKind::Ai => {}
     }
     Ok(true)

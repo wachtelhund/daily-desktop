@@ -589,6 +589,7 @@ pub fn sources(state: impl Fn(SourceKind) -> SourceState) -> Vec<SourceStatus> {
                 SourceKind::Calendar => 17,
                 SourceKind::Github => 10,
                 SourceKind::Ai => 6,
+                SourceKind::Arc => 0,
             },
         })
         .collect()
@@ -622,6 +623,7 @@ fn base_snapshot() -> Snapshot {
         insights: insights(),
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
+        arc: Vec::new(),
     }
 }
 

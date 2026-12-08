@@ -150,7 +150,7 @@ impl Control {
                     match source {
                         SourceKind::Mail => self.emit(SyncEvent::Mail(Vec::new())),
                         SourceKind::Calendar => self.emit(SyncEvent::Events(Vec::new())),
-                        SourceKind::Github | SourceKind::Ai => {}
+                        SourceKind::Github | SourceKind::Ai | SourceKind::Arc => {}
                     }
                 }
                 self.emit(SyncEvent::SourceStatus(s.clone()));

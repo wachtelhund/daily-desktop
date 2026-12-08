@@ -120,6 +120,10 @@ pub fn augment_status(
 pub fn checklist(store: &Store, sources: &[SourceStatus]) -> Vec<Value> {
     SourceKind::ALL
         .iter()
+        .filter(|k| {
+            // Optional sources (Arc) join the checklist once enabled.
+            !state::is_optional(**k) || sources.iter().any(|s| s.kind == **k && s.enabled)
+        })
         .map(|k| {
             let st = sources.iter().find(|s| s.kind == *k);
             let enabled = st.is_some_and(|s| s.enabled);
