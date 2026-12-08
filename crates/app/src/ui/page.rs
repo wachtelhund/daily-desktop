@@ -16,7 +16,9 @@
 //! `Message` variants grouped per page in `ui/mod.rs`. Build bodies from
 //! `ui/widgets.rs` and `theme`; animate through `crate::motion`.
 
-use super::{App, Message, Page, ai_page, arc, calendar, github, mail, ongoing, overview};
+use super::{
+    App, Message, Page, ai_page, arc, calendar, github, mail, ongoing, overview, settings,
+};
 use iced::Element;
 use std::borrow::Cow;
 
@@ -37,5 +39,6 @@ pub fn parts(app: &App) -> (Option<Header<'_>>, Element<'_, Message>) {
         Page::Github => (github::header(app), github::view(app)),
         Page::Arc => (None, arc::view(app)),
         Page::Ai => (ai_page::header(app), ai_page::view(app)),
+        Page::Settings => (settings::header(app), settings::view(app)),
     }
 }

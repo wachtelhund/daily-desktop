@@ -27,6 +27,7 @@ mod overview;
 mod page;
 mod pages;
 mod palette;
+mod settings;
 mod shell;
 #[cfg(test)]
 mod snap;
@@ -159,10 +160,12 @@ pub enum Page {
     Github,
     Arc,
     Ai,
+    /// Source health and the agent connection.
+    Settings,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::Ongoing,
         Page::Overview,
         Page::Mail,
@@ -170,6 +173,7 @@ impl Page {
         Page::Github,
         Page::Arc,
         Page::Ai,
+        Page::Settings,
     ];
 
     fn label(self) -> &'static str {
@@ -181,6 +185,7 @@ impl Page {
             Page::Github => "GitHub",
             Page::Arc => "Arc",
             Page::Ai => "AI",
+            Page::Settings => "Settings",
         }
     }
 
@@ -194,6 +199,7 @@ impl Page {
             Page::Github => "⑂",
             Page::Arc => "◭",
             Page::Ai => "✦",
+            Page::Settings => "⚙",
         }
     }
 
@@ -206,6 +212,7 @@ impl Page {
             Page::Github => "g p",
             Page::Arc => "g r",
             Page::Ai => "g a",
+            Page::Settings => "g s",
         }
     }
 }
@@ -275,6 +282,8 @@ pub struct App {
     matter_open: Option<String>,
     /// Ongoing detail: the Sources expander is open.
     sources_open: bool,
+    /// Ongoing: the "Nothing for you right now" footer is open.
+    quiet_open: bool,
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
@@ -378,6 +387,8 @@ pub enum Message {
     CloseMatter,
     /// Ongoing detail: show/hide the Sources chips.
     ToggleSources,
+    /// Ongoing: show/hide the non-actionable matters.
+    ToggleQuiet,
     /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
     StepToggle(u32, u32),
     /// "Do it for me" on a matter, or on one of its steps.
@@ -523,6 +534,7 @@ impl App {
             activity: activity::Feed::default(),
             matter_open: None,
             sources_open: false,
+            quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
             mail_body: None,
             mail_render: None,
@@ -779,7 +791,7 @@ impl App {
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
             // Arc items are not AI subjects (read-only, no Sel).
             Page::Arc => None,
-            Page::Ongoing | Page::Overview | Page::Ai => self
+            Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(MailFilter::Important)
                 .first()
@@ -864,7 +876,7 @@ impl App {
     /// `j` / `k` on the current page.
     fn step(&mut self, delta: i32) -> Task<Message> {
         let order: Vec<Sel> = match self.page {
-            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai => self
+            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(self.mail_filter)
                 .iter()
@@ -1156,6 +1168,7 @@ impl App {
                     Go::Github => Page::Github,
                     Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
+                    Go::Settings => Page::Settings,
                 };
                 Task::none()
             }
@@ -1260,6 +1273,7 @@ impl App {
             }
             Message::CloseMatter => self.matter_open = None,
             Message::ToggleSources => self.sources_open = !self.sources_open,
+            Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::DoIt(mi, si) => return self.do_it(mi, si),
             Message::Bus(Bus::Sync(e)) => {

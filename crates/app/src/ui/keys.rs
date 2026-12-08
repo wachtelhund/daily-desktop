@@ -55,6 +55,7 @@ pub enum Go {
     Github,
     Arc,
     Ai,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +128,7 @@ impl Shortcuts {
                 K::Char('p') => Some(Action::Go(Go::Github)),
                 K::Char('r') => Some(Action::Go(Go::Arc)),
                 K::Char('a') => Some(Action::Go(Go::Ai)),
+                K::Char('s') => Some(Action::Go(Go::Settings)),
                 // "g g" starts over.
                 K::Char('g') if !p.repeat => {
                     self.prefix_at = Some(now);
@@ -170,6 +172,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("g p", "GitHub"),
             ("g r", "Arc"),
             ("g a", "AI"),
+            ("g s", "Settings"),
         ],
     ),
     (
