@@ -340,6 +340,16 @@ local `claude -p` path only keeps priority/insight badges.
   exactly as received (`ProposalAction.wire`, later updates merged key by key). Upsert by `request_id`, then `action_id` (absent fields keep
   their value; a new action needs type/title/preview, a new `send_mail` also `to` and `editable_text`; at
   most 3). Links https only. Unknown request ids: warning, ignored.
+- **Sync now (v0.4.1)**: request kind `sync`, body exactly `{schema: "v1", request_id, kind: "sync",
+  title: "Syncing everything", scope: "all"}` (`scope` is accepted for `sync` only and must be `"all"`),
+  over the same signed webhook and persistent outbox. The agent refreshes everything it feeds Daily
+  (mail, calendar, Arc, matters) and answers with `daily ingest agent` `{request_id, kind: "sync",
+  status}`. Activity: `queued` until delivered, then `running` until a `done`/`ok` or `failed`/`error`
+  result (`pending`/`running` keep it running). API `agent::sync_now() -> Result<request_id,
+  SyncRefused>`: `InFlight {request_id, since}` while the last sync has no final result, `TooSoon
+  {request_id, since, retry_at}` within 2 min of the last one (`SYNC_MIN_INTERVAL_SECS`), `Error`.
+  The last sync is persisted (kv `agent.sync.last`), so both limits hold across restarts; a sync the
+  agent never answers stops blocking after 30 min (`SYNC_STALE_SECS`).
 - **Reply dedupe ("Already replied")**: the user's own addresses live in kv `mail.me` (`daily sources
   configure mail --me <email>` repeatable, `--clear-me`; JSON-RPC `sources.configure {source: mail, me}`;
   never in the repo). A proposed `reply_mail` / `send_mail` action is checked against its thread's newest

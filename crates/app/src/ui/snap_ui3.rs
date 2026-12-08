@@ -506,6 +506,22 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(true, true),
         ),
         (
+            "topbar-sync-now",
+            "Top bar: Sync now next to the sync indicator",
+            with(base(), |a| a.page = Page::Ongoing),
+        ),
+        (
+            "topbar-sync-running",
+            "Sync now pressed: Syncing\u{2026} in the top bar, the tray pill counts it",
+            with(base(), |a| {
+                a.page = Page::Ongoing;
+                let _ = a.update(Message::SyncNow);
+                for e in &mut a.tray.list {
+                    e.since -= std::time::Duration::from_secs(12);
+                }
+            }),
+        ),
+        (
             "fix-already-replied",
             "A proposed reply to a thread you already answered: Already replied",
             replied_app(),

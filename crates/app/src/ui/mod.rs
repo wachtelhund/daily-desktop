@@ -30,6 +30,7 @@ mod shell;
 mod snap;
 #[cfg(test)]
 mod snap_ui3;
+mod sync_now;
 mod textfit;
 mod tray;
 mod update_pill;
@@ -242,6 +243,7 @@ pub struct App {
     step_overrides: std::collections::HashMap<(String, String), bool>,
     /// The global activity tray (every request, survives panel close).
     tray: tray::Tray,
+    sync_now: sync_now::SyncNow,
     mail_body: Option<(String, Result<String, String>)>,
     /// The loaded body, rendered once (links, quotes, signature) for the reader.
     mail_render: Option<(String, pages::mail_body::Rendered)>,
@@ -289,6 +291,10 @@ pub enum Message {
     Navigate(Page),
     Bus(Bus),
     Tick,
+    /// "Sync now" (top bar, palette, `r`).
+    SyncNow,
+    /// One second passed while "Sync now" counts down (redraw only).
+    Second,
     Key(keys::Press),
     Restart,
     /// First redraw after boot (frame probe).
@@ -429,6 +435,7 @@ impl App {
             quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
+            sync_now: sync_now::SyncNow::default(),
             mail_body: None,
             mail_render: None,
             show_quoted: false,
@@ -1108,7 +1115,7 @@ impl App {
                 self.page = p;
                 Task::none()
             }
-            Target::Refresh => self.refresh(),
+            Target::Refresh => self.sync_now(),
             Target::ReduceMotion => {
                 motion::set_reduced(!motion::reduced());
                 self.notice = Some(if motion::reduced() {
@@ -1132,9 +1139,84 @@ impl App {
         }
     }
 
-    fn refresh(&mut self) -> Task<Message> {
+    /// "Sync now" gate: running while a source syncs or its tray row is
+    /// live; then a cooldown from the last start.
+    fn sync_gate(&self, now: Instant) -> sync_now::Gate {
+        let syncing = self
+            .snap
+            .sources
+            .iter()
+            .any(|s| s.state == daily_core::SourceState::Syncing);
+        let row_live = self.sync_now.request_id.as_deref().is_some_and(|id| {
+            self.tray
+                .list
+                .iter()
+                .any(|e| e.request_id == id && e.state.live())
+        });
+        self.sync_now.gate(now, syncing || row_live)
+    }
+
+    /// Sync every source now (and, through dd-link, ask the agent for
+    /// fresh matters). Refused while running or cooling down.
+    fn sync_now(&mut self) -> Task<Message> {
+        let now = Instant::now();
+        match self.sync_gate(now) {
+            sync_now::Gate::Running => {
+                self.notice = Some("A sync is already running");
+                return Task::none();
+            }
+            sync_now::Gate::Cooling(_) => {
+                self.notice = Some("Synced moments ago; try again shortly");
+                return Task::none();
+            }
+            sync_now::Gate::Ready => {}
+        }
+        if !self.agent_live {
+            // Demo/tests: a local row stands in for dd-link's request.
+            let id = self.fixes.next_id();
+            self.tray.record(
+                id.clone(),
+                daily_core::AgentKind::Sync,
+                sync_now::TITLE.to_owned(),
+                tray::Opens::Inline,
+            );
+            self.sync_now.request_id = Some(id);
+        } else {
+            use crate::agent::SyncRefused as R;
+            match crate::agent::sync_now() {
+                Ok(id) => {
+                    self.tray.record(
+                        id.clone(),
+                        daily_core::AgentKind::Sync,
+                        sync_now::TITLE.to_owned(),
+                        tray::Opens::Inline,
+                    );
+                    self.sync_now.request_id = Some(id);
+                    self.reload_tray();
+                }
+                // dd-link knows better (e.g. another window synced): adopt it.
+                Err(
+                    R::InFlight { request_id, since }
+                    | R::TooSoon {
+                        request_id, since, ..
+                    },
+                ) => {
+                    let ago = (chrono::Utc::now() - since).to_std().unwrap_or_default();
+                    self.sync_now.started = Some(now.checked_sub(ago).unwrap_or(now));
+                    self.sync_now.request_id = Some(request_id);
+                    self.reload_tray();
+                    self.notice = Some("Synced moments ago; try again shortly");
+                    return Task::none();
+                }
+                Err(R::Error(e)) => {
+                    log::warn!("sync now: {e}");
+                    self.notice = Some("Could not ask your agent to sync");
+                }
+            }
+        }
         let _ = self.handles.sync.send(SyncRequest::All);
-        self.notice = Some("Syncing sources…");
+        // The top-bar button itself now reads "Syncing…".
+        self.sync_now.started = Some(now);
         Task::none()
     }
 
@@ -1174,7 +1256,7 @@ impl App {
                 self.modal = Some(Modal::Help);
                 Task::none()
             }
-            A::Refresh => self.refresh(),
+            A::Refresh => self.sync_now(),
             A::Close => {
                 self.close_modal();
                 Task::none()
@@ -1322,6 +1404,8 @@ impl App {
                 crate::notify::set_app_active(f);
             }
             Message::Notify(ev) => return self.on_notify(ev),
+            Message::SyncNow => return self.sync_now(),
+            Message::Second => {}
             Message::Tick => {
                 self.tray.prune(Instant::now());
                 self.now = Local::now();
@@ -1520,6 +1604,7 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
         msg,
         Message::Bus(_)
             | Message::Tick
+            | Message::Second
             | Message::Drawn
             | Message::Frame(_)
             | Message::Focus(_)
@@ -1542,12 +1627,16 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
 // ---------------------------------------------------------------------------
 
 fn subscription(app: &App) -> Subscription<Message> {
-    let base = [
+    let mut base = vec![
         Subscription::run(bus_stream),
         Subscription::run(clock_stream),
         Subscription::run(notify_stream),
         iced::event::listen_with(on_event),
     ];
+    // The "Sync now" countdown redraws once a second, only while it counts.
+    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready) {
+        base.push(Subscription::run(second_stream));
+    }
     if app.drawn && app.clock.animating() {
         Subscription::batch(
             base.into_iter()
@@ -1637,6 +1726,32 @@ fn bus_stream() -> impl iced::futures::Stream<Item = Message> {
 fn notify_stream() -> impl iced::futures::Stream<Item = Message> {
     use iced::futures::StreamExt;
     crate::notify::ui_stream().map(Message::Notify)
+}
+
+fn second_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(
+        2,
+        async |mut out: iced::futures::channel::mpsc::Sender<Message>| {
+            let (tx, mut rx) = iced::futures::channel::mpsc::unbounded::<()>();
+            let _ = std::thread::Builder::new()
+                .name("daily-second".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(Duration::from_secs(1));
+                        if tx.unbounded_send(()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            use iced::futures::{SinkExt, StreamExt};
+            while rx.next().await.is_some() {
+                if out.send(Message::Second).await.is_err() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        },
+    )
 }
 
 fn clock_stream() -> impl iced::futures::Stream<Item = Message> {
@@ -1964,6 +2079,29 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn sync_now_runs_once_then_cools_down_and_shows_in_the_tray() {
+        let mut a = app();
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Ready);
+        let _ = a.update(Message::SyncNow);
+        let row = a.tray.list.last().expect("tray row");
+        assert_eq!(row.title, "Syncing everything");
+        assert_eq!(row.kind, daily_core::AgentKind::Sync);
+        // In flight: a second press does nothing.
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Running);
+        let _ = a.update(Message::SyncNow);
+        assert_eq!(a.tray.list.len(), 1);
+        // Done: cooling down for the rest of the 2 minutes.
+        let id = a.sync_now.request_id.clone().unwrap();
+        a.tray.set_state(&id, tray::State::Done);
+        assert!(matches!(
+            a.sync_gate(Instant::now()),
+            sync_now::Gate::Cooling(d) if d > Duration::from_secs(100)
+        ));
+        a.sync_now.started = Some(Instant::now() - sync_now::COOLDOWN);
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Ready);
     }
 
     #[test]

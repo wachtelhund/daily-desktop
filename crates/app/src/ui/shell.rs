@@ -272,7 +272,8 @@ fn topbar(app: &App) -> Element<'_, Message> {
     let mut bar = row![
         search,
         Space::new().width(Length::Fill),
-        sync_indicator(app)
+        sync_indicator(app),
+        super::sync_now::button_view(app),
     ];
     if let Some(p) = super::tray::pill(app) {
         bar = bar.push(p);
