@@ -29,7 +29,7 @@ use daily_core::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -82,6 +82,24 @@ pub const MIGRATIONS: &[&str] = &[
          json TEXT NOT NULL,
          received_at INTEGER NOT NULL
      ) WITHOUT ROWID;",
+    // v4: human titles and seen state for the activity tray; local next-step ticks on matters
+    // (kept across pushes by matter id + step id).
+    "ALTER TABLE outbox ADD COLUMN title TEXT NOT NULL DEFAULT '';
+     ALTER TABLE outbox ADD COLUMN seen_at INTEGER;
+     CREATE TABLE step_marks (
+         matter_id TEXT NOT NULL,
+         step_id TEXT NOT NULL,
+         done INTEGER NOT NULL,
+         queued_at INTEGER NOT NULL,
+         PRIMARY KEY (matter_id, step_id)
+     ) WITHOUT ROWID;
+     CREATE TABLE matter_steps (
+         matter_id TEXT NOT NULL,
+         step_id TEXT NOT NULL,
+         done INTEGER NOT NULL,
+         at INTEGER NOT NULL,
+         PRIMARY KEY (matter_id, step_id)
+     ) WITHOUT ROWID;",
 ];
 
 const KEY_SETUP: &str = "setup_complete";
@@ -120,6 +138,7 @@ pub enum Collection {
     Issues,
     Insights,
     Arc,
+    Matters,
 }
 
 impl Collection {
@@ -131,6 +150,7 @@ impl Collection {
             Self::Issues => "issue",
             Self::Insights => "insight",
             Self::Arc => "arc",
+            Self::Matters => "matter",
         }
     }
 }
@@ -151,6 +171,16 @@ pub trait Item: Serialize + DeserializeOwned {
     /// Legacy v1 ordering column (kept filled for old readers).
     fn sort_key(&self) -> i64 {
         self.ts()
+    }
+}
+
+impl Item for daily_core::matters::Matter {
+    const COLLECTION: Collection = Collection::Matters;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+    fn ts(&self) -> i64 {
+        self.updated_at.timestamp()
     }
 }
 
@@ -779,6 +809,7 @@ impl Store {
                 )?,
                 brief: self.brief()?,
                 sources: self.source_statuses()?,
+                matters: self.matters()?,
                 arc: {
                     let mut v: Vec<ArcItem> = self.query(
                         "SELECT json FROM items WHERE kind = 'arc' ORDER BY ts LIMIT ?1",
@@ -828,6 +859,10 @@ pub struct OutboxEntry {
     pub next_attempt_at: i64,
     pub delivered_at: Option<i64>,
     pub last_error: Option<String>,
+    /// Human title for the activity tray ("Drafting reply to ...").
+    pub title: String,
+    /// When the user saw it finished (activity tray), unix seconds.
+    pub seen_at: Option<i64>,
 }
 
 /// Outbox size by state.
@@ -853,11 +888,13 @@ fn outbox_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxEntry> {
         next_attempt_at: r.get(5)?,
         delivered_at: r.get(6)?,
         last_error: r.get(7)?,
+        title: r.get(8)?,
+        seen_at: r.get(9)?,
     })
 }
 
-const OUTBOX_COLS: &str =
-    "request_id, kind, body, created_at, attempts, next_attempt_at, delivered_at, last_error";
+const OUTBOX_COLS: &str = "request_id, kind, body, created_at, attempts, next_attempt_at, \
+     delivered_at, last_error, title, seen_at";
 
 impl Store {
     /// Queue a request (idempotent by `request_id`).
@@ -865,8 +902,8 @@ impl Store {
         self.conn
             .execute(
                 "INSERT OR IGNORE INTO outbox(request_id, kind, body, created_at, attempts,
-                     next_attempt_at, delivered_at, last_error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     next_attempt_at, delivered_at, last_error, title, seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     e.request_id,
                     e.kind,
@@ -875,7 +912,9 @@ impl Store {
                     e.attempts as i64,
                     e.next_attempt_at,
                     e.delivered_at,
-                    e.last_error
+                    e.last_error,
+                    e.title,
+                    e.seen_at
                 ],
             )
             .map_err(st)?;
@@ -1040,20 +1079,198 @@ impl Store {
         for e in &entries {
             tx.execute(
                 "INSERT OR IGNORE INTO outbox(request_id, kind, body, created_at, attempts,
-                     next_attempt_at, delivered_at, last_error)
-                 VALUES (?1, ?2, ?3, ?4, 0, ?5, NULL, NULL)",
+                     next_attempt_at, delivered_at, last_error, title)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, NULL, NULL, ?6)",
                 params![
                     e.request_id,
                     e.kind,
                     e.body,
                     e.created_at,
-                    e.next_attempt_at
+                    e.next_attempt_at,
+                    e.title
                 ],
             )
             .map_err(st)?;
         }
         tx.commit().map_err(st)?;
         Ok(entries)
+    }
+
+    /// Requests created at or after `since`, plus any still undelivered; newest first.
+    pub fn outbox_recent(&self, since: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
+        let mut q = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {OUTBOX_COLS} FROM outbox
+                 WHERE created_at >= ?1 OR delivered_at IS NULL
+                 ORDER BY created_at DESC, request_id LIMIT ?2"
+            ))
+            .map_err(st)?;
+        let rows = q
+            .query_map(params![since, limit as i64], outbox_row)
+            .map_err(st)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(st)
+    }
+
+    /// Mark requests as seen in the activity tray (`None` = all). Returns how many changed.
+    pub fn outbox_mark_seen(&self, ids: Option<&[String]>, at: i64) -> Result<usize> {
+        match ids {
+            None => self
+                .conn
+                .execute(
+                    "UPDATE outbox SET seen_at = ?1 WHERE seen_at IS NULL OR seen_at < ?1",
+                    [at],
+                )
+                .map_err(st),
+            Some(ids) => {
+                let mut n = 0;
+                for id in ids {
+                    n += self
+                        .conn
+                        .execute(
+                            "UPDATE outbox SET seen_at = ?2
+                             WHERE request_id = ?1 AND (seen_at IS NULL OR seen_at < ?2)",
+                            params![id, at],
+                        )
+                        .map_err(st)?;
+                }
+                Ok(n)
+            }
+        }
+    }
+
+    /// Clear the seen mark (the request needs the user again, e.g. a new proposal).
+    pub fn outbox_mark_unseen(&self, request_id: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE outbox SET seen_at = NULL WHERE request_id = ?1",
+                [request_id],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    /// Tick (`done`) or untick a matter's step: recorded locally at once and queued for the
+    /// agent (coalesced per step, last wins).
+    pub fn tick_step(&self, matter_id: &str, step_id: &str, done: bool, at: i64) -> Result<()> {
+        self.set_step_done(matter_id, step_id, done, at)?;
+        self.conn
+            .execute(
+                "INSERT INTO step_marks(matter_id, step_id, done, queued_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(matter_id, step_id) DO UPDATE SET done = excluded.done",
+                params![matter_id, step_id, done, at],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    /// The oldest queued step tick's time, if any (unix seconds).
+    pub fn step_marks_since(&self) -> Result<Option<i64>> {
+        self.conn
+            .query_row("SELECT min(queued_at) FROM step_marks", [], |r| r.get(0))
+            .map_err(st)
+    }
+
+    /// Take every queued step tick, `(matter_id, step_id, done)`, and turn them into outbox
+    /// entries built by `to_entries` in the same transaction.
+    pub fn take_step_marks(
+        &mut self,
+        to_entries: impl FnOnce(&[(String, String, bool)]) -> Result<Vec<OutboxEntry>>,
+    ) -> Result<Vec<OutboxEntry>> {
+        let tx = self.conn.transaction().map_err(st)?;
+        let marks: Vec<(String, String, bool)> = {
+            let mut q = tx
+                .prepare(
+                    "SELECT matter_id, step_id, done FROM step_marks ORDER BY matter_id, step_id",
+                )
+                .map_err(st)?;
+            let rows = q
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(st)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(st)?
+        };
+        if marks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries = to_entries(&marks)?;
+        tx.execute("DELETE FROM step_marks", []).map_err(st)?;
+        for e in &entries {
+            tx.execute(
+                "INSERT OR IGNORE INTO outbox(request_id, kind, body, created_at, attempts,
+                     next_attempt_at, delivered_at, last_error, title)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, NULL, NULL, ?6)",
+                params![
+                    e.request_id,
+                    e.kind,
+                    e.body,
+                    e.created_at,
+                    e.next_attempt_at,
+                    e.title
+                ],
+            )
+            .map_err(st)?;
+        }
+        tx.commit().map_err(st)?;
+        Ok(entries)
+    }
+
+    /// Every stored matter with the local step ticks applied, in agent order.
+    pub fn matters(&self) -> Result<Vec<daily_core::matters::Matter>> {
+        let mut v: Vec<daily_core::matters::Matter> = self.query(
+            "SELECT json FROM items WHERE kind = 'matter' LIMIT 2000",
+            [],
+            64,
+        )?;
+        self.apply_step_ticks(&mut v)?;
+        daily_core::matters::sort_matters(&mut v);
+        Ok(v)
+    }
+
+    /// Record a local tick on a matter's next step (kept across pushes).
+    pub fn set_step_done(&self, matter_id: &str, step_id: &str, done: bool, at: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO matter_steps(matter_id, step_id, done, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(matter_id, step_id) DO UPDATE SET done = excluded.done, at = excluded.at",
+                params![matter_id, step_id, done, at],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    /// Overwrite each step's `done` with the user's local tick, if there is one.
+    pub fn apply_step_ticks(&self, v: &mut [daily_core::matters::Matter]) -> Result<()> {
+        let mut q = self
+            .conn
+            .prepare_cached("SELECT matter_id, step_id, done FROM matter_steps")
+            .map_err(st)?;
+        let ticks: HashMap<(String, String), bool> = q
+            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))
+            .map_err(st)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(st)?;
+        if ticks.is_empty() {
+            return Ok(());
+        }
+        for m in v {
+            for s in &mut m.next_steps {
+                if let Some(d) = ticks.get(&(m.id.clone(), s.id.clone())) {
+                    s.done = *d;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Drop local ticks of matters that no longer exist.
+    pub fn prune_step_ticks(&self) -> Result<usize> {
+        self.conn
+            .execute(
+                "DELETE FROM matter_steps WHERE matter_id NOT IN
+                     (SELECT id FROM items WHERE kind = 'matter')",
+                [],
+            )
+            .map_err(st)
     }
 
     pub fn put_agent_result(&self, request_id: &str, json: &str, at: i64) -> Result<()> {
@@ -1066,6 +1283,30 @@ impl Store {
             )
             .map_err(st)?;
         Ok(())
+    }
+
+    /// The newest known message of a mail thread (any mailbox), if any.
+    pub fn latest_in_thread(&self, thread_id: &str) -> Result<Option<MailItem>> {
+        let mut v: Vec<MailItem> = self.query(
+            "SELECT json FROM items WHERE kind = 'mail' AND json_extract(json, '$.thread_id') = ?1
+             ORDER BY ts DESC LIMIT 1",
+            [thread_id],
+            1,
+        )?;
+        Ok(v.pop())
+    }
+
+    /// Stored agent results received at or after `since` (unix seconds), as JSON.
+    pub fn agent_results_since(&self, since: i64) -> Result<Vec<String>> {
+        let mut q = self
+            .conn
+            .prepare_cached(
+                "SELECT json FROM agent_results WHERE received_at >= ?1
+                 ORDER BY received_at DESC LIMIT 500",
+            )
+            .map_err(st)?;
+        let rows = q.query_map([since], |r| r.get(0)).map_err(st)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(st)
     }
 
     pub fn agent_result(&self, request_id: &str) -> Result<Option<String>> {

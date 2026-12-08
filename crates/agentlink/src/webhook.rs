@@ -10,6 +10,7 @@
 //!   `X-Daily-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(key, "<t>.<raw body>")>`, where the
 //!   key is the secret file's text (the 64 hex characters, trimmed).
 
+use daily_core::matters::MatterRef;
 use daily_core::{AgentItem, AgentKind, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -259,7 +260,15 @@ pub struct Approve {
     pub action_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_text: Option<String>,
+    /// The full action object exactly as the agent proposed it (incl. `exec`, minus
+    /// status/link/error), so this agent run can execute it without seeing the proposal.
+    /// `null` when Daily does not have it.
+    #[serde(default)]
+    pub action: Option<serde_json::Value>,
 }
+
+/// Largest `approve.action` (the agent's own action object, incl. `exec`).
+pub const MAX_APPROVE_ACTION: usize = 128 * 1024;
 
 /// `dismiss`: drop a proposal (no `action_id`) or one action of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,7 +302,16 @@ pub struct RequestBody {
     pub approve: Option<Approve>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismiss: Option<Dismiss>,
+    /// `do_it` / `step_done` / `step_undone`: the matter (and step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<MatterRef>,
+    /// Human title, as the activity tray shows it ("Drafting reply to ...").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
+
+/// Longest request title.
+pub const MAX_TITLE: usize = 200;
 
 impl RequestBody {
     pub fn new(request_id: String, kind: AgentKind) -> Self {
@@ -309,6 +327,8 @@ impl RequestBody {
             instruction: None,
             approve: None,
             dismiss: None,
+            matter: None,
+            title: None,
         }
     }
 
@@ -329,7 +349,50 @@ impl RequestBody {
         let draft =
             self.mail_id.is_some() || self.thread_id.is_some() || self.instruction.is_some();
         let (approve, dismiss) = (self.approve.is_some(), self.dismiss.is_some());
+        if self
+            .title
+            .as_ref()
+            .is_some_and(|t| t.chars().count() > MAX_TITLE)
+        {
+            return bad("title too long");
+        }
+        let matter = self.matter.is_some();
+        let matter_ok = |step: bool| {
+            self.matter.as_ref().is_some_and(|m| {
+                !m.id.is_empty() && (!step || m.step_id.as_deref().is_some_and(|s| !s.is_empty()))
+            })
+        };
+        if matter
+            && !matches!(
+                self.kind,
+                AgentKind::DoIt | AgentKind::StepDone | AgentKind::StepUndone
+            )
+        {
+            return bad("matter is only for do_it, step_done and step_undone");
+        }
         match self.kind {
+            AgentKind::DoIt => {
+                if !matter_ok(false) {
+                    return bad("matter {id, step_id?} is required");
+                }
+                if marks || draft || approve || dismiss || self.item.is_some() {
+                    return bad("only matter and prompt");
+                }
+            }
+            AgentKind::StepDone | AgentKind::StepUndone => {
+                if !matter_ok(true) {
+                    return bad("matter {id, step_id} is required");
+                }
+                if marks
+                    || draft
+                    || approve
+                    || dismiss
+                    || self.item.is_some()
+                    || self.prompt.is_some()
+                {
+                    return bad("only matter");
+                }
+            }
             AgentKind::MarkRead | AgentKind::MarkUnread => {
                 if !marks || self.mail_ids.len() > MAX_MARK_IDS {
                     return bad("mail_ids must list 1 to 500 ids");
@@ -382,6 +445,13 @@ impl RequestBody {
                 }
                 if a.edited_text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
                     return bad("edited_text too long");
+                }
+                if let Some(x) = &a.action
+                    && (!x.is_object()
+                        || serde_json::to_vec(x).map_or(usize::MAX, |b| b.len())
+                            > MAX_APPROVE_ACTION)
+                {
+                    return bad("approve.action must be the stored action object");
                 }
                 if marks || draft || dismiss || self.item.is_some() || self.prompt.is_some() {
                     return bad("only approve");
@@ -560,8 +630,13 @@ mod tests {
             request_id: "fix-1".into(),
             action_id: "a1".into(),
             edited_text: Some("Hi".into()),
+            action: None,
         });
         a.validate().unwrap();
+        // Without a stored action the body still says so explicitly.
+        let v: serde_json::Value = serde_json::from_slice(&a.to_bytes().unwrap()).unwrap();
+        assert!(v["approve"]["action"].is_null());
+        assert!(v["approve"].as_object().unwrap().contains_key("action"));
         let mut d = RequestBody::new(id(), AgentKind::Dismiss);
         d.dismiss = Some(Dismiss {
             request_id: "fix-1".into(),

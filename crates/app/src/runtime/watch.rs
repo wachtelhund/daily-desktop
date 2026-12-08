@@ -23,6 +23,9 @@ pub struct Watcher {
     pid: u32,
     /// The last `daily ingest agent` seen (kv `agent.last_push`).
     agent_push: Option<String>,
+    /// The last `daily ingest matters` seen (kv `matters.last_push`) and the matter ids then.
+    matters_push: Option<String>,
+    matter_ids: HashSet<String>,
     seen: HashMap<SourceKind, Option<IngestStats>>,
     ids: HashMap<SourceKind, HashSet<String>>,
 }
@@ -41,6 +44,8 @@ impl Watcher {
         let mut w = Self {
             pid,
             agent_push: store.get_kv(crate::ingest::AGENT_PUSH_KEY)?,
+            matters_push: store.get_kv(crate::ingest::MATTERS_PUSH_KEY)?,
+            matter_ids: store.ids(Collection::Matters)?.into_iter().collect(),
             seen: HashMap::new(),
             ids: HashMap::new(),
         };
@@ -69,6 +74,31 @@ impl Watcher {
                         out.push(SyncEvent::AgentResult(r));
                     }
                 }
+            }
+        }
+        let mpush = store.get_kv(crate::ingest::MATTERS_PUSH_KEY)?;
+        if mpush != self.matters_push {
+            self.matters_push = mpush.clone();
+            let current: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
+            let known = std::mem::replace(&mut self.matter_ids, current.clone());
+            let p: Option<crate::ingest::MattersPush> =
+                mpush.and_then(|j| serde_json::from_str(&j).ok());
+            if p.is_some_and(|p| p.writer_pid != self.pid) {
+                let mut gone: Vec<String> = known.difference(&current).cloned().collect();
+                if !gone.is_empty() {
+                    gone.sort();
+                    out.push(SyncEvent::Removed {
+                        feed: Feed::Matters,
+                        ids: gone,
+                    });
+                }
+                let items = store.matters()?;
+                let new = items
+                    .iter()
+                    .map(|m| m.id.clone())
+                    .filter(|id| !known.contains(id))
+                    .collect();
+                out.push(SyncEvent::MattersUpserted { items, new });
             }
         }
         for k in FEEDS {

@@ -5,7 +5,9 @@
 
 use crate::providers::{self, IngestStats};
 use chrono::{DateTime, Utc};
-use daily_agentlink::ingest::{self, AgentBatch, ArcBatch, EventBatch, MailBatch, Meta, Mode};
+use daily_agentlink::ingest::{
+    self, AgentBatch, ArcBatch, EventBatch, MailBatch, MattersBatch, Meta, Mode,
+};
 use daily_core::{
     AgentResult, CalendarEvent, Error, Feed, ProviderId, Result, SourceKind, SourceState,
     SourceStatus, SyncEvent,
@@ -238,13 +240,20 @@ pub fn apply_mail(
             ids: removed,
         });
     }
-    if !b.items.is_empty() {
+    let fresh_mail = !b.items.is_empty();
+    if fresh_mail {
         events.push(SyncEvent::MailUpserted {
             items: b.items,
             new,
         });
     }
     events.push(SyncEvent::SourceStatus(status));
+    if fresh_mail {
+        // A reply the user just sent (or a newer message) blocks proposed replies on that thread.
+        for r in crate::agent::refresh_reply_guards(store, now)? {
+            events.push(SyncEvent::AgentResult(r));
+        }
+    }
     Ok((o, events))
 }
 
@@ -396,6 +405,106 @@ pub fn apply_arc(
     Ok((o, events))
 }
 
+/// kv key recording the last matters push (so another process's push reaches the app).
+pub const MATTERS_PUSH_KEY: &str = "matters.last_push";
+
+/// What the last `daily ingest matters` wrote (see `runtime/watch.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MattersPush {
+    pub at: DateTime<Utc>,
+    pub writer_pid: u32,
+    pub total: usize,
+}
+
+/// Apply `daily ingest matters`. `replace` replaces the whole set; the user's local step ticks
+/// are kept (by matter id + step id) and applied to what is emitted.
+pub fn apply_matters(
+    store: &mut Store,
+    mut b: MattersBatch,
+    now: DateTime<Utc>,
+) -> Result<(Value, Vec<SyncEvent>)> {
+    let existing: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
+    let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
+    let new: Vec<String> = b
+        .items
+        .iter()
+        .filter(|m| !existing.contains(&m.id))
+        .map(|m| m.id.clone())
+        .collect();
+    let mut removed: Vec<String> = match b.mode {
+        Mode::Replace => existing
+            .iter()
+            .filter(|id| !batch_ids.contains(id.as_str()))
+            .cloned()
+            .collect(),
+        Mode::Merge => b
+            .deleted
+            .iter()
+            .filter(|id| existing.contains(*id))
+            .cloned()
+            .collect(),
+    };
+    removed.sort();
+    match b.mode {
+        Mode::Replace => store.replace(&b.items)?,
+        Mode::Merge => {
+            store.upsert(&b.items)?;
+            let ids: Vec<&str> = removed.iter().map(String::as_str).collect();
+            store.delete(Collection::Matters, &ids)?;
+        }
+    }
+    store.prune_step_ticks()?;
+    store.apply_step_ticks(&mut b.items)?;
+    let total = store.count(Collection::Matters)?;
+    store.set_kv(
+        MATTERS_PUSH_KEY,
+        &serde_json::to_string(&MattersPush {
+            at: now,
+            writer_pid: std::process::id(),
+            total,
+        })?,
+    )?;
+    let out = json!({
+        "feed": "matters",
+        "mode": b.mode,
+        "received": b.items.len(),
+        "new": new.len(),
+        "updated": b.items.len() - new.len(),
+        "deleted": removed.len(),
+        "total": total,
+        "warnings": b.warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
+        "more_warnings": b.warnings.len().saturating_sub(MAX_WARNINGS),
+    });
+    let mut events = Vec::with_capacity(2);
+    if !removed.is_empty() {
+        events.push(SyncEvent::Removed {
+            feed: Feed::Matters,
+            ids: removed,
+        });
+    }
+    if !b.items.is_empty() {
+        events.push(SyncEvent::MattersUpserted {
+            items: b.items,
+            new,
+        });
+    }
+    Ok((out, events))
+}
+
+/// `daily ingest matters`, shared by the socket handler and the CLI.
+pub fn ingest_matters(
+    store: &mut Store,
+    payload: &Value,
+    emit: &dyn Fn(SyncEvent),
+) -> Result<Value> {
+    let b = ingest::parse_matters(payload).map_err(|e| Error::Parse(e.to_string()))?;
+    let (out, events) = apply_matters(store, b, Utc::now())?;
+    for e in events {
+        emit(e);
+    }
+    Ok(out)
+}
+
 /// kv key recording the last agent-result push (so another process's push reaches the app).
 pub const AGENT_PUSH_KEY: &str = "agent.last_push";
 
@@ -451,6 +560,10 @@ pub fn apply_agent(
         if r.item.is_none() {
             r.item = crate::agent::item_of(&sent);
         }
+        if r.matter_id.is_none() {
+            r.matter_id = crate::agent::matter_of(&sent);
+        }
+        crate::agent::apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
         store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
         if was_new {
             new += 1;

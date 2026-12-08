@@ -143,6 +143,7 @@ impl Control {
                 enabled,
                 provider,
                 base_url,
+                me,
             } => {
                 let (s, switched) = crate::link::configure(
                     &mut store,
@@ -150,6 +151,7 @@ impl Control {
                     enabled,
                     provider,
                     base_url.as_deref(),
+                    me.as_deref(),
                 )?;
                 if switched {
                     // The cache was cleared for the new provider.
@@ -196,6 +198,9 @@ impl Control {
             }
             Request::IngestAgent { batch } => {
                 crate::ingest::ingest_agent(&store, &batch, &|e| self.emit(e))
+            }
+            Request::IngestMatters { batch } => {
+                crate::ingest::ingest_matters(&mut store, &batch, &|e| self.emit(e))
             }
             Request::AgentStatus => {
                 let mut v = crate::agent::status_json(&store)?;

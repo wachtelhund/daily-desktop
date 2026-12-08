@@ -1,0 +1,286 @@
+//! Matters (v0.4.0): what is going on, abstracted by the user's agent from its own research
+//! (mail threads, issues, Arc sites, chat). Daily shows these on its home ("Ongoing") instead of
+//! mirroring the underlying mails or issues. Pushed with `daily ingest matters`.
+//!
+//! Also the activity model: every request Daily sent to the agent, with a human title and a
+//! state, kept across modal closes and restarts.
+
+use crate::{AgentItem, AgentKind};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Where a matter stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatterState {
+    Active,
+    Waiting,
+    Blocked,
+    /// Fades out 24 h after `updated_at` ([`Matter::visible_at`]).
+    Done,
+}
+
+/// A concrete step for the user. `done` is local state once the user toggled it (kept across
+/// pushes by matter id + step id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextStep {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+    /// The agent can do this step ("Do it" on the step).
+    #[serde(default)]
+    pub do_it: bool,
+}
+
+/// The "Do it for me" offer on a matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoIt {
+    pub label: String,
+    /// What the agent will do.
+    pub preview: String,
+}
+
+/// What kind of thing a matter source is (shown as a small chip with an icon).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatterSourceType {
+    Mail,
+    Thread,
+    Pr,
+    Issue,
+    Arc,
+    Event,
+    Discord,
+    Doc,
+    Other,
+}
+
+/// A reference behind a matter: a label and maybe a link, never the content itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatterSource {
+    #[serde(rename = "type")]
+    pub kind: MatterSourceType,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// One matter, as the agent described it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Matter {
+    pub id: String,
+    pub title: String,
+    /// One-line current status.
+    pub status: String,
+    pub state: MatterState,
+    /// 1 = most important (agent-ordered); ties by `updated_at`, newest first.
+    pub priority: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Progress in per-mille (0 ..= 1000); the wire carries 0.0 ..= 1.0. See [`Matter::progress`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_permille: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next_steps: Vec<NextStep>,
+    /// Absent = no "Do it for me" button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub do_it: Option<DoIt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub due_all_day: bool,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<MatterSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// Done matters stay this long after their last update.
+pub const DONE_VISIBLE_HOURS: i64 = 24;
+
+impl Matter {
+    /// Progress as a fraction 0.0 ..= 1.0 (for a progress bar).
+    pub fn progress(&self) -> Option<f32> {
+        self.progress_permille
+            .map(|p| f32::from(p.min(1000)) / 1000.0)
+    }
+
+    /// Shown at `now`: everything but done matters older than [`DONE_VISIBLE_HOURS`].
+    pub fn visible_at(&self, now: DateTime<Utc>) -> bool {
+        self.state != MatterState::Done
+            || now - self.updated_at < chrono::Duration::hours(DONE_VISIBLE_HOURS)
+    }
+}
+
+/// Agent order: priority ascending, then most recently updated, then id.
+pub fn sort_matters(v: &mut [Matter]) {
+    v.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then(b.updated_at.cmp(&a.updated_at))
+            .then(a.id.cmp(&b.id))
+    });
+}
+
+/// `{"id": "m-..", "step_id"?: "s1"}` in `do_it` / `step_done` / `step_undone` requests.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatterRef {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Activity
+// ---------------------------------------------------------------------------
+
+/// Where a request is, as the activity tray shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityState {
+    /// In the outbox (not delivered yet, retrying, or no agent configured).
+    Queued,
+    /// Delivered; no result yet.
+    Sent,
+    /// The agent reported pending/running.
+    Running,
+    /// The agent needs the user (a question or an approval).
+    NeedsYou,
+    Done,
+    Failed,
+}
+
+impl ActivityState {
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Done | Self::Failed)
+    }
+}
+
+/// One request in the activity list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub request_id: String,
+    /// Human title, e.g. "Drafting reply to Kalmar Energi".
+    pub title: String,
+    pub kind: AgentKind,
+    pub created_at: DateTime<Utc>,
+    pub state: ActivityState,
+    /// When it reached done/failed/needs_you (for elapsed time and "Earlier today").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+    /// Retrying delivery: the last error (never the URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<AgentItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_id: Option<String>,
+    /// The result has a proposal to show (fix/act/do_it).
+    #[serde(default)]
+    pub has_proposal: bool,
+    /// The user has seen it since it finished (or needed them).
+    #[serde(default)]
+    pub seen: bool,
+    /// The agent said the proposal expired: offer "Run Fix again" (`agent::retry`).
+    #[serde(default)]
+    pub expired: bool,
+    /// It was run again as this request (the new proposal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_as: Option<String>,
+    /// The fix/act/do_it or approve request this one re-ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+}
+
+/// Counts for the tray pill and the dock badge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityCounts {
+    pub queued: usize,
+    pub sent: usize,
+    pub running: usize,
+    pub needs_you: usize,
+    pub done: usize,
+    pub failed: usize,
+    /// Finished (done/failed) and needs_you entries the user has not seen yet.
+    pub unseen: usize,
+}
+
+impl ActivityCounts {
+    pub fn of(entries: &[ActivityEntry]) -> Self {
+        let mut c = Self::default();
+        for e in entries {
+            match e.state {
+                ActivityState::Queued => c.queued += 1,
+                ActivityState::Sent => c.sent += 1,
+                ActivityState::Running => c.running += 1,
+                ActivityState::NeedsYou => c.needs_you += 1,
+                ActivityState::Done => c.done += 1,
+                ActivityState::Failed => c.failed += 1,
+            }
+            if !e.seen && (e.state.is_finished() || e.state == ActivityState::NeedsYou) {
+                c.unseen += 1;
+            }
+        }
+        c
+    }
+
+    /// Requests still in progress (queued, sent or running).
+    pub fn in_flight(&self) -> usize {
+        self.queued + self.sent + self.running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(id: &str, prio: u32, hours_ago: i64, state: MatterState) -> Matter {
+        Matter {
+            id: id.into(),
+            title: format!("Matter {id}"),
+            status: "ok".into(),
+            state,
+            priority: prio,
+            phase: None,
+            progress_permille: None,
+            blocking: None,
+            waiting_on: None,
+            next_steps: Vec::new(),
+            do_it: None,
+            due: None,
+            due_all_day: false,
+            updated_at: Utc::now() - chrono::Duration::hours(hours_ago),
+            sources: Vec::new(),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn order_and_done_fade() {
+        let mut v = vec![
+            m("c", 2, 1, MatterState::Active),
+            m("a", 1, 5, MatterState::Waiting),
+            m("b", 1, 2, MatterState::Blocked),
+        ];
+        sort_matters(&mut v);
+        let ids: Vec<&str> = v.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["b", "a", "c"]);
+        let now = Utc::now();
+        assert!(m("d", 1, 23, MatterState::Done).visible_at(now));
+        assert!(!m("d", 1, 25, MatterState::Done).visible_at(now));
+        assert!(m("e", 1, 99, MatterState::Active).visible_at(now));
+    }
+}

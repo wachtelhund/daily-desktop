@@ -65,7 +65,9 @@ fn demo_activity(a: &mut App) {
         actions: Vec::new(),
         proposal: None,
         item: it,
+        matter_id: None,
         received_at: now,
+        error_code: None,
     };
     let mail0 = a.snap.mail[0].id.clone();
     let mail2 = a.snap.mail[2].id.clone();
@@ -166,6 +168,7 @@ fn demo_activity(a: &mut App) {
                 None,
             ),
         ],
+        proposed_at: None,
     });
     a.activity.on_request(
         "req-fix",

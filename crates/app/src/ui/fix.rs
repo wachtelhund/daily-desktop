@@ -28,6 +28,7 @@ fn glyph(k: Kind) -> &'static str {
         Kind::Pr => "⑂",
         Kind::Issue => "◎",
         Kind::Arc => "◭",
+        Kind::Matter => "◆",
     }
 }
 
@@ -1072,6 +1073,10 @@ mod tests {
             status: st,
             link: None,
             error: None,
+            error_code: None,
+            exec: None,
+            wire: None,
+            reply_guard: None,
         }
     }
 
