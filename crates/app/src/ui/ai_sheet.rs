@@ -64,6 +64,8 @@ pub struct Sheet {
     cancel: Option<CancelToken>,
     /// Counts for the unfocused context line.
     counts: [usize; 4],
+    /// The fix proposal shown at the top (index into `App::fixes`).
+    pub fix: Option<usize>,
 }
 
 const MAIL_SUGGEST: &[&str] = &[
@@ -174,6 +176,7 @@ impl Sheet {
             seq: 0,
             cancel: None,
             counts,
+            fix: None,
         }
     }
 
@@ -599,7 +602,7 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
     Some(c.into())
 }
 
-pub fn view(s: &Sheet) -> Element<'_, Message> {
+pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     let head = row![
         container(text("✦").size(size::TITLE).color(color::MAGENTA))
             .center_x(Length::Fixed(space::XXL + space::SM))
@@ -618,7 +621,18 @@ pub fn view(s: &Sheet) -> Element<'_, Message> {
     .spacing(space::MD)
     .align_y(Alignment::Center);
 
-    let mut c = column![head, context_block(s), prompt_block(s)].spacing(space::XL);
+    let mut c = column![head].spacing(space::XL);
+    if let Some(fi) = s.fix {
+        c = c.push(super::fix::card(
+            &app.fixes,
+            fi,
+            super::fix::agent_name(app),
+            app.clock.now,
+        ));
+    } else {
+        c = c.push(context_block(s));
+    }
+    c = c.push(prompt_block(s));
     if let Some(r) = result_block(s) {
         c = c.push(r);
     }

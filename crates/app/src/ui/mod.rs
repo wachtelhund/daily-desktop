@@ -10,11 +10,13 @@
 mod ai_page;
 mod ai_sheet;
 mod anim;
+mod arc;
 mod bench;
 #[cfg(test)]
 mod demo;
 mod derived;
 mod first_run;
+mod fix;
 mod fuzzy;
 mod github;
 mod horizon;
@@ -108,15 +110,17 @@ pub enum Page {
     Mail,
     Calendar,
     Github,
+    Arc,
     Ai,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Overview,
         Page::Mail,
         Page::Calendar,
         Page::Github,
+        Page::Arc,
         Page::Ai,
     ];
 
@@ -126,6 +130,7 @@ impl Page {
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
+            Page::Arc => "Arc",
             Page::Ai => "AI",
         }
     }
@@ -137,6 +142,7 @@ impl Page {
             Page::Mail => "✉",
             Page::Calendar => "▦",
             Page::Github => "⑂",
+            Page::Arc => "◭",
             Page::Ai => "✦",
         }
     }
@@ -147,6 +153,7 @@ impl Page {
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
+            Page::Arc => "g r",
             Page::Ai => "g a",
         }
     }
@@ -160,6 +167,13 @@ pub enum Sel {
     Event(u32),
     Pr(u32),
     Issue(u32),
+}
+
+/// What a Fix button is for: a snapshot item or an Arc item (by index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixSubject {
+    Item(Sel),
+    Arc(u32),
 }
 
 #[derive(Debug)]
@@ -216,6 +230,15 @@ pub struct App {
     sel_gh: Option<ItemRef>,
     gh_tab: github::Tab,
 
+    /// Arc projects and sites (read-only, pushed by the agent).
+    arc: Vec<arc::ArcItem>,
+    /// Fix requests to the user's agent and their proposals.
+    fixes: fix::Fixes,
+    /// `agent_name` from the local agent config ("Your agent" when unset).
+    agent_name: Option<String>,
+    /// Requests for the agent outbox (dd-link drains this; tests read it).
+    agent_out: Vec<fix::Outgoing>,
+
     // Palette
     query: String,
     results: Vec<u32>,
@@ -248,8 +271,8 @@ pub enum Message {
     Focus(bool),
 
     Select(Sel),
-    /// "Fix" on a Do-next item: hand it to the user's agent.
-    Fix(daily_core::rank::DoKind, String),
+    /// "Fix" on a Do-next item: hand it to the user's agent (ui3's Fix flow).
+    FixItem(daily_core::rank::DoKind, String),
     /// Go to the item's page and select it.
     Show(Sel),
     Open(Sel),
@@ -266,6 +289,12 @@ pub enum Message {
     CopyDraft,
 
     GhTab(github::Tab),
+    /// Open an Arc item in the browser.
+    ArcOpen(u32),
+    /// Ask the agent to fix an item (opens the AI panel with the proposal).
+    FixFor(FixSubject),
+    /// A proposal card interaction.
+    Fix(fix::Msg),
 
     WeekShift(i32),
     WeekToday,
@@ -373,6 +402,10 @@ impl App {
             cal_day: now.date_naive(),
             sel_gh: None,
             gh_tab: github::Tab::default(),
+            arc: Vec::new(),
+            fixes: fix::Fixes::default(),
+            agent_name: None,
+            agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
@@ -395,8 +428,9 @@ impl App {
             self.modal_since = t;
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
-        // Ambient motion (grid drift, breathing dots) only on the first-run screen.
-        self.clock.continuous = self.first_run.is_first_run();
+        // Ambient motion (grid drift, breathing dots) on the first-run screen;
+        // the agent "working" sweep while a fix is pending or running.
+        self.clock.continuous = self.first_run.is_first_run() || self.fixes.animating();
     }
 
     /// Progress of the page's view transition.
@@ -455,6 +489,8 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
+            // Arc items are not AI subjects (read-only, no Sel).
+            Page::Arc => None,
             Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
@@ -539,6 +575,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
+            Page::Arc => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -570,6 +607,84 @@ impl App {
         let sheet = ai_sheet::Sheet::new(self, s);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// The wire target and a title for a Fix subject.
+    fn fix_target(&self, subj: FixSubject) -> Option<(fix::Target, String)> {
+        use fix::{Kind, Target};
+        let dec = |s: &str| daily_core::text::decode_entities(s).into_owned();
+        Some(match subj {
+            FixSubject::Item(Sel::Mail(i)) => {
+                let m = self.snap.mail.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Mail,
+                        id: m.id.to_string(),
+                    },
+                    dec(&m.subject),
+                )
+            }
+            FixSubject::Item(Sel::Event(i)) => {
+                let e = self.snap.events.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Event,
+                        id: e.id.to_string(),
+                    },
+                    dec(&e.title),
+                )
+            }
+            FixSubject::Item(Sel::Pr(i)) => {
+                let p = self.snap.pull_requests.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Pr,
+                        id: format!("{}#{}", p.repo, p.number),
+                    },
+                    dec(&p.title),
+                )
+            }
+            FixSubject::Item(Sel::Issue(i)) => {
+                let x = self.snap.issues.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Issue,
+                        id: format!("{}#{}", x.repo, x.number),
+                    },
+                    dec(&x.title),
+                )
+            }
+            FixSubject::Arc(i) => {
+                let a = self.arc.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Arc,
+                        id: a.id.clone(),
+                    },
+                    dec(&a.name),
+                )
+            }
+        })
+    }
+
+    /// Fix button: send (or reuse) a fix request and show its card in the
+    /// AI panel, focused on the item.
+    fn fix_for(&mut self, subj: FixSubject) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(subj) else {
+            return Task::none();
+        };
+        if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
+            self.agent_out.push(out);
+        }
+        let sel = match subj {
+            FixSubject::Item(s) => Some(s),
+            FixSubject::Arc(_) => None,
+        };
+        self.close_modal();
+        let mut sheet = ai_sheet::Sheet::new(self, sel);
+        sheet.fix = self.fixes.for_target(&target);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        Task::none()
     }
 
     /// Close any modal; a running AI request is cancelled.
@@ -654,6 +769,7 @@ impl App {
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
                     Go::Github => Page::Github,
+                    Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
                 };
                 Task::none()
@@ -819,18 +935,35 @@ impl App {
             }
 
             Message::Select(s) => return self.select(s),
-            Message::Fix(kind, id) => {
-                // Until the agent webhook lands (daily-link), Fix opens the
-                // "Let AI fix it" sheet on the item.
-                let sel = self
-                    .derived
-                    .do_next
-                    .iter()
-                    .find(|r| r.item.kind == kind && r.item.id == id)
-                    .and_then(|r| r.sel)
-                    // Rows outside Do-next (e.g. GitHub page): look up by id.
-                    .or_else(|| self.resolve(&github::fix_ref(kind, id)?));
-                return self.open_ai(sel);
+            Message::FixItem(kind, id) => {
+                use daily_core::rank::DoKind;
+                let subj = match kind {
+                    DoKind::Arc => self
+                        .snap
+                        .arc
+                        .iter()
+                        .position(|x| x.id == id)
+                        .map(|i| FixSubject::Arc(i as u32)),
+                    _ => self
+                        .derived
+                        .do_next
+                        .iter()
+                        .find(|r| r.item.kind == kind && r.item.id == id)
+                        .and_then(|r| r.sel)
+                        .or_else(|| {
+                            self.resolve(&match kind {
+                                DoKind::Mail => ItemRef::Mail(id),
+                                DoKind::Event => ItemRef::Event(id),
+                                DoKind::Pr => ItemRef::PullRequest(id),
+                                DoKind::Issue => ItemRef::Issue(id),
+                                DoKind::Arc => return None,
+                            })
+                        })
+                        .map(FixSubject::Item),
+                };
+                if let Some(subj) = subj {
+                    return self.fix_for(subj);
+                }
             }
             Message::Show(s) => {
                 return self.run_target(match s {
@@ -890,6 +1023,17 @@ impl App {
                 }
             }
 
+            Message::FixFor(subj) => return self.fix_for(subj),
+            Message::Fix(m) => {
+                if let Some(out) = self.fixes.update(m, Instant::now()) {
+                    self.agent_out.push(out);
+                }
+            }
+            Message::ArcOpen(i) => {
+                if let Some(u) = arc::url(self, i) {
+                    jobs::open_url(u);
+                }
+            }
             Message::GhTab(t) => {
                 if self.gh_tab != t {
                     self.gh_tab = t;
@@ -1262,7 +1406,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Ai(s) => (ai_sheet::view(s), false),
+        Modal::Ai(s) => (ai_sheet::view(app, s), false),
     };
     let _ = top;
     let placed = match modal {

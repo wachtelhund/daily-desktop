@@ -1,0 +1,940 @@
+//! "Fix": the reusable proposal component. Any item (mail, event, PR,
+//! issue, Arc) gets a Fix button; pressing it sends a `fix` request to the
+//! user's agent (signed webhook, dd-link's outbox) and shows a card here:
+//!
+//! pending ("<agent> is looking into it…", synthwave sweep) -> proposal
+//! (summary + 1-3 action cards: preview, Approve / Edit text / Dismiss) ->
+//! per action approved -> running -> done (link) / failed (retry).
+//!
+//! Nothing runs without an explicit Approve; the agent executes, Daily only
+//! shows. State is upserted from `ingest agent` results by request id
+//! (+ action id), so later pushes move actions along live.
+
+// The result side (`Update`, `apply`, the agent-set statuses) is fed by
+// dd-link's AgentResult event once its API lands; until then only tests
+// and snaps construct it.
+#![allow(dead_code)]
+
+use super::widgets::{mono, muted};
+use super::{App, Message};
+use crate::motion;
+use crate::theme::{self, color, size, space};
+use iced::widget::{Column, Space, column, container, row, text, text_editor};
+use iced::{Alignment, Color, Element, Length};
+use std::time::Instant;
+
+/// What a fix is about (`item.type` on the wire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Mail,
+    Event,
+    Pr,
+    Issue,
+    Arc,
+}
+
+impl Kind {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Kind::Mail => "mail",
+            Kind::Event => "event",
+            Kind::Pr => "pr",
+            Kind::Issue => "issue",
+            Kind::Arc => "arc",
+        }
+    }
+
+    fn glyph(self) -> &'static str {
+        match self {
+            Kind::Mail => "✉",
+            Kind::Event => "▦",
+            Kind::Pr => "⑂",
+            Kind::Issue => "◎",
+            Kind::Arc => "◭",
+        }
+    }
+}
+
+/// The item a fix is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub kind: Kind,
+    pub id: String,
+}
+
+/// Action types from the v1 proposal contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionType {
+    ForwardMail,
+    ReplyMail,
+    StartAgents,
+    ArcNote,
+    CalendarReply,
+    Other,
+}
+
+impl ActionType {
+    fn label(self) -> &'static str {
+        match self {
+            ActionType::ForwardMail => "Forward",
+            ActionType::ReplyMail => "Reply",
+            ActionType::StartAgents => "Start agents",
+            ActionType::ArcNote => "Arc note",
+            ActionType::CalendarReply => "Calendar reply",
+            ActionType::Other => "Action",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionStatus {
+    Proposed,
+    Approved,
+    Running,
+    Done,
+    Failed,
+    Dismissed,
+}
+
+impl ActionStatus {
+    fn label(self) -> &'static str {
+        match self {
+            ActionStatus::Proposed => "Proposed",
+            ActionStatus::Approved => "Approved",
+            ActionStatus::Running => "Running",
+            ActionStatus::Done => "Done",
+            ActionStatus::Failed => "Failed",
+            ActionStatus::Dismissed => "Dismissed",
+        }
+    }
+
+    fn color(self) -> Color {
+        match self {
+            ActionStatus::Proposed => color::VIOLET_LIGHT,
+            ActionStatus::Approved | ActionStatus::Running => color::MAGENTA,
+            ActionStatus::Done => color::CYAN,
+            ActionStatus::Failed => color::ORANGE,
+            ActionStatus::Dismissed => color::TEXT_FAINT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub action_id: String,
+    pub kind: ActionType,
+    pub title: String,
+    /// Exactly what will happen, human readable.
+    pub preview: String,
+    pub editable_text: Option<String>,
+    pub to: Vec<Recipient>,
+    pub status: ActionStatus,
+    pub link: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// Sent (or queued); the agent has not answered yet.
+    Pending,
+    Proposal {
+        summary: String,
+        actions: Vec<Action>,
+    },
+    Failed {
+        error: String,
+    },
+    /// The whole proposal was dismissed.
+    Dismissed,
+}
+
+/// One fix request and what the agent made of it.
+#[derive(Debug, Clone)]
+pub struct Fix {
+    pub request_id: String,
+    pub target: Target,
+    /// The item's title, for the card header.
+    pub title: String,
+    pub since: Instant,
+    pub state: State,
+}
+
+/// A request the UI asks dd-link to send (the outbox owns retries).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outgoing {
+    Fix {
+        request_id: String,
+        target: Target,
+        prompt: Option<String>,
+    },
+    Approve {
+        request_id: String,
+        action_id: String,
+        edited_text: Option<String>,
+    },
+    Dismiss {
+        request_id: String,
+        action_id: Option<String>,
+    },
+}
+
+/// An agent result for a fix (mirrors one `ingest agent` item).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub request_id: String,
+    pub failed: Option<String>,
+    pub summary: Option<String>,
+    pub actions: Vec<Action>,
+}
+
+/// Inline editor for an action's editable text.
+#[derive(Debug)]
+pub struct Editing {
+    pub fix: usize,
+    pub action: usize,
+    pub content: text_editor::Content,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Approve(usize, usize),
+    Edit(usize, usize),
+    EditAction(text_editor::Action),
+    EditDone,
+    EditCancel,
+    Dismiss(usize, Option<usize>),
+    Retry(usize),
+    Open(usize, usize),
+    Close(usize),
+}
+
+/// All fixes, newest last, plus the open editor.
+#[derive(Debug, Default)]
+pub struct Fixes {
+    pub list: Vec<Fix>,
+    pub editing: Option<Editing>,
+    /// Edited text per (fix, action), sent with Approve.
+    edited: Vec<((usize, usize), String)>,
+    seq: u64,
+}
+
+impl Fixes {
+    /// Start a fix for `target` (or return the live one for it).
+    pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
+        if let Some(f) = self.list.iter().find(|f| {
+            f.target == target && !matches!(f.state, State::Dismissed | State::Failed { .. })
+        }) {
+            let _ = f;
+            return None;
+        }
+        self.seq += 1;
+        // dd-link assigns uuids; locally a monotonic id keeps tests stable.
+        let request_id = format!("fix-{}", self.seq);
+        self.list.push(Fix {
+            request_id: request_id.clone(),
+            target: target.clone(),
+            title,
+            since: now,
+            state: State::Pending,
+        });
+        Some(Outgoing::Fix {
+            request_id,
+            target,
+            prompt: None,
+        })
+    }
+
+    /// The newest fix for `target`, if any.
+    pub fn for_target(&self, target: &Target) -> Option<usize> {
+        self.list.iter().rposition(|f| &f.target == target)
+    }
+
+    /// Upsert an agent result (by request id, then action id).
+    pub fn apply(&mut self, u: Update) -> bool {
+        let Some(f) = self.list.iter_mut().find(|f| f.request_id == u.request_id) else {
+            return false;
+        };
+        if let Some(e) = u.failed {
+            f.state = State::Failed { error: e };
+            return true;
+        }
+        match &mut f.state {
+            State::Proposal { summary, actions } => {
+                if let Some(s) = u.summary {
+                    *summary = s;
+                }
+                for a in u.actions {
+                    match actions.iter_mut().find(|x| x.action_id == a.action_id) {
+                        // A local Dismiss wins over a stale "proposed".
+                        Some(x)
+                            if x.status == ActionStatus::Dismissed
+                                && a.status == ActionStatus::Proposed => {}
+                        Some(x) => *x = a,
+                        None => actions.push(a),
+                    }
+                }
+            }
+            State::Dismissed => {}
+            _ => {
+                f.state = State::Proposal {
+                    summary: u.summary.unwrap_or_default(),
+                    actions: u.actions,
+                }
+            }
+        }
+        true
+    }
+
+    fn action(&mut self, fi: usize, ai: usize) -> Option<(&str, &mut Action)> {
+        let f = self.list.get_mut(fi)?;
+        match &mut f.state {
+            State::Proposal { actions, .. } => Some((&f.request_id, actions.get_mut(ai)?)),
+            _ => None,
+        }
+    }
+
+    /// Handle a card message; returns what to send to the agent.
+    pub fn update(&mut self, m: Msg, now: Instant) -> Option<Outgoing> {
+        match m {
+            Msg::Approve(fi, ai) => {
+                let edited = self
+                    .edited
+                    .iter()
+                    .find(|(k, _)| *k == (fi, ai))
+                    .map(|(_, t)| t.clone());
+                self.editing = None;
+                let (rid, a) = self.action(fi, ai)?;
+                if !matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) {
+                    return None;
+                }
+                a.status = ActionStatus::Approved;
+                a.error = None;
+                Some(Outgoing::Approve {
+                    request_id: rid.to_owned(),
+                    action_id: a.action_id.clone(),
+                    edited_text: edited,
+                })
+            }
+            Msg::Edit(fi, ai) => {
+                let current = self
+                    .edited
+                    .iter()
+                    .find(|(k, _)| *k == (fi, ai))
+                    .map(|(_, t)| t.clone());
+                let (_, a) = self.action(fi, ai)?;
+                let t = current.or_else(|| a.editable_text.clone())?;
+                self.editing = Some(Editing {
+                    fix: fi,
+                    action: ai,
+                    content: text_editor::Content::with_text(&t),
+                });
+                None
+            }
+            Msg::EditAction(act) => {
+                if let Some(e) = &mut self.editing {
+                    e.content.perform(act);
+                }
+                None
+            }
+            Msg::EditDone => {
+                if let Some(e) = self.editing.take() {
+                    let t = e.content.text().trim_end().to_owned();
+                    self.edited.retain(|(k, _)| *k != (e.fix, e.action));
+                    self.edited.push(((e.fix, e.action), t));
+                }
+                None
+            }
+            Msg::EditCancel => {
+                self.editing = None;
+                None
+            }
+            Msg::Dismiss(fi, Some(ai)) => {
+                let (rid, a) = self.action(fi, ai)?;
+                if a.status != ActionStatus::Proposed {
+                    return None;
+                }
+                a.status = ActionStatus::Dismissed;
+                Some(Outgoing::Dismiss {
+                    request_id: rid.to_owned(),
+                    action_id: Some(a.action_id.clone()),
+                })
+            }
+            Msg::Dismiss(fi, None) => {
+                let f = self.list.get_mut(fi)?;
+                f.state = State::Dismissed;
+                self.editing = None;
+                Some(Outgoing::Dismiss {
+                    request_id: f.request_id.clone(),
+                    action_id: None,
+                })
+            }
+            Msg::Retry(fi) => {
+                let f = self.list.get(fi)?;
+                let (target, title) = (f.target.clone(), f.title.clone());
+                self.start(target, title, now)
+            }
+            Msg::Open(fi, ai) => {
+                let (_, a) = self.action(fi, ai)?;
+                if let Some(l) = &a.link {
+                    crate::jobs::open_url(l);
+                }
+                None
+            }
+            Msg::Close(fi) => {
+                if fi < self.list.len() {
+                    self.list.remove(fi);
+                    self.editing = None;
+                    self.edited.clear();
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether any card animates (pending sweep or running action).
+    pub fn animating(&self) -> bool {
+        self.list.iter().any(|f| match &f.state {
+            State::Pending => true,
+            State::Proposal { actions, .. } => actions
+                .iter()
+                .any(|a| matches!(a.status, ActionStatus::Approved | ActionStatus::Running)),
+            _ => false,
+        })
+    }
+
+    fn edited_text(&self, fi: usize, ai: usize) -> Option<&str> {
+        self.edited
+            .iter()
+            .find(|(k, _)| *k == (fi, ai))
+            .map(|(_, t)| t.as_str())
+    }
+}
+
+// --- View -------------------------------------------------------------------------------
+
+/// The small "Fix" button for a row or a reader.
+pub fn button<'a>(on_press: Message) -> Element<'a, Message> {
+    iced::widget::button(
+        row![
+            text("✦").size(size::CAPTION).color(color::MAGENTA),
+            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XXS + space::XXS, space::MD])
+    .style(theme::chip(false))
+    .on_press(on_press)
+    .into()
+}
+
+/// The synthwave "working" sweep: a neon segment travelling along a track.
+/// Static (centered, dimmer) when motion is reduced.
+pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
+    let p = if motion::reduced() {
+        0.5
+    } else {
+        motion::cycle(since, motion::dur::BREATHE, now)
+    };
+    let seg = 0.28_f32;
+    let left = ((p * (1.0 + seg) - seg).max(0.0) * 1000.0) as u16;
+    let width =
+        ((seg.min(p * (1.0 + seg)).min((1.0 + seg) - p * (1.0 + seg))).max(0.02) * 1000.0) as u16;
+    let right = 1000u16.saturating_sub(left + width).max(1);
+    container(
+        row![
+            Space::new().width(Length::FillPortion(left.max(1))),
+            container(Space::new())
+                .width(Length::FillPortion(width.max(1)))
+                .height(Length::Fill)
+                .style(theme::agent_segment),
+            Space::new().width(Length::FillPortion(right)),
+        ]
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(3.0))
+    .style(theme::agent_track)
+    .into()
+}
+
+fn elapsed(since: Instant, now: Instant) -> String {
+    let s = now.saturating_duration_since(since).as_secs();
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
+}
+
+fn chip<'a>(s: &'a str, c: Color) -> Element<'a, Message> {
+    container(
+        text(s)
+            .size(size::CAPTION)
+            .font(theme::SANS_SEMIBOLD)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([space::XXS, space::SM])
+    .style(theme::pill(c))
+    .into()
+}
+
+fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
+    row![
+        container(
+            mono(f.target.kind.glyph())
+                .size(size::SMALL)
+                .color(color::MAGENTA)
+        )
+        .center_x(Length::Fixed(space::XL + space::SM))
+        .center_y(Length::Fixed(space::XL + space::SM))
+        .style(theme::empty_ring(color::MAGENTA)),
+        column![
+            text("FIX")
+                .size(size::CAPTION)
+                .font(theme::SANS_SEMIBOLD)
+                .color(color::TEXT_MUTED),
+            text(f.title.as_str())
+                .size(size::BODY)
+                .font(theme::SANS_SEMIBOLD)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(space::XXS)
+        .width(Length::Fill),
+        right,
+    ]
+    .spacing(space::MD)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn close<'a>(fi: usize) -> Element<'a, Message> {
+    iced::widget::button(mono("×").size(size::BODY).color(color::TEXT_MUTED))
+        .padding([0.0, space::SM])
+        .style(theme::button_ghost)
+        .on_press(Message::Fix(Msg::Close(fi)))
+        .into()
+}
+
+fn action_card<'a>(
+    fixes: &'a Fixes,
+    fi: usize,
+    ai: usize,
+    a: &'a Action,
+    since: Instant,
+    now: Instant,
+) -> Element<'a, Message> {
+    let st = a.status;
+    let mut top = row![
+        chip(a.kind.label(), color::VIOLET_LIGHT),
+        text(a.title.as_str())
+            .size(size::BODY)
+            .font(theme::SANS_SEMIBOLD)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
+    if st != ActionStatus::Proposed {
+        top = top.push(chip(st.label(), st.color()));
+    }
+    let mut col = Column::new().spacing(space::SM).push(top);
+    if !a.to.is_empty() {
+        let to =
+            a.to.iter()
+                .map(|r| r.name.clone().unwrap_or_else(|| r.email.clone()))
+                .collect::<Vec<_>>()
+                .join(", ");
+        col = col.push(
+            row![
+                text("To").size(size::SMALL).color(color::TEXT_FAINT),
+                text(to).size(size::SMALL).color(color::TEXT_MUTED)
+            ]
+            .spacing(space::SM),
+        );
+    }
+    let dim = st == ActionStatus::Dismissed;
+    if !dim {
+        col = col.push(
+            container(
+                text(a.preview.as_str())
+                    .size(size::SMALL)
+                    .color(color::TEXT_MUTED)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding([space::SM, space::MD])
+            .width(Length::Fill)
+            .style(theme::preview),
+        );
+    }
+    // Inline editor / edited text.
+    let editing = fixes
+        .editing
+        .as_ref()
+        .filter(|e| e.fix == fi && e.action == ai);
+    if let Some(e) = editing {
+        col = col.push(
+            text_editor(&e.content)
+                .on_action(|x| Message::Fix(Msg::EditAction(x)))
+                .size(size::SMALL)
+                .height(Length::Fixed(140.0))
+                .padding(space::MD)
+                .style(theme::editor),
+        );
+        col = col.push(
+            row![
+                Space::new().width(Length::Fill),
+                super::widgets::ghost("Cancel", Some(Message::Fix(Msg::EditCancel))),
+                super::widgets::ghost("Done", Some(Message::Fix(Msg::EditDone))),
+            ]
+            .spacing(space::SM),
+        );
+    } else if let Some(t) = fixes
+        .edited_text(fi, ai)
+        .or(a.editable_text.as_deref())
+        .filter(|_| st == ActionStatus::Proposed)
+    {
+        let label = if fixes.edited_text(fi, ai).is_some() {
+            "YOUR TEXT (EDITED)"
+        } else {
+            "TEXT"
+        };
+        col = col.push(
+            column![
+                text(label)
+                    .size(size::CAPTION)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::TEXT_FAINT),
+                text(t)
+                    .size(size::SMALL)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(space::XS),
+        );
+    }
+    // Status line / buttons.
+    let foot: Element<'a, Message> = match st {
+        ActionStatus::Proposed if editing.is_none() => {
+            let mut r = row![
+                iced::widget::button(
+                    row![
+                        text("✓").size(size::SMALL),
+                        text("Approve").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+                    ]
+                    .spacing(space::XS)
+                    .align_y(Alignment::Center)
+                )
+                .padding([space::XS + space::XXS, space::LG])
+                .style(theme::button_primary)
+                .on_press(Message::Fix(Msg::Approve(fi, ai))),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center);
+            if a.editable_text.is_some() {
+                r = r.push(super::widgets::ghost(
+                    "Edit text",
+                    Some(Message::Fix(Msg::Edit(fi, ai))),
+                ));
+            }
+            r.push(super::widgets::ghost(
+                "Dismiss",
+                Some(Message::Fix(Msg::Dismiss(fi, Some(ai)))),
+            ))
+            .into()
+        }
+        ActionStatus::Approved | ActionStatus::Running => column![
+            sweep(since, now),
+            muted(if st == ActionStatus::Approved {
+                "Approved. Waiting for your agent to start…"
+            } else {
+                "Your agent is doing this now…"
+            })
+            .size(size::SMALL),
+        ]
+        .spacing(space::SM)
+        .into(),
+        ActionStatus::Done => {
+            let mut r = row![text("Done.").size(size::SMALL).color(color::CYAN)]
+                .spacing(space::MD)
+                .align_y(Alignment::Center);
+            if a.link.is_some() {
+                r = r.push(super::widgets::link(
+                    "Open result ↗",
+                    Message::Fix(Msg::Open(fi, ai)),
+                ));
+            }
+            r.into()
+        }
+        ActionStatus::Failed => row![
+            text(a.error.as_deref().unwrap_or("The agent could not do this."))
+                .size(size::SMALL)
+                .color(color::ORANGE)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            super::widgets::ghost("Retry", Some(Message::Fix(Msg::Approve(fi, ai)))),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center)
+        .into(),
+        _ => Space::new().into(),
+    };
+    col = col.push(foot);
+    container(col)
+        .padding(space::MD)
+        .width(Length::Fill)
+        .style(theme::action_card)
+        .into()
+}
+
+/// The card for fix `fi`. `agent` is the agent's display name.
+pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> Element<'a, Message> {
+    let Some(f) = fixes.list.get(fi) else {
+        return Space::new().into();
+    };
+    let (body, accent, live): (Element<'a, Message>, Color, bool) = match &f.state {
+        State::Pending => (
+            column![
+                head(
+                    f,
+                    mono(elapsed(f.since, now))
+                        .size(size::SMALL)
+                        .color(color::TEXT_MUTED)
+                        .into()
+                ),
+                sweep(f.since, now),
+                text(format!("{agent} is looking into it…"))
+                    .size(size::BODY)
+                    .color(color::MAGENTA),
+                muted("You will get a proposal here. Nothing happens until you approve it.")
+                    .size(size::SMALL),
+            ]
+            .spacing(space::MD)
+            .into(),
+            color::MAGENTA,
+            true,
+        ),
+        State::Failed { error } => (
+            column![
+                head(f, close(fi)),
+                text(format!("{agent} could not finish this."))
+                    .size(size::BODY)
+                    .color(color::ORANGE),
+                muted(error.as_str()).size(size::SMALL),
+                row![super::widgets::ghost(
+                    "Try again",
+                    Some(Message::Fix(Msg::Retry(fi)))
+                )],
+            ]
+            .spacing(space::MD)
+            .into(),
+            color::ORANGE,
+            false,
+        ),
+        State::Dismissed => (
+            column![
+                head(f, close(fi)),
+                muted("Proposal dismissed.").size(size::SMALL)
+            ]
+            .spacing(space::SM)
+            .into(),
+            color::TEXT_FAINT,
+            false,
+        ),
+        State::Proposal { summary, actions } => {
+            let open = actions
+                .iter()
+                .filter(|a| a.status == ActionStatus::Proposed)
+                .count();
+            let live = actions
+                .iter()
+                .any(|a| matches!(a.status, ActionStatus::Approved | ActionStatus::Running));
+            let mut col = Column::new().spacing(space::MD).push(head(
+                f,
+                row![
+                    mono(format!("{} actions", actions.len()))
+                        .size(size::SMALL)
+                        .color(color::TEXT_MUTED),
+                    close(fi)
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center)
+                .into(),
+            ));
+            if !summary.is_empty() {
+                col = col.push(
+                    text(summary.as_str())
+                        .size(size::BODY)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                );
+            }
+            for (ai, a) in actions.iter().enumerate() {
+                col = col.push(action_card(fixes, fi, ai, a, f.since, now));
+            }
+            let note = if open > 0 {
+                "Proposals only. Your agent acts after you approve."
+            } else if live {
+                "Approved actions are running."
+            } else {
+                "All actions handled."
+            };
+            let mut foot =
+                row![muted(note).size(size::SMALL).width(Length::Fill)].align_y(Alignment::Center);
+            if open > 1 {
+                foot = foot.push(super::widgets::ghost(
+                    "Dismiss all",
+                    Some(Message::Fix(Msg::Dismiss(fi, None))),
+                ));
+            }
+            col = col.push(foot);
+            (
+                col.into(),
+                if live { color::MAGENTA } else { color::VIOLET },
+                live,
+            )
+        }
+    };
+    container(body)
+        .padding(space::LG)
+        .width(Length::Fill)
+        .style(theme::fix_card(accent, live))
+        .into()
+}
+
+/// The agent's display name (agent.json `agent_name`, default "your agent").
+pub fn agent_name(app: &App) -> &str {
+    app.agent_name.as_deref().unwrap_or("Your agent")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> Target {
+        Target {
+            kind: Kind::Pr,
+            id: "acme/app#12".into(),
+        }
+    }
+
+    fn act(id: &str, st: ActionStatus) -> Action {
+        Action {
+            action_id: id.into(),
+            kind: ActionType::ReplyMail,
+            title: "Reply".into(),
+            preview: "Sends a reply".into(),
+            editable_text: Some("Hi".into()),
+            to: vec![],
+            status: st,
+            link: None,
+            error: None,
+        }
+    }
+
+    fn proposal(fx: &mut Fixes) -> String {
+        let now = Instant::now();
+        let Some(Outgoing::Fix { request_id, .. }) = fx.start(target(), "PR".into(), now) else {
+            panic!("no request")
+        };
+        assert!(fx.apply(Update {
+            request_id: request_id.clone(),
+            failed: None,
+            summary: Some("Two things".into()),
+            actions: vec![
+                act("a1", ActionStatus::Proposed),
+                act("a2", ActionStatus::Proposed)
+            ],
+        }));
+        request_id
+    }
+
+    #[test]
+    fn start_once_per_live_target() {
+        let mut fx = Fixes::default();
+        let now = Instant::now();
+        assert!(fx.start(target(), "PR".into(), now).is_some());
+        assert!(fx.start(target(), "PR".into(), now).is_none());
+        assert!(fx.animating());
+    }
+
+    #[test]
+    fn approve_sends_edited_text_and_never_twice() {
+        let mut fx = Fixes::default();
+        let rid = proposal(&mut fx);
+        let now = Instant::now();
+        assert!(fx.update(Msg::Edit(0, 0), now).is_none());
+        fx.update(
+            Msg::EditAction(text_editor::Action::Edit(text_editor::Edit::Insert('!'))),
+            now,
+        );
+        fx.update(Msg::EditDone, now);
+        assert_eq!(
+            fx.update(Msg::Approve(0, 0), now),
+            Some(Outgoing::Approve {
+                request_id: rid,
+                action_id: "a1".into(),
+                edited_text: Some("!Hi".into()),
+            })
+        );
+        assert!(fx.update(Msg::Approve(0, 0), now).is_none());
+    }
+
+    #[test]
+    fn updates_upsert_status_and_keep_local_dismiss() {
+        let mut fx = Fixes::default();
+        let rid = proposal(&mut fx);
+        let now = Instant::now();
+        assert!(matches!(
+            fx.update(Msg::Dismiss(0, Some(1)), now),
+            Some(Outgoing::Dismiss {
+                action_id: Some(_),
+                ..
+            })
+        ));
+        let mut done = act("a1", ActionStatus::Done);
+        done.link = Some("https://example.invalid/pr/1".into());
+        fx.apply(Update {
+            request_id: rid,
+            failed: None,
+            summary: None,
+            actions: vec![done, act("a2", ActionStatus::Proposed)],
+        });
+        let State::Proposal { summary, actions } = &fx.list[0].state else {
+            panic!()
+        };
+        assert_eq!(summary, "Two things");
+        assert_eq!(actions[0].status, ActionStatus::Done);
+        assert_eq!(actions[1].status, ActionStatus::Dismissed);
+        assert!(!fx.animating());
+    }
+
+    #[test]
+    fn unknown_request_is_ignored_and_failure_allows_retry() {
+        let mut fx = Fixes::default();
+        assert!(!fx.apply(Update {
+            request_id: "nope".into(),
+            failed: None,
+            summary: None,
+            actions: vec![],
+        }));
+        let now = Instant::now();
+        let Some(Outgoing::Fix { request_id, .. }) = fx.start(target(), "PR".into(), now) else {
+            panic!()
+        };
+        fx.apply(Update {
+            request_id,
+            failed: Some("timeout".into()),
+            summary: None,
+            actions: vec![],
+        });
+        assert!(matches!(
+            fx.update(Msg::Retry(0), now),
+            Some(Outgoing::Fix { .. })
+        ));
+    }
+}

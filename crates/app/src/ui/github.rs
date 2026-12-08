@@ -5,10 +5,9 @@
 
 use super::derived::Derived;
 use super::textfit;
-use super::widgets::{ghost, mono, muted};
-use super::{App, Message, Sel};
+use super::widgets::{ai_button, ghost, mono, muted};
+use super::{App, FixSubject, Message, Sel};
 use crate::theme::{self, color, layout, overlay, size, space};
-use daily_core::rank::DoKind;
 use daily_core::text::decode_entities as decode;
 use daily_core::{CiState, ItemRef, PrRole, PullRequest, SourceKind};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
@@ -87,70 +86,22 @@ pub fn order(app: &App) -> Vec<Sel> {
     tab_items(app, app.gh_tab)
 }
 
-/// "Fix" for a GitHub row: the same message Home's Do-next rows send, with
-/// the webhook item (`pr` / `issue`, id `<owner>/<repo>#<number>`).
-pub fn fix_msg(app: &App, s: Sel) -> Option<Message> {
-    match s {
-        Sel::Pr(i) => app
-            .snap
-            .pull_requests
-            .get(i as usize)
-            .map(|p| Message::Fix(DoKind::Pr, p.id.clone())),
-        Sel::Issue(i) => app
-            .snap
-            .issues
-            .get(i as usize)
-            .map(|x| Message::Fix(DoKind::Issue, x.id.clone())),
-        _ => None,
-    }
+/// "Fix" for a GitHub row: ui3's Fix flow on this PR/issue. The webhook
+/// item is `pr` / `issue` with the `<owner>/<repo>#<number>` id.
+pub fn fix_msg(s: Sel) -> Option<Message> {
+    matches!(s, Sel::Pr(_) | Sel::Issue(_)).then_some(Message::FixFor(FixSubject::Item(s)))
 }
 
-/// The stored reference behind a GitHub Fix (for rows not in Do-next).
-pub fn fix_ref(kind: DoKind, id: String) -> Option<ItemRef> {
-    match kind {
-        DoKind::Pr => Some(ItemRef::PullRequest(id)),
-        DoKind::Issue => Some(ItemRef::Issue(id)),
-        _ => None,
-    }
-}
-
-/// Compact Fix button at the end of a row (same style as Home's).
-fn fix_button<'a>(msg: Option<Message>) -> Element<'a, Message> {
-    let b = button(
-        row![
-            text("✦").size(size::CAPTION),
-            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
-        ]
-        .spacing(space::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding([space::XS, space::MD])
-    .style(theme::button_fix);
-    container(match msg {
-        Some(m) => b.on_press(m),
-        None => b,
-    })
-    .width(Length::Fixed(FIX_W))
-    .align_x(Alignment::End)
-    .into()
-}
-
-/// The detail panel's Fix: the primary action, neon like other primaries.
-fn fix_primary<'a>(msg: Option<Message>) -> Element<'a, Message> {
-    let b = button(
-        row![
-            text("✦").size(size::SMALL),
-            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
-        ]
-        .spacing(space::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding([space::XS + space::XXS, space::LG])
-    .style(theme::button_primary);
-    match msg {
-        Some(m) => b.on_press(m).into(),
-        None => b.into(),
-    }
+/// The Fix column at the end of a row (ui3's shared Fix button).
+fn fix_cell<'a>(s: Sel) -> Element<'a, Message> {
+    let b: Element<'a, Message> = match fix_msg(s) {
+        Some(m) => super::fix::button(m),
+        None => iced::widget::space().into(),
+    };
+    container(b)
+        .width(Length::Fixed(FIX_W))
+        .align_x(Alignment::End)
+        .into()
 }
 
 /// Review-state chip for a PR (derived from role and draft flag).
@@ -339,7 +290,7 @@ fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
         );
     }
     if g.fix {
-        body = body.push(fix_button(fix_msg(app, Sel::Pr(i))));
+        body = body.push(fix_cell(Sel::Pr(i)));
     }
     button(body)
         .width(Length::Fill)
@@ -409,7 +360,7 @@ fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
         );
     }
     if g.fix {
-        body = body.push(fix_button(fix_msg(app, Sel::Issue(i))));
+        body = body.push(fix_cell(Sel::Issue(i)));
     }
     button(body)
         .width(Length::Fill)
@@ -686,8 +637,14 @@ fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
             .spacing(space::SM)
             .wrap(),
         )
-        // Fix hands the item to the user's agent (it replaces "Let AI fix it").
-        .push(fix_primary(fix_msg(app, s)))
+        .push(
+            row![
+                super::fix::button(Message::FixFor(super::FixSubject::Item(s))),
+                ai_button(Message::AiFor(s)),
+            ]
+            .spacing(space::SM)
+            .wrap(),
+        )
         .push(
             row![
                 super::widgets::keys("↵"),
@@ -831,43 +788,39 @@ mod tests {
     }
 
     #[test]
-    fn fix_ref_round_trips_wire_kinds() {
-        assert_eq!(DoKind::Pr.wire(), "pr");
-        assert_eq!(DoKind::Issue.wire(), "issue");
-        assert_eq!(
-            fix_ref(DoKind::Pr, "example/daily#42".into()),
-            Some(ItemRef::PullRequest("example/daily#42".into()))
-        );
-        assert_eq!(
-            fix_ref(DoKind::Issue, "example/daily#40".into()),
-            Some(ItemRef::Issue("example/daily#40".into()))
-        );
-        assert_eq!(fix_ref(DoKind::Mail, "m".into()), None);
+    fn fix_targets_pr_and_issue_with_wire_ids() {
+        use super::super::fix::Kind;
+        let app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        let target = |sel: Sel| {
+            let Some(Message::FixFor(subj)) = fix_msg(sel) else {
+                panic!("no Fix for {sel:?}");
+            };
+            app.fix_target(subj).expect("target").0
+        };
+        let t = target(Sel::Pr(0));
+        assert_eq!(t.kind, Kind::Pr);
+        assert_eq!(t.id, app.snap.pull_requests[0].id);
+        let t = target(Sel::Issue(0));
+        assert_eq!(t.kind, Kind::Issue);
+        assert_eq!(t.id, app.snap.issues[0].id);
+        // `<owner>/<repo>#<number>`, as the agent side expects.
+        let p = &app.snap.pull_requests[0];
+        assert_eq!(p.id, format!("{}#{}", p.repo, p.number));
+        assert!(fix_msg(Sel::Mail(0)).is_none());
     }
 
     #[test]
-    fn fix_msg_targets_rows_outside_do_next() {
-        let app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
-        // A PR the ranking skips (own PR, CI not failing) still gets Fix.
-        let i = app
-            .snap
-            .pull_requests
-            .iter()
-            .position(|p| p.role == PrRole::Authored && p.ci != CiState::Failing)
-            .unwrap_or(0) as u32;
-        let id = app.snap.pull_requests[i as usize].id.clone();
-        let Some(Message::Fix(kind, got)) = fix_msg(&app, Sel::Pr(i)) else {
-            panic!("no Fix message for a PR row");
-        };
-        assert_eq!((kind, got.as_str()), (DoKind::Pr, id.as_str()));
-        assert_eq!(app.resolve(&fix_ref(kind, got).unwrap()), Some(Sel::Pr(i)));
-
-        let Some(Message::Fix(kind, got)) = fix_msg(&app, Sel::Issue(0)) else {
-            panic!("no Fix message for an issue row");
-        };
-        assert_eq!(kind, DoKind::Issue);
-        assert_eq!(got, app.snap.issues[0].id);
-        assert!(fix_msg(&app, Sel::Issue(99)).is_none());
+    fn home_fix_on_a_github_item_starts_a_fix() {
+        let mut app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        let id = app.snap.issues[0].id.clone();
+        let _ = app.update(Message::FixItem(
+            daily_core::rank::DoKind::Issue,
+            id.clone(),
+        ));
+        let (t, _) = app
+            .fix_target(FixSubject::Item(Sel::Issue(0)))
+            .expect("target");
+        assert!(app.fixes.for_target(&t).is_some(), "fix started for {id}");
     }
 
     #[test]

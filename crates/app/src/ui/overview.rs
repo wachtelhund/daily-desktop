@@ -205,7 +205,7 @@ fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
     )
     .padding([space::XS, space::MD])
     .style(theme::button_fix)
-    .on_press(Message::Fix(r.item.kind, r.item.id.clone()));
+    .on_press(Message::FixItem(r.item.kind, r.item.id.clone()));
     let body = row![
         rank,
         icon,
