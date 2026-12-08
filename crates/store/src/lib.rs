@@ -802,11 +802,11 @@ mod tests {
         assert_eq!(s.count(Collection::Mail).unwrap(), 1);
 
         let mut changed = mail[0].clone();
-        changed.subject = "Ändrat".into();
+        changed.subject = "Changed".into();
         s.upsert(&[changed, mail[1].clone()]).unwrap();
         assert_eq!(s.count(Collection::Mail).unwrap(), 2);
         let page = s.mail_page(None, 10).unwrap();
-        assert!(page.iter().any(|m| m.subject == "Ändrat"));
+        assert!(page.iter().any(|m| m.subject == "Changed"));
 
         assert_eq!(
             s.delete(Collection::Mail, &[&mail[1].id, "nope"]).unwrap(),
@@ -878,7 +878,7 @@ mod tests {
         let mail: Vec<MailItem> = (0..n_mail)
             .map(|i| MailItem {
                 id: format!("m{i}"),
-                subject: format!("Ämne {i}"),
+                subject: format!("Subject {i}"),
                 received: now - Dur::minutes(i as i64 * 7),
                 // Every 50th mail needs a reply, spread over the whole history.
                 needs_reply: i % 50 == 0,
@@ -891,7 +891,7 @@ mod tests {
                 CalendarEvent {
                     id: format!("e{i}"),
                     calendar: "Arbete".into(),
-                    title: format!("Möte {i}"),
+                    title: format!("Meeting {i}"),
                     start,
                     end: start + Dur::minutes(45),
                     all_day: false,
@@ -905,7 +905,7 @@ mod tests {
             .map(|i| Insight {
                 item: ItemRef::Mail(format!("m{i}")),
                 priority: Priority::Normal,
-                why: "Varför".into(),
+                why: "Why".into(),
                 draft: None,
                 created: now,
             })

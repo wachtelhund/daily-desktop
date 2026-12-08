@@ -157,7 +157,7 @@ mod tests {
             thread_id: Some(thread.into()),
             from_name: "Ada".into(),
             from_addr: "ada@example.com".into(),
-            subject: format!("Ämne {id}"),
+            subject: format!("Subject {id}"),
             snippet: String::new(),
             received: Utc.timestamp_opt(1_765_000_000 + id * 60, 0).unwrap(),
             unread: true,

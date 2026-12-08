@@ -2,16 +2,11 @@
 # Translate, then delete the line. This list must only shrink.
 COMMON.md
 crates/ai/tests/fake_claude.rs
-crates/app/src/runtime/sync/mail.rs
 crates/app/src/ui/keys.rs
 crates/app/src/ui/mod.rs
 crates/app/src/ui/overview.rs
 crates/core/src/fixtures.rs
 crates/github/fixtures/overview.json
-crates/mail/src/emlx.rs
-crates/mail/src/tests.rs
-crates/mail/src/text.rs
-crates/store/src/lib.rs
 # Swedish *input* on purpose (the AI must understand Swedish mail): the owner should add
 # `english-check: allow` to those lines and then delete these entries.
 crates/ai/examples/ping.rs
