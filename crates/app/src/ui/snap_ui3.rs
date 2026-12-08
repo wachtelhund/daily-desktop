@@ -506,6 +506,20 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(true, true),
         ),
         (
+            "ongoing-step-struck-long",
+            "A ticked step too long for the card: the strike-through ends with the shortened text",
+            with(demo_app(demo::snapshot()), |a| {
+                for st in a.snap.matters.iter_mut().flat_map(|m| &mut m.next_steps) {
+                    if st.done {
+                        st.text = "Book the site visit for the transformer survey with the depot \
+                                   owner, the installer and the grid operator before Thursday noon"
+                            .into();
+                    }
+                }
+                a.rebuild();
+            }),
+        ),
+        (
             "fix-actions-settled",
             "Do it for me after approve x2 + dismiss: dismissed, sent (link), done (link); Run again",
             with(base(), |a| {
@@ -842,10 +856,13 @@ pub fn animations() -> Vec<super::snap::Anim> {
         ),
         (
             "card-reorder",
-            "A push reorders the Ongoing cards: they glide to their new places, a new one fades in",
+            "A push: one card leaves (fades out in place, 0-200 ms), then the rest glide from where they were drawn and a new one fades in",
             |t| {
                 at(demo_app(demo::snapshot()), t, |a, t0| {
                     a.note_cards(t0 - std::time::Duration::from_secs(10));
+                    // Drawn once in the old order: the cards' places are measured.
+                    a.drawn = true;
+                    super::snap::draw_once(a);
                     // The agent pushes: the second card jumps to the top and a
                     // new matter arrives.
                     let order = super::ongoing::split(a).0;
@@ -854,6 +871,10 @@ pub fn animations() -> Vec<super::snap::Anim> {
                         let px = a.snap.matters[x].priority;
                         a.snap.matters[x].priority = a.snap.matters[y].priority + 1;
                         a.snap.matters[y].priority = px;
+                    }
+                    // The third card is resolved by the agent and leaves.
+                    if let Some(&z) = order.get(2) {
+                        a.snap.matters.remove(z as usize);
                     }
                     let mut m = matter();
                     m.id = "m-new-push".into();

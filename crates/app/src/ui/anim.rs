@@ -46,6 +46,16 @@ pub fn enter<'a>(el: impl Into<Element<'a, Message>>, p: f32, bg: Color) -> Elem
     moved(faded, Vector::new(0.0, (1.0 - p) * dist::RISE), 1.0)
 }
 
+/// Fade toward `bg` in place (`p` 0 = as is, 1 = gone), no movement:
+/// a card leaving.
+pub fn veiled<'a>(el: impl Into<Element<'a, Message>>, p: f32, bg: Color) -> Element<'a, Message> {
+    let el = el.into();
+    if p <= 1.0 - DONE {
+        return el;
+    }
+    stack![el, veil(bg, p.clamp(0.0, 1.0), radius::LG)].into()
+}
+
 /// Rise only (no veil): for content over a non-uniform background.
 pub fn rise<'a>(el: impl Into<Element<'a, Message>>, p: f32) -> Element<'a, Message> {
     let el = el.into();

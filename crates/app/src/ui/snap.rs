@@ -239,6 +239,13 @@ pub fn render(app: &App, dir: &Path, name: &str) -> PathBuf {
     render_at(app, dir, name, SIZE)
 }
 
+/// Lay out and draw `app` once without writing a file (so what it records
+/// while drawing, e.g. where the Ongoing cards are, is there).
+pub fn draw_once(app: &App) {
+    let mut sim = iced_test::Simulator::with_size(settings(), SIZE, view(app));
+    let _ = sim.snapshot(&theme::theme());
+}
+
 /// Render one app state at a logical window `size` (@2x).
 pub fn render_at(app: &App, dir: &Path, name: &str, size: (f32, f32)) -> PathBuf {
     let mut sim = iced_test::Simulator::with_size(settings(), size, view(app));

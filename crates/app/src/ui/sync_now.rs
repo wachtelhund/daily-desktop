@@ -152,7 +152,7 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
     .style(theme::activity_pill(c))
     .on_press_maybe(ready.then_some(Message::SyncNow));
     tooltip(
-        b,
+        super::press::press(b),
         container(text(tip).size(size::CAPTION))
             .padding([space::XS, space::SM])
             .style(theme::tooltip),

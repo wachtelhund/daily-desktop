@@ -1234,6 +1234,14 @@ pub fn activity_badge(_: &Theme) -> container::Style {
     }
 }
 
+/// The soft glow under a hovered card.
+pub fn hover_glow() -> Color {
+    Color {
+        a: 0.28,
+        ..color::MAGENTA
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

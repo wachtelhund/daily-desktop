@@ -465,7 +465,7 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
         );
     }
     let hot = needs > 0 || running > 0;
-    Some(
+    Some(super::press::press(
         button(r)
             .padding([space::XS, space::MD])
             .style(theme::activity_pill(if needs > 0 {
@@ -475,9 +475,8 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
             } else {
                 color::VIOLET
             }))
-            .on_press(Message::Tray(Msg::Open))
-            .into(),
-    )
+            .on_press(Message::Tray(Msg::Open)),
+    ))
 }
 
 fn section<'a>(label: &'a str, n: usize, c: Color) -> Element<'a, Message> {
