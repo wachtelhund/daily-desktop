@@ -847,6 +847,37 @@ impl App {
         local
     }
 
+    /// "Run Fix again" / "Try again" on card `fi`: re-send its ORIGINAL
+    /// request (dd-link's `retry` re-sends the stored body and links old ->
+    /// new); the card waits for the new proposal.
+    fn rerun_card(&mut self, fi: usize) {
+        let Some(old) = self.fixes.list.get(fi).map(|f| f.request_id.clone()) else {
+            return;
+        };
+        let Some(out) = self.fixes.rerun(fi, Instant::now()) else {
+            return;
+        };
+        let local = out.request_id().to_owned();
+        let stored = self.agent_live && !old.starts_with("local-");
+        let id = match stored.then(|| crate::agent::retry(&old)) {
+            Some(Ok(id)) => {
+                let (kind, title, opens) = self.tray_entry(&out);
+                self.record_sent(&id, &out);
+                self.tray.record(id.clone(), kind, title, opens);
+                id
+            }
+            Some(Err(e)) => {
+                log::warn!("agent retry: {e}");
+                self.send(out)
+            }
+            None => self.send(out),
+        };
+        self.fixes.rekey(&local, &id);
+        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+            sheet.fix = Some(fi);
+        }
+    }
+
     /// The tray's human title and what its row reopens, for a request.
     fn tray_entry(&self, out: &fix::Outgoing) -> (daily_core::AgentKind, String, tray::Opens) {
         use daily_core::AgentKind as K;
@@ -1075,11 +1106,32 @@ impl App {
             }
             // "Run Fix again" from the tray: re-send, then show the card.
             tray::Msg::Rerun(fi) => {
-                let task = self.update(Message::Fix(fix::Msg::Retry(fi)));
+                self.rerun_card(fi);
+                self.sync_tray_cards();
+                let task = Task::none();
                 let mut sheet = ai_sheet::Sheet::new(self, None);
                 sheet.fix = Some(fi);
                 self.modal = Some(Modal::Ai(Box::new(sheet)));
                 return task;
+            }
+            tray::Msg::RetryRow(i) => {
+                let Some(id) = self.tray.list.get(i).map(|e| e.request_id.clone()) else {
+                    return Task::none();
+                };
+                if self.agent_live {
+                    match crate::agent::retry(&id) {
+                        Ok(new) => {
+                            if let Some(e) = self.tray.list.get_mut(i) {
+                                e.retried_as = Some(new);
+                            }
+                            self.reload_tray();
+                        }
+                        Err(e) => {
+                            log::warn!("agent retry: {e}");
+                            self.notice = Some("Could not run the request again");
+                        }
+                    }
+                }
             }
             tray::Msg::Link(i) => {
                 if let Some(l) = self.tray.list.get(i).and_then(|e| e.link.as_deref()) {
@@ -1457,7 +1509,7 @@ impl App {
                                 .map(|e| e.opens)
                         {
                             let err = r.error.as_deref().unwrap_or("The approve failed.");
-                            self.fixes.approve_failed(fi, err);
+                            self.fixes.approve_failed(fi, err, r.error_code.as_deref());
                         }
                         self.tray.on_result(&r);
                         self.reload_tray();
@@ -1637,6 +1689,10 @@ impl App {
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
             Message::Tray(m) => return self.tray_msg(m),
+            Message::Fix(fix::Msg::Retry(fi)) => {
+                self.rerun_card(fi);
+                self.sync_tray_cards();
+            }
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();

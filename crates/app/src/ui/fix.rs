@@ -213,9 +213,18 @@ pub struct Update {
 impl From<&daily_core::AgentResult> for Update {
     fn from(r: &daily_core::AgentResult) -> Self {
         let failed = r.status.is_failure().then(|| {
-            r.error
+            let e = r
+                .error
                 .clone()
-                .unwrap_or_else(|| "The agent reported a failure.".into())
+                .unwrap_or_else(|| "The agent reported a failure.".into());
+            // Keep "expired" visible on the card when only the code says it.
+            if daily_core::is_expired_error(r.error_code.as_deref(), None)
+                && !is_expired(None, Some(&e))
+            {
+                format!("Proposal expired. {e}")
+            } else {
+                e
+            }
         });
         let (summary, actions) = match &r.proposal {
             Some(p) => (Some(p.summary.clone()), p.actions.clone()),
@@ -270,8 +279,7 @@ pub struct Fixes {
 /// The agent no longer has the proposal an approve refers to (its runs are
 /// isolated): `error_code` "proposal_expired", or the error text says so.
 pub fn is_expired(error_code: Option<&str>, error: Option<&str>) -> bool {
-    error_code == Some("proposal_expired")
-        || error.is_some_and(|e| e.to_ascii_lowercase().contains("proposal expired"))
+    daily_core::is_expired_error(error_code, error)
 }
 
 impl Fix {
@@ -280,9 +288,10 @@ impl Fix {
     pub fn expired(&self) -> bool {
         match &self.state {
             State::Failed { error } => is_expired(None, Some(error)),
-            State::Proposal { actions, .. } => actions
-                .iter()
-                .any(|a| a.status == ActionStatus::Failed && is_expired(None, a.error.as_deref())),
+            State::Proposal { actions, .. } => actions.iter().any(|a| {
+                a.status == ActionStatus::Failed
+                    && is_expired(a.error_code.as_deref(), a.error.as_deref())
+            }),
             _ => false,
         }
     }
@@ -333,7 +342,7 @@ impl Fixes {
 
     /// An approve for card `fi` failed with `error`: mark the card's
     /// approved actions failed so the card offers a retry.
-    pub fn approve_failed(&mut self, fi: usize, error: &str) {
+    pub fn approve_failed(&mut self, fi: usize, error: &str, code: Option<&str>) {
         if let Some(Fix {
             state: State::Proposal { actions, .. },
             ..
@@ -347,6 +356,7 @@ impl Fixes {
             }) {
                 a.status = ActionStatus::Failed;
                 a.error = Some(error.to_owned());
+                a.error_code = code.map(str::to_owned);
             }
         }
     }
@@ -946,7 +956,7 @@ fn action_card<'a>(
                 .color(color::ORANGE)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph),
-            if is_expired(None, a.error.as_deref()) {
+            if is_expired(a.error_code.as_deref(), a.error.as_deref()) {
                 Space::new().into()
             } else {
                 super::widgets::ghost("Retry", Some(Message::Fix(Msg::Approve(fi, ai))))
@@ -1424,7 +1434,7 @@ mod tests {
             actions: vec![act("a1", ActionStatus::Proposed)],
         });
         assert!(fx.update(Msg::Approve(0, 0), now).is_some());
-        fx.approve_failed(0, "Proposal expired");
+        fx.approve_failed(0, "The run ended", Some("proposal_expired"));
         assert!(fx.list[0].expired());
         assert_eq!(fx.list[0].rerun_label(), "Run Act again");
         let Some(Outgoing::Act {
