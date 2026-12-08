@@ -212,6 +212,10 @@ fn do_row<'a>(app: &'a App, n: usize, r: &'a DoRow) -> Element<'a, Message> {
     .padding([space::XS, space::MD])
     .style(theme::button_fix)
     .on_press_maybe(r.fix.filter(|_| !fixing).map(Message::FixFor));
+    let act = button(text("Act").size(size::SMALL).font(theme::SANS_SEMIBOLD))
+        .padding([space::XS, space::MD])
+        .style(theme::button_ghost)
+        .on_press_maybe(r.fix.map(Message::ActFor));
     let body = row![
         rank,
         icon,
@@ -228,7 +232,7 @@ fn do_row<'a>(app: &'a App, n: usize, r: &'a DoRow) -> Element<'a, Message> {
                 .wrapping(text::Wrapping::None)
         )
         .align_right(Length::Fixed(layout::WHEN_W)),
-        fix,
+        row![act, fix].spacing(space::XS),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);

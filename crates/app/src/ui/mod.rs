@@ -324,6 +324,8 @@ pub enum Message {
     ArcOpen(u32),
     /// Ask the agent to fix an item (opens the AI panel with the proposal).
     FixFor(FixSubject),
+    /// "Act": tell the agent what to do with an item (prompt box, item attached).
+    ActFor(FixSubject),
     /// A proposal card interaction.
     Fix(fix::Msg),
 
@@ -1133,6 +1135,15 @@ impl App {
             }
 
             Message::FixFor(subj) => return self.fix_for(subj),
+            Message::ActFor(subj) => {
+                // The AI panel's prompt box, focused, with the item in context.
+                // (Arc items have no Sel; the panel opens without a focus item.)
+                let sel = match subj {
+                    FixSubject::Item(s) => Some(s),
+                    FixSubject::Arc(_) => None,
+                };
+                return self.open_ai(sel);
+            }
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
