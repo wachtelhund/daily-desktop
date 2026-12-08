@@ -594,7 +594,25 @@ pub fn sources(state: impl Fn(SourceKind) -> SourceState) -> Vec<SourceStatus> {
         .collect()
 }
 
+thread_local! {
+    static LONG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Switch [`snapshot`] (on this thread) to the long-text stress set.
+pub fn set_long(on: bool) {
+    LONG.with(|l| l.set(on));
+}
+
+/// The demo data, or [`long_snapshot`] after `set_long(true)`.
 pub fn snapshot() -> Snapshot {
+    if LONG.with(std::cell::Cell::get) {
+        long_snapshot()
+    } else {
+        base_snapshot()
+    }
+}
+
+fn base_snapshot() -> Snapshot {
     Snapshot {
         setup_complete: true,
         mail: mail(),
@@ -605,4 +623,83 @@ pub fn snapshot() -> Snapshot {
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
     }
+}
+
+// --- Long-text stress set (`scripts/snap.sh --long` / `--sizes`) -----------------
+
+const LONG_NAME: &str = "Maximiliana Alexandrova-Fitzgerald Okonkwo-Lindqvist";
+const LONG_REPO: &str =
+    "acme-corporation/internal-platform-services-monorepo-with-a-very-long-name";
+const LONG_SNIPPET: &str = "Hi team &ndash; following up on yesterday&#39;s call: legal wants the data-retention clause (7.2) rewritten so that &quot;personal data&quot; covers derived analytics &amp; backups, the DPA annex needs a new sub-processor list, and finance asks whether the &lt;pilot&gt; pricing applies to the second region as well.&nbsp;Could you confirm all three points before Friday EOD so we can countersign on Monday morning?";
+
+/// The demo data with realistic worst cases: very long names, subjects, repo
+/// names and calendar titles, 3-line snippets, and raw / double-encoded HTML
+/// entities (`&amp;lt;`, `&#39;`, `&#x27;`, `&nbsp;`) as they arrive from
+/// real providers. Every view must ellipsize, clamp, wrap or scroll; nothing
+/// may overlap or be hard-clipped.
+pub fn long_snapshot() -> Snapshot {
+    let mut s = base_snapshot();
+    let subjects = [
+        "Re: Fwd: [ACME-4471] Pilot contract &amp; data-retention addendum &#39;v7&#39; &lt;FINAL&gt; - please review before Friday&nbsp;EOD",
+        "Re: Re: Re: Q1 roadmap review &ndash; can we move the sync-engine work ahead of the billing revamp &amp; the &#x27;quick wins&#x27; list?",
+        "Invoice #4471 for November hosting is overdue (&amp;lt;b&amp;gt;second reminder&amp;lt;/b&amp;gt;) &mdash; action required",
+    ];
+    for (i, m) in s.mail.iter_mut().enumerate() {
+        if i % 3 == 0 {
+            m.from_name = LONG_NAME.to_owned();
+            m.from_addr =
+                "maximiliana.alexandrova-fitzgerald.okonkwo-lindqvist@subsidiary.example.com"
+                    .to_owned();
+        }
+        if let Some(sub) = subjects.get(i) {
+            (*sub).clone_into(&mut m.subject);
+        } else {
+            m.subject = format!(
+                "{} &amp; a much longer follow-up about the &quot;details&quot; nobody read",
+                m.subject
+            );
+        }
+        LONG_SNIPPET.clone_into(&mut m.snippet);
+    }
+    for (i, e) in s.events.iter_mut().enumerate() {
+        if i % 2 == 0 {
+            e.title = format!(
+                "{} &amp; quarterly business review with Northwind Traders, Contoso Ltd. (room 4B &#x2F; video)",
+                e.title
+            );
+        }
+        if i % 3 == 0 {
+            "Work &ndash; Customer Success EMEA shared calendar".clone_into(&mut e.calendar);
+        }
+    }
+    for (i, p) in s.pull_requests.iter_mut().enumerate() {
+        if i % 2 == 0 {
+            LONG_REPO.clone_into(&mut p.repo);
+        }
+        p.title = format!(
+            "{} &amp; refactor the &lt;SyncEngine&gt; retry/backoff so it doesn&#39;t starve the UI thread",
+            p.title
+        );
+        p.author = "a-contributor-with-a-really-long-github-handle".to_owned();
+    }
+    for x in &mut s.issues {
+        LONG_REPO.clone_into(&mut x.repo);
+        x.title = format!(
+            "{} &mdash; crashes with &quot;index out of bounds&quot; when the calendar has 200+ all-day events",
+            x.title
+        );
+    }
+    for ins in &mut s.insights {
+        ins.why = format!(
+            "{} The sender is your largest customer and the contract renewal (&gt; 250k) depends on the answer; legal is blocked until you reply.",
+            ins.why
+        );
+    }
+    if let Some(b) = &mut s.brief {
+        b.text = format!("{} {}", b.text, LONG_SNIPPET);
+        for p in &mut b.priorities {
+            p.title = format!("{} &amp; confirm the follow-ups with {LONG_NAME}", p.title);
+        }
+    }
+    s
 }
