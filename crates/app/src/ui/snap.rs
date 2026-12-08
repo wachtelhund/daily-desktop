@@ -212,7 +212,14 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         (
             "first-run",
             "First launch: the one button",
-            demo_app(first_run),
+            demo_app(first_run.clone()),
+        ),
+        (
+            "first-run-clicked",
+            "After the click: open-agent actions and the webhook hint",
+            with(demo_app(first_run.clone()), |a| {
+                a.first_run.force_prompt_ready()
+            }),
         ),
         (
             "setup-progress",
