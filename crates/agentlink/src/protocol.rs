@@ -34,14 +34,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_url: Option<String>,
         /// Mail only: the user's own addresses (replaces the list; `[]` clears it). Kept on
-        /// this Mac; Daily uses them to never propose a reply the user already sent.
+        /// this Mac; Nod uses them to never propose a reply the user already sent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         me: Option<Vec<String>>,
     },
     /// Check that a source can work right now (tool signed in, permission granted, store present).
     /// Reads nothing but metadata and exit codes; never prints source content.
     TestSource { source: SourceKind },
-    /// Report the macOS privacy permissions Daily needs and whether they are granted.
+    /// Report the macOS privacy permissions Nod needs and whether they are granted.
     Permissions,
     /// Bring up the macOS prompt or the System Settings pane for one permission.
     /// The user still has to click; TCC is never bypassed.
@@ -53,7 +53,7 @@ pub enum Request {
     },
     /// The agent finished setup: leave the first-run screen.
     SetupComplete,
-    /// Self-update control (`daily update check|install|status|rollback`).
+    /// Self-update control (`nod update check|install|status|rollback`).
     Update { action: UpdateAction },
     /// Agent-bridge push of mail (schema `v1`, see [`crate::ingest`]).
     IngestMail { batch: Value },
@@ -61,7 +61,7 @@ pub enum Request {
     IngestCalendar { batch: Value },
     /// Arc projects and sites (schema `v1`).
     IngestArc { batch: Value },
-    /// The agent's results for requests Daily sent over the webhook (schema `v1`).
+    /// The agent's results for requests Nod sent over the webhook (schema `v1`).
     IngestAgent { batch: Value },
     /// What is going on: matters abstracted by the agent (schema `v1`).
     IngestMatters { batch: Value },
@@ -82,7 +82,7 @@ pub enum UpdateAction {
     Rollback,
 }
 
-/// One JSON-RPC method, with a short description (shared by `daily mcp` and SETUP.md).
+/// One JSON-RPC method, with a short description (shared by `nod mcp` and SETUP.md).
 #[derive(Debug, Clone, Copy)]
 pub struct Method {
     /// JSON-RPC method name, e.g. `sources.configure`.
@@ -221,14 +221,14 @@ fn ingest_calendar_params() -> Value {
     })
 }
 
-/// Every JSON-RPC method the control socket (and `daily mcp`) accepts.
+/// Every JSON-RPC method the control socket (and `nod mcp`) accepts.
 pub const METHODS: &[Method] = &[
     Method {
         name: "status",
         cmd: "status",
         fixed: None,
         wrap: None,
-        description: "Daily's version, whether setup is complete, each source's state, the macOS permissions, and the next setup steps. `ready` is true when every source is green.",
+        description: "Nod's version, whether setup is complete, each source's state, the macOS permissions, and the next setup steps. `ready` is true when every source is green.",
         params_schema: no_params,
     },
     Method {
@@ -260,7 +260,7 @@ pub const METHODS: &[Method] = &[
         cmd: "permissions",
         fixed: None,
         wrap: None,
-        description: "Which macOS privacy permissions Daily needs (Calendar, Full Disk Access, Automation), which binary must hold each, and whether it is granted.",
+        description: "Which macOS privacy permissions Nod needs (Calendar, Full Disk Access, Automation), which binary must hold each, and whether it is granted.",
         params_schema: no_params,
     },
     Method {
@@ -316,7 +316,7 @@ pub const METHODS: &[Method] = &[
         cmd: "ingest_agent",
         fixed: None,
         wrap: Some("batch"),
-        description: "Report results for requests Daily sent to the agent's webhook (draft_reply, ask, fix/act proposals and action status, including mail sending/sent). Upserts by request_id and action_id; absent fields keep their value.",
+        description: "Report results for requests Nod sent to the agent's webhook (draft_reply, ask, fix/act proposals and action status, including mail sending/sent). Upserts by request_id and action_id; absent fields keep their value.",
         params_schema: ingest_agent_params,
     },
     Method {
@@ -324,7 +324,7 @@ pub const METHODS: &[Method] = &[
         cmd: "ingest_matters",
         fixed: None,
         wrap: Some("batch"),
-        description: "Push what is going on: matters abstracted from your research (title, one-line status, state, priority, next steps for the user, Do it for me, source references). Daily's home shows these instead of raw mails or issues. replace = the whole set.",
+        description: "Push what is going on: matters abstracted from your research (title, one-line status, state, priority, next steps for the user, Do it for me, source references). Nod's home shows these instead of raw mails or issues. replace = the whole set.",
         params_schema: ingest_matters_params,
     },
     Method {
@@ -348,7 +348,7 @@ pub const METHODS: &[Method] = &[
         cmd: "update",
         wrap: None,
         fixed: Some(("action", "check")),
-        description: "Check for a newer Daily release.",
+        description: "Check for a newer Nod release.",
         params_schema: no_params,
     },
     Method {
@@ -364,7 +364,7 @@ pub const METHODS: &[Method] = &[
         cmd: "update",
         wrap: None,
         fixed: Some(("action", "rollback")),
-        description: "Restore the previous Daily version.",
+        description: "Restore the previous Nod version.",
         params_schema: no_params,
     },
 ];

@@ -146,7 +146,7 @@ fn permission_hint(p: Permission) -> &'static str {
     match p {
         Permission::Calendar => "macOS asks on the next calendar sync; the user clicks Allow",
         Permission::FullDiskAccess => {
-            "System Settings > Privacy & Security > Full Disk Access; `daily permissions request full_disk_access` opens it"
+            "System Settings > Privacy & Security > Full Disk Access; `nod permissions request full_disk_access` opens it"
         }
         Permission::Automation => {
             "System Settings > Privacy & Security > Automation > Mail; macOS asks on first use"
@@ -226,10 +226,10 @@ mod tests {
     fn progress_and_next_steps() {
         let mut v: Vec<SourceStatus> = SourceKind::ALL.map(SourceStatus::off).to_vec();
         assert_eq!(progress(&v), (0, 4));
-        let steps = next_steps(&v, false, "daily");
+        let steps = next_steps(&v, false, "nod");
         assert_eq!(steps.len(), 5);
-        assert_eq!(steps[0], "daily sources enable mail");
-        assert_eq!(steps[4], "daily setup --complete");
+        assert_eq!(steps[0], "nod sources enable mail");
+        assert_eq!(steps[4], "nod setup --complete");
 
         v[0] = status(
             SourceKind::Mail,
@@ -251,7 +251,7 @@ mod tests {
         );
         assert_eq!(progress(&v), (2, 4));
         assert!(!all_green(&v));
-        let steps = next_steps(&v, true, "daily");
+        let steps = next_steps(&v, true, "nod");
         assert_eq!(steps.len(), 2);
         assert!(steps[0].contains("Full Disk Access to Daily.app"));
         assert!(steps[1].contains("claude not found"));
@@ -259,7 +259,7 @@ mod tests {
         v[0].state = SourceState::Ok;
         v[3].state = SourceState::Ok;
         assert!(all_green(&v));
-        assert!(next_steps(&v, true, "daily").is_empty());
-        assert_eq!(next_steps(&v, false, "daily"), ["daily setup --complete"]);
+        assert!(next_steps(&v, true, "nod").is_empty());
+        assert_eq!(next_steps(&v, false, "nod"), ["nod setup --complete"]);
     }
 }

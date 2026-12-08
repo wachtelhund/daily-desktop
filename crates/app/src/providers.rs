@@ -1,7 +1,7 @@
 //! Data providers for mail and calendar: which backend feeds a source, chosen per source and
 //! kept in the cache (`provider.<source>`).
 //!
-//! - `agent-bridge` (default): the user's agent pushes data (`daily ingest`, `ingest.*`). The
+//! - `agent-bridge` (default): the user's agent pushes data (`nod ingest`, `ingest.*`). The
 //!   app never polls anything; the sync task only checks freshness. Bodies and the extra v1
 //!   fields live in the kv table next to the items.
 //! - `macos-local` (opt-in): the Mac's Mail store / EventKit, polled by the existing tasks.
@@ -94,7 +94,7 @@ pub const MAIL_ME_KEY: &str = "mail.me";
 /// Most addresses in the "me" list.
 pub const MAX_ME: usize = 20;
 
-/// The user's own addresses (`daily sources configure mail --me <email>`), lowercase.
+/// The user's own addresses (`nod sources configure mail --me <email>`), lowercase.
 pub fn mail_me(store: &Store) -> Vec<String> {
     store
         .get_kv(MAIL_ME_KEY)
@@ -160,7 +160,7 @@ pub struct IngestStats {
     pub last_deleted: usize,
     pub total: usize,
     /// The process that wrote the push: the open app refreshes from the cache when another
-    /// process (`daily ingest` with the app busy, a second CLI) wrote it.
+    /// process (`nod ingest` with the app busy, a second CLI) wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer_pid: Option<u32>,
 }
@@ -183,7 +183,7 @@ pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Resu
     if kind == SourceKind::Arc && arc_base(store).is_none() {
         return Err(Error::SetupNeeded {
             tool: ProviderId::AgentBridge.as_str().into(),
-            hint: "set the Arc base URL: `daily sources configure arc --base-url https://<arc host>/`, then push with `daily ingest arc --json <file>`".into(),
+            hint: "set the Arc base URL: `nod sources configure arc --base-url https://<arc host>/`, then push with `nod ingest arc --json <file>`".into(),
         });
     }
     let Some(s) = stats(store, kind) else {
@@ -194,7 +194,7 @@ pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Resu
         return Err(Error::SetupNeeded {
             tool: ProviderId::AgentBridge.as_str().into(),
             hint: format!(
-                "waiting for the agent's first push: {fetch} and run `daily ingest {what} --json <file>` (see ~/.daily/SETUP.md)"
+                "waiting for the agent's first push: {fetch} and run `nod ingest {what} --json <file>` (see ~/.nod/SETUP.md)"
             ),
         });
     };
@@ -209,7 +209,7 @@ pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Resu
         return Err(Error::SetupNeeded {
             tool: ProviderId::AgentBridge.as_str().into(),
             hint: format!(
-                "stale: no {what} pushed for {} h; push fresh data with `daily ingest {what}`",
+                "stale: no {what} pushed for {} h; push fresh data with `nod ingest {what}`",
                 age.num_hours()
             ),
         });
@@ -217,7 +217,7 @@ pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Resu
     Ok(s.total as u32)
 }
 
-/// Provider details for `daily status`.
+/// Provider details for `nod status`.
 pub fn info_json(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Value {
     let Ok(Some(p)) = provider_for(store, kind) else {
         return Value::Null;

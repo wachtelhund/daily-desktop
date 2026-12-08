@@ -48,7 +48,7 @@ const IDLE_INTERVAL: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Source status message when the CLI is missing or not logged in.
 pub const SETUP_HINT: &str =
-    "install Claude Code, run `claude` once and sign in, then run `daily sync ai`";
+    "install Claude Code, run `claude` once and sign in, then run `nod sync ai`";
 /// Cached answers kept per job kind.
 const CACHE_PER_JOB: usize = 16;
 
