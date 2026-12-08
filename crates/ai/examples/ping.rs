@@ -91,14 +91,13 @@ fn main() {
     }
 }
 
-/// A fabricated Swedish email; every answer about it must be English.
+/// A fabricated Swedish email (input on purpose); every answer about it must be English.
 fn swedish_smoke(cli: daily_ai::ClaudeCli) {
     use daily_ai::{MailInput, RunCtl, language::looks_non_english};
     let mut mail = MailInput::from(&daily_core::fixtures::mail()[0]);
-    mail.subject = "Avtal f\u{f6}r pilotprojektet".into();
+    mail.subject = "Avtal f\u{f6}r pilotprojektet".into(); // english-check: allow-swedish-fixture
     let mail = mail.with_body(
-        "Hej! Kan du titta p\u{e5} avtalet innan fredag? Vi beh\u{f6}ver ett svar den h\u{e4}r \
-         veckan, annars skjuts piloten upp. H\u{e4}lsningar, Anna",
+        "Hej! Kan du titta p\u{e5} avtalet innan fredag? Vi beh\u{f6}ver svar.", // english-check: allow-swedish-fixture
     );
     let t = Instant::now();
     match cli.run(

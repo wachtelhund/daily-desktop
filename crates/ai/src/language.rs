@@ -80,7 +80,7 @@ mod tests {
         for t in [
             "Maya wants the contract reviewed before Friday.",
             "Reply to \u{c5}sa \u{d6}berg about the invoice.",
-            "Subject \"Avtal f\u{f6}r pilotprojektet\": the client asks you to review the attachment before Friday.",
+            "Subject \"Avtal f\u{f6}r pilotprojektet\": the client asks you to review the attachment before Friday.", // english-check: allow-swedish-fixture
             "Two meetings today, one PR waiting for your review.",
             "",
         ] {
@@ -91,9 +91,9 @@ mod tests {
     #[test]
     fn swedish_is_caught() {
         for t in [
-            "V\u{e4}ntar p\u{e5} ditt svar.",
-            "Anna vill att du tittar p\u{e5} avtalet innan fredag.",
-            "Hej! Tack f\u{f6}r brevet, jag \u{e5}terkommer s\u{e5} snart jag kan.",
+            "V\u{e4}ntar p\u{e5} ditt svar.", // english-check: allow-swedish-fixture
+            "Anna vill att du tittar p\u{e5} avtalet innan fredag.", // english-check: allow-swedish-fixture
+            "Hej! Tack f\u{f6}r brevet, jag \u{e5}terkommer s\u{e5} snart jag kan.", // english-check: allow-swedish-fixture
         ] {
             assert!(looks_non_english(t), "{t}");
         }

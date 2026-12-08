@@ -1,7 +1,7 @@
 # Daily Desktop – common rules for every agent (read first)
 
 ## Product (Hampus, 2026-12-08)
-Daily is a LOCAL macOS desktop app in PURE RUST with a native GPU UI (default: `iced`; the lead may choose `gpui` only if clearly faster). No webview, no Tauri, no Electron, no server, no deploy, no tunnel. The web app (Next.js, ~/repos/daily) is CANCELLED; it is only a design/UX spec (read-only reference, never edit it): overview, mail with AI priority/insight/drafts, week calendar, GitHub PRs/issues, command palette, AI sheet ("Låt AI fixa"). Swedish UI. Do not port server/auth/MCP-for-tenants. Do NOT add anything Hampus did not ask for (no Home Assistant, no multi-tenant, no login).
+Daily is a LOCAL macOS desktop app in PURE RUST with a native GPU UI (default: `iced`; the lead may choose `gpui` only if clearly faster). No webview, no Tauri, no Electron, no server, no deploy, no tunnel. The web app (Next.js, ~/repos/daily) is CANCELLED; it is only a design/UX spec (read-only reference, never edit it): overview, mail with AI priority/insight/drafts, week calendar, GitHub PRs/issues, command palette, AI sheet ("Let AI fix it"). English UI (see Language below). Do not port server/auth/MCP-for-tenants. Do NOT add anything Hampus did not ask for (no Home Assistant, no multi-tenant, no login).
 
 ### Vision (must shape every design decision)
 - The app opens LIGHTNING fast: first frame immediately, cached data shown instantly from local SQLite. New data then streams in live in the background; never a blocking spinner. All IO and AI off the UI thread.
@@ -58,7 +58,7 @@ The app never stores credentials in the repo or in config inside the repo; runti
 Hampus: the current UI "looks like crap" (plain centered text list, no hierarchy, no glow). Build a PREMIUM cyberpunk/synthwave desktop app. Think Linear/Raycast polish with a synthwave skin.
 
 ### Language: ENGLISH ONLY
-ALL text is English, no Swedish anywhere: UI labels, setup/first-run screen, CLI output (`daily status`, errors, hints), notifications, SETUP.md/setup prompts, AI prompts and AI outputs (instruct `claude -p` to ALWAYS answer in English), dates and numbers (English locale: e.g. "Tue 8 Dec", 24 h time is fine, `.` decimals, `,` thousands), release notes, README, code comments. The AI must still understand and summarise Swedish emails, but outputs English. Add a check: `scripts/gate.sh` greps source/docs for common Swedish words/chars (å ä ö in user-facing strings, "Sätt upp", "behöver", "Kalender", "Mejl", "Tillåt", ...) and fails.
+ALL text is English, no Swedish anywhere: UI labels, setup/first-run screen, CLI output (`daily status`, errors, hints), notifications, SETUP.md/setup prompts, AI prompts and AI outputs (instruct `claude -p` to ALWAYS answer in English), dates and numbers (English locale: e.g. "Tue 8 Dec", 24 h time is fine, `.` decimals, `,` thousands), release notes, README, code comments. The AI must still understand and summarise Swedish emails, but outputs English. Add a check: `scripts/gate.sh` runs `scripts/check-english.sh`, which greps source/docs for the Swedish letters a-ring, a-umlaut and o-umlaut and for common Swedish UI words, and fails. The only allowed Swedish is minimal test input that proves the AI or the mail parser handles Swedish mail; each such line carries the marker `english-check: allow-swedish-fixture`.
 
 ### Visual spec
 - Palette (tokens in the one theme module): near-black purple base (~#0a0414 / #100620), panels (~#170a2e / #1d0f3a), subtle gradient borders (violet->magenta->cyan at low alpha), text (#f2eaff primary, #b9a8d9 secondary), neon magenta #ff2bd6, cyan #00f0ff, electric violet #8a2bff, hot orange #ff7a1a only for urgent/errors. Glow ONLY on focus, active/selected, status dots, key numbers/CTAs (soft, low alpha, in the accent colour); never on body text or whole cards.
@@ -76,3 +76,16 @@ Hampus does NOT want the Mac's Mail/Calendar apps. Mail and calendar come from G
 
 ### Release
 v0.2.0 only after: gate green (fmt, clippy -D warnings, test, gitleaks, English check), snap review by the operator, and self-update from installed v0.1.0 verified.
+
+### MOTION (Hampus, 11:41) – RICH animation, SUPERSEDES every earlier "subtle only / no stagger / no glow-lift" rule
+Never hurts speed: 60/120 fps on the GPU, animation runs from a single frame clock (iced subscription on window frames, redraw only while something animates, idle = zero redraws), never blocks or delays the first frame, never delays data (cached data is visible instantly; animations are overlays on already-correct state). A `motion` module (tween + spring + easing, timeline, `Animated<T>` helpers) lives next to the theme module; all durations/curves are tokens; a global "Reduce motion" toggle (settings + respects macOS Reduce Motion) turns everything into instant or simple opacity fades.
+Required:
+1. Boot sequence: cached data appears instantly; a quick neon scanline sweep / short glitch reveal plays over it (<= 600 ms total, non-blocking).
+2. Staggered card entrances (cascade 30-50 ms apart, fade + rise) and a smooth spring transition between views (shared-axis slide/fade with spring settle).
+3. New items that stream in slide in and give a brief neon pulse (accent colour ring/glow that decays).
+4. Glowing hover and focus states; an animated gradient border (slowly rotating/flowing violet-magenta-cyan) on the active/selected card.
+5. Shimmer skeletons only where data is truly missing (first ever launch / before first ingest), never over cached data.
+6. Command palette opens with scale + fade (spring), results animate in; count-up numbers (mono) on stats when values change/appear.
+7. Setup checklist dots: pulse while waiting, pop to cyan with a ring burst when ok; the 0/4 counter glows and ticks up.
+8. Ambient background motion: slow synthwave perspective grid / horizon gradient drift, very low contrast and cheap (pre-rendered shader or few primitives), pausable, off when Reduce motion or when the window is unfocused/occluded.
+Show it: `scripts/snap.sh --frames` renders key animations as frame sequences at fixed timestamps (e.g. t = 0, 80, 160, 320, 600 ms) into snap/anim-<name>-NN.png plus contact sheets; if feasible `scripts/snap.sh --video` assembles an mp4/gif (ffmpeg if installed, else skip). Also a `--bench-anim` mode printing frame time p50/p99 while animating (budget: p99 < 8 ms on the mini).

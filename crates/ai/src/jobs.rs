@@ -548,8 +548,8 @@ mod tests {
     }
 
     /// "Waits for your reply." / "Anna wants you to check the contract before Friday."
-    const SV_WHY: &str = "V\u{e4}ntar p\u{e5} ditt svar.";
-    const SV_SUMMARY: &str = "Anna vill att du tittar p\u{e5} avtalet innan fredag.";
+    const SV_WHY: &str = "V\u{e4}ntar p\u{e5} ditt svar."; // english-check: allow-swedish-fixture
+    const SV_SUMMARY: &str = "Anna vill att du tittar p\u{e5} avtalet innan fredag."; // english-check: allow-swedish-fixture
 
     #[test]
     fn priorities_are_validated() {

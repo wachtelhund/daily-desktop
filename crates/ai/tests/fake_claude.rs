@@ -449,16 +449,15 @@ rm -f "$D/run.$$"
     assert_eq!(ids.len(), 5);
 }
 
-/// A Swedish email (written with escapes so the source stays English-only):
-/// "Hi! Can you look at the contract before Friday? We need an answer this
-/// week, otherwise the pilot is postponed. Regards, Anna"
+/// Swedish *input* on purpose: proves the AI reads Swedish mail and still
+/// answers in English. Means "Contract for the pilot project" / "Hi! Can you
+/// look at the contract before Friday? We need an answer."
 fn swedish_mail() -> MailInput {
     let mut m = MailInput::from(&fixtures::mail()[0]);
-    m.subject = "Avtal f\u{f6}r pilotprojektet".into();
-    m.snippet = "Hej! Kan du titta p\u{e5} avtalet innan fredag?".into();
+    m.subject = "Avtal f\u{f6}r pilotprojektet".into(); // english-check: allow-swedish-fixture
+    m.snippet = "Hej! Kan du titta p\u{e5} avtalet innan fredag?".into(); // english-check: allow-swedish-fixture
     m.with_body(
-        "Hej! Kan du titta p\u{e5} avtalet innan fredag? Vi beh\u{f6}ver ett svar den h\u{e4}r \
-         veckan, annars skjuts piloten upp. H\u{e4}lsningar, Anna",
+        "Hej! Kan du titta p\u{e5} avtalet innan fredag? Vi beh\u{f6}ver svar.", // english-check: allow-swedish-fixture
     )
 }
 
@@ -469,7 +468,7 @@ fn swedish_mail_gets_an_english_insight() {
     f.put(
         "out.1",
         &envelope(
-            r#"{"summary":"Anna vill att du tittar p\u00e5 avtalet innan fredag.","key_points":[],"needs_reply":true,"suggested_action":null,"priority":"high"}"#,
+            r#"{"summary":"Anna vill att du tittar p\u00e5 avtalet innan fredag.","key_points":[],"needs_reply":true,"suggested_action":null,"priority":"high"}"#, // english-check: allow-swedish-fixture
         ),
     );
     f.put(
@@ -495,7 +494,7 @@ fn swedish_mail_gets_an_english_insight() {
     assert_eq!(f.calls(), 2, "non-English answer got one rewrite round");
     // The Swedish input reached the model untouched, with the English rule.
     let stdin = f.get("stdin.1");
-    assert!(stdin.contains("beh\u{f6}ver ett svar"));
+    assert!(stdin.contains("beh\u{f6}ver svar")); // english-check: allow-swedish-fixture
     assert!(stdin.contains(daily_ai::prompts::ENGLISH_RULE));
     assert!(f.get("stdin.2").contains("in English"));
 }
@@ -505,7 +504,7 @@ fn swedish_mail_gets_an_english_draft_by_default() {
     let f = Fake::recording();
     f.put(
         "out.1",
-        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."),
+        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."), // english-check: allow-swedish-fixture
     );
     f.put(
         "out.2",
@@ -528,7 +527,7 @@ fn swedish_mail_gets_an_english_draft_by_default() {
     let g = Fake::recording();
     g.put(
         "out",
-        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."),
+        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."), // english-check: allow-swedish-fixture
     );
     let job = Job::DraftReply {
         mail: swedish_mail(),
