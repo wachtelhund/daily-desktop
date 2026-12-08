@@ -1591,6 +1591,55 @@ pub fn mini_day(
     }
 }
 
+/// Fix proposal card: accent hairline in the state colour; `live` glows
+/// (the agent is working or an action is running).
+pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(alpha(c, if live { 0.75 } else { 0.35 }), radius::LG),
+        shadow: if live {
+            glow(c, glow::ALPHA * 0.7)
+        } else {
+            Shadow::default()
+        },
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// The agent "working" track and its travelling neon segment.
+pub fn agent_track(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::VIOLET, 0.18))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        ..Default::default()
+    }
+}
+
+pub fn agent_segment(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(iced::Gradient::Linear(
+            iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2)
+                .add_stop(0.0, alpha(color::MAGENTA, 0.0))
+                .add_stop(0.5, color::MAGENTA)
+                .add_stop(1.0, color::CYAN),
+        ))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        shadow: glow(color::MAGENTA, glow::ALPHA),
+        ..Default::default()
+    }
+}
+
+/// Inset preview of exactly what an action will do.
+pub fn preview(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::BG, 0.7))),
+        border: border(color::BORDER, radius::MD),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

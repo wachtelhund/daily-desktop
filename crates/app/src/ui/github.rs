@@ -601,7 +601,15 @@ fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
             .spacing(space::SM)
             .wrap(),
         )
-        .push(ai_button(Message::AiFor(s)))
+        .push(
+            row![
+                super::fix::act_button(Message::ActFor(super::FixSubject::Item(s))),
+                super::fix::button(Message::FixFor(super::FixSubject::Item(s))),
+                ai_button(Message::AiFor(s)),
+            ]
+            .spacing(space::SM)
+            .wrap(),
+        )
         .push(
             row![
                 super::widgets::keys("↵"),
