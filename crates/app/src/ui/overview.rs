@@ -230,7 +230,7 @@ fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
         .width(Length::Fill)
         .padding([space::SM, space::MD])
         .style(theme::row_item(false))
-        .on_press_maybe(r.sel.map(Message::Show))
+        .on_press(Message::DoOpen(n))
         .into()
 }
 

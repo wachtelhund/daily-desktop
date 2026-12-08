@@ -613,6 +613,86 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
+/// Fabricated Arc projects and sites (ranked by due date like the store does).
+fn arc() -> Vec<daily_core::ArcItem> {
+    use daily_core::{ArcItem, ArcKind};
+    let item = |id: &str,
+                kind: ArcKind,
+                name: &str,
+                status: &str,
+                phase: &str,
+                next: &str,
+                due: Option<i64>,
+                owner: &str| ArcItem {
+        id: id.to_owned(),
+        kind,
+        name: name.to_owned(),
+        status: Some(status.to_owned()),
+        phase: Some(phase.to_owned()),
+        next_step: Some(next.to_owned()),
+        due: due.map(|d| at(d, 0, 0)),
+        due_all_day: true,
+        owner: Some(owner.to_owned()),
+        site: None,
+        updated_at: Some(mins_ago(300)),
+        url: format!("https://arc.example.invalid/{id}"),
+    };
+    let mut v = vec![
+        item(
+            "sites/hillside-12",
+            ArcKind::Site,
+            "Hillside 12 battery",
+            "Active",
+            "Commissioning",
+            "Sign off the install protocol",
+            Some(0),
+            "Dana K.",
+        ),
+        item(
+            "projects/northwind-pilot",
+            ArcKind::Project,
+            "Northwind pilot",
+            "Active",
+            "Contract",
+            "Send the countersigned DPA",
+            Some(1),
+            "Maya L.",
+        ),
+        item(
+            "sites/harbour-3",
+            ArcKind::Site,
+            "Harbour 3 solar + storage",
+            "At risk",
+            "Grid application",
+            "Chase the utility for the permit",
+            Some(-2),
+            "Jonas B.",
+        ),
+        item(
+            "projects/fleet-firmware",
+            ArcKind::Project,
+            "Fleet firmware rollout",
+            "Active",
+            "Rollout 40%",
+            "Review canary metrics",
+            Some(6),
+            "Sam R.",
+        ),
+        item(
+            "sites/old-mill",
+            ArcKind::Site,
+            "Old Mill rooftop",
+            "Done",
+            "Handover",
+            "None",
+            Some(-10),
+            "Dana K.",
+        ),
+    ];
+    daily_core::sort_arc(&mut v);
+    v
+}
+
 fn base_snapshot() -> Snapshot {
     Snapshot {
         setup_complete: true,
@@ -623,7 +703,7 @@ fn base_snapshot() -> Snapshot {
         insights: insights(),
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
-        arc: Vec::new(),
+        arc: arc(),
     }
 }
 
@@ -646,6 +726,13 @@ pub fn long_snapshot() -> Snapshot {
         "Re: Re: Re: Q1 roadmap review &ndash; can we move the sync-engine work ahead of the billing revamp &amp; the &#x27;quick wins&#x27; list?",
         "Invoice #4471 for November hosting is overdue (&amp;lt;b&amp;gt;second reminder&amp;lt;/b&amp;gt;) &mdash; action required",
     ];
+    if let Some(a) = s.arc.first_mut() {
+        a.name = "Hillside 12 &amp; Hillside 14 combined battery, solar and heat-pump retrofit &ndash; phase&nbsp;two".to_owned();
+        a.next_step = Some(format!(
+            "Sign off the install protocol with {LONG_NAME} and upload the &lt;commissioning&gt; report before the grid operator&#39;s deadline"
+        ));
+        a.owner = Some(LONG_NAME.to_owned());
+    }
     for (i, m) in s.mail.iter_mut().enumerate() {
         if i % 3 == 0 {
             m.from_name = LONG_NAME.to_owned();
