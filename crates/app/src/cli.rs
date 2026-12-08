@@ -23,6 +23,9 @@ pub struct Cli {
     /// Open the window, print the time to first frame, and exit.
     #[arg(long)]
     pub bench_startup: bool,
+    /// Open the Mail page, scroll it every frame, print frame-time stats, and exit.
+    #[arg(long)]
+    pub bench_scroll: bool,
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
 }
@@ -127,7 +130,11 @@ pub enum UpdateCmd {
 #[derive(Subcommand)]
 pub enum DevCmd {
     /// Fill the cache with fictional fixture data and mark setup done.
-    SeedFixtures,
+    SeedFixtures {
+        /// Also add this many fictional mails (list/scroll benchmarks).
+        #[arg(long, default_value_t = 0)]
+        mail: usize,
+    },
     /// Clear setup state (back to the first-run screen).
     Reset,
 }
@@ -328,10 +335,14 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
         }
         Cmd::Mcp => out(Kind::Other, Value::Null),
         Cmd::Dev {
-            action: DevCmd::SeedFixtures,
+            action: DevCmd::SeedFixtures { mail },
         } => {
-            open_store()?.save_snapshot(&daily_core::fixtures::snapshot())?;
-            out(Kind::Other, json!({ "seeded": true }))
+            let mut store = open_store()?;
+            store.save_snapshot(&daily_core::fixtures::snapshot())?;
+            if mail > 0 {
+                store.upsert(&daily_core::fixtures::bulk_mail(mail))?;
+            }
+            out(Kind::Other, json!({ "seeded": true, "extra_mail": mail }))
         }
         Cmd::Dev {
             action: DevCmd::Reset,
