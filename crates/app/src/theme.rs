@@ -320,38 +320,48 @@ pub fn edge_flow(_phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
 /// Top to bottom (gradient stops run from offset 0 at the top).
 const DOWN: Radians = Radians(std::f32::consts::PI);
 
-/// Sky above the horizon: base at the top, violet/magenta haze at the horizon.
+/// First-run backdrop tokens (v0.5.1: a quiet violet haze, no neon).
+pub mod horizon {
+    use super::*;
+    /// Floor grid line colour.
+    pub const GRID: Color = color::VIOLET;
+    /// Scales the grid's per-line alphas (1.0 was the v0.2.0 neon grid).
+    pub const GRID_ALPHA: f32 = 0.45;
+    /// The horizon line.
+    pub const LINE: Color = alpha(color::VIOLET, 0.45);
+}
+
+/// Sky above the horizon: base at the top, a faint violet haze at the horizon.
 pub fn horizon_sky(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
             Linear::new(DOWN)
                 .add_stop(0.0, color::BG)
-                .add_stop(0.55, hex(0x140828))
-                .add_stop(0.85, hex(0x2a0f4a))
-                .add_stop(1.0, hex(0x4a1260)),
+                .add_stop(0.55, hex(0x110724))
+                .add_stop(0.85, hex(0x190c32))
+                .add_stop(1.0, hex(0x23103f)),
         ))),
         ..Default::default()
     }
 }
 
-/// Floor below the horizon: a magenta wash that fades into the base.
+/// Floor below the horizon: a faint wash that fades into the base.
 pub fn horizon_floor(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
             Linear::new(DOWN)
-                .add_stop(0.0, hex(0x24082e))
-                .add_stop(0.5, hex(0x12051f))
+                .add_stop(0.0, hex(0x160a26))
+                .add_stop(0.5, hex(0x0f061c))
                 .add_stop(1.0, color::BG),
         ))),
         ..Default::default()
     }
 }
 
-/// The horizon line: a thin magenta line (first run; no glow).
+/// The horizon line: a thin, muted violet line (first run; no glow).
 pub fn horizon_line(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::MAGENTA)),
-        shadow: Shadow::default(),
+        background: Some(Background::Color(horizon::LINE)),
         ..Default::default()
     }
 }
