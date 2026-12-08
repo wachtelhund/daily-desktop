@@ -75,6 +75,8 @@ pub enum Action {
     Prev,
     /// `a`: "Let AI fix it" for the selected item.
     Ai,
+    /// `u`: mark the open mail unread.
+    MarkUnread,
     /// `[` / `]`: previous / next week in the calendar.
     PrevWeek,
     NextWeek,
@@ -145,6 +147,7 @@ impl Shortcuts {
             K::Char('j') | K::Down => Some(Action::Next),
             K::Char('k') | K::Up => Some(Action::Prev),
             K::Char('a') => Some(Action::Ai),
+            K::Char('u') => Some(Action::MarkUnread),
             K::Char('[') => Some(Action::PrevWeek),
             K::Char(']') => Some(Action::NextWeek),
             K::Enter => Some(Action::Open),
@@ -268,6 +271,7 @@ mod tests {
         assert_eq!(press(&mut s, K::Char('?'), t), Some(Action::Help));
         assert_eq!(press(&mut s, K::Char('r'), t), Some(Action::Refresh));
         assert_eq!(press(&mut s, K::Char('a'), t), Some(Action::Ai));
+        assert_eq!(press(&mut s, K::Char('u'), t), Some(Action::MarkUnread));
         assert_eq!(press(&mut s, K::Char(']'), t), Some(Action::NextWeek));
         let rep = Press {
             repeat: true,
