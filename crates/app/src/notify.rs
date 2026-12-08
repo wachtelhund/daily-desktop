@@ -12,6 +12,7 @@
 //! mode use the quiet backend and never start the thread.
 
 use daily_core::Result;
+use daily_core::matters::{ActivityEntry, ActivityState};
 use daily_notify::{Backend, Entry, Notifier, Policy, SETTING_KEY, State};
 use daily_store::Store;
 use serde_json::{Value, json};
@@ -45,11 +46,43 @@ impl ActivityFeed for StoreFeed {
     }
 }
 
-/// Reads the activity model from the store.
-// The activity list API lands with dd-link's v0.4.0 model; until then
-// there is nothing to read.
-fn activity_from_store(_store: &Store) -> Result<Feed> {
-    Ok(Feed::default())
+/// The activity model (dd-link) as the notifier sees it.
+fn activity_from_store(store: &Store) -> Result<Feed> {
+    Ok(feed_of(&crate::agent::activity_in(
+        store,
+        chrono::Utc::now(),
+    )?))
+}
+
+/// Entries + badge inputs from the activity list. Pure.
+pub fn feed_of(list: &[ActivityEntry]) -> Feed {
+    let mut f = Feed::default();
+    for a in list {
+        if a.state.is_finished() && !a.seen {
+            f.unseen_finished += 1;
+        }
+        if a.state == ActivityState::NeedsYou {
+            f.needs_you += 1;
+        }
+        f.entries.push(Entry {
+            request_id: a.request_id.clone(),
+            title: a.title.clone(),
+            state: state_of(a.state),
+            summary: a.summary.clone().or_else(|| a.delivery_error.clone()),
+        });
+    }
+    f
+}
+
+fn state_of(s: ActivityState) -> State {
+    match s {
+        ActivityState::Queued => State::Queued,
+        ActivityState::Sent => State::Sent,
+        ActivityState::Running => State::Running,
+        ActivityState::NeedsYou => State::NeedsYou,
+        ActivityState::Done => State::Done,
+        ActivityState::Failed => State::Failed,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -121,6 +154,11 @@ pub fn ui_stream() -> impl iced::futures::Stream<Item = UiEvent> {
                         }
                         if let Some(c) = &clicks {
                             while let Ok(id) = c.try_recv() {
+                                // Opening it from the banner counts as seen.
+                                if !id.is_empty() {
+                                    let _ =
+                                        crate::agent::mark_seen(Some(std::slice::from_ref(&id)));
+                                }
                                 if tx.unbounded_send(UiEvent::Clicked(id)).is_err() {
                                     return;
                                 }
@@ -204,16 +242,6 @@ pub fn status_json(store: &Store) -> Result<Value> {
     }))
 }
 
-/// The entry for one request (used by the store feed).
-pub fn entry(request_id: &str, title: &str, state: &str, summary: Option<&str>) -> Entry {
-    Entry {
-        request_id: request_id.to_owned(),
-        title: title.to_owned(),
-        state: State::parse(state),
-        summary: summary.map(str::to_owned),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,10 +268,55 @@ mod tests {
 
     fn feed(state: &str, unseen: u32, needs: u32) -> Feed {
         Feed {
-            entries: vec![entry("r1", "Adding note to Example Site", state, None)],
+            entries: vec![Entry {
+                request_id: "r1".into(),
+                title: "Adding note to Example Site".into(),
+                state: State::parse(state),
+                summary: None,
+            }],
             unseen_finished: unseen,
             needs_you: needs,
         }
+    }
+
+    fn act(id: &str, state: ActivityState, seen: bool) -> ActivityEntry {
+        ActivityEntry {
+            request_id: id.into(),
+            title: format!("Request {id}"),
+            kind: daily_core::AgentKind::Act,
+            created_at: chrono::Utc::now(),
+            state,
+            finished_at: None,
+            delivery_error: None,
+            link: None,
+            summary: None,
+            item: None,
+            matter_id: None,
+            has_proposal: false,
+            seen,
+        }
+    }
+
+    #[test]
+    fn badge_is_unseen_finished_plus_needs_you() {
+        let f = feed_of(&[
+            act("a", ActivityState::Done, false),
+            act("b", ActivityState::Done, true),
+            act("c", ActivityState::Failed, false),
+            act("d", ActivityState::NeedsYou, true),
+            act("e", ActivityState::Running, false),
+        ]);
+        assert_eq!((f.unseen_finished, f.needs_you), (2, 1));
+        assert_eq!(daily_notify::badge_count(f.unseen_finished, f.needs_you), 3);
+        assert_eq!(f.entries.len(), 5);
+        assert_eq!(f.entries[3].state, State::NeedsYou);
+    }
+
+    #[test]
+    fn store_feed_reads_the_activity_model() {
+        // An empty store has no activity (and does not fail).
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(StoreFeed.read(&store).unwrap(), Feed::default());
     }
 
     #[test]
