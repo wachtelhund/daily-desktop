@@ -257,6 +257,8 @@ pub enum Msg {
     EditCancel,
     Dismiss(usize, Option<usize>),
     Retry(usize),
+    /// A new Act instruction for card N's item (the card stays).
+    NewAct(usize),
     Open(usize, usize),
     Close(usize),
     ComposeAction(text_editor::Action),
@@ -277,6 +279,8 @@ pub struct Fixes {
     /// Last status change per (request id, action id): the status it came
     /// from and when (status transition animation).
     pub status_since: std::collections::HashMap<(String, String), (ActionStatus, Instant)>,
+    /// approve/dismiss request id -> (card request id, action id, dismiss).
+    ops: std::collections::HashMap<String, (String, String, bool)>,
 }
 
 /// The agent no longer has the proposal an approve refers to (its runs are
@@ -309,15 +313,96 @@ impl Fix {
     }
 }
 
+/// A request for the same thing is shown again (not re-sent) for this long.
+pub const REUSE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 impl Fixes {
+    /// The card already asking for this (same kind, target and step), still
+    /// open or settled within [`REUSE`]: reopening shows it instead of
+    /// sending a new request ("Run again" on the card does that).
+    pub fn existing(
+        &self,
+        target: &Target,
+        label: &str,
+        step: Option<&str>,
+        now: Instant,
+    ) -> Option<usize> {
+        self.list.iter().rposition(|f| {
+            &f.target == target
+                && f.label == label
+                && (label != "DO IT FOR ME" || f.prompt.as_deref() == step)
+                && now.saturating_duration_since(f.since) < REUSE
+        })
+    }
+
+    /// An approve/dismiss request was sent for action `action_id` of card
+    /// `card`: its own result also updates that action.
+    pub fn note_op(&mut self, op_id: &str, card: &str, action_id: &str, dismiss: bool) {
+        self.ops.insert(
+            op_id.to_owned(),
+            (card.to_owned(), action_id.to_owned(), dismiss),
+        );
+    }
+
+    /// The result of an approve/dismiss request (the second source of
+    /// action status next to per-action upserts on the original request).
+    /// It only moves an action forward: a terminal per-action state stays.
+    pub fn op_result(&mut self, r: &daily_core::AgentResult) -> bool {
+        let Some((card, action_id, dismiss)) = self.ops.get(&r.request_id).cloned() else {
+            return false;
+        };
+        let Some(f) = self.list.iter_mut().find(|f| f.request_id == card) else {
+            return false;
+        };
+        let State::Proposal { actions, .. } = &mut f.state else {
+            return false;
+        };
+        let Some(a) = actions.iter_mut().find(|a| a.action_id == action_id) else {
+            return false;
+        };
+        let prev = a.status;
+        let terminal = matches!(
+            prev,
+            ActionStatus::Sent | ActionStatus::Done | ActionStatus::Dismissed
+        );
+        if r.status.is_failure() {
+            if !terminal {
+                a.status = ActionStatus::Failed;
+                a.error = r.error.clone();
+                a.error_code = r.error_code.clone();
+            }
+        } else if r.status.is_final() {
+            if dismiss {
+                a.status = ActionStatus::Dismissed;
+            } else if !terminal {
+                a.status = if a.kind.sends_mail() {
+                    ActionStatus::Sent
+                } else {
+                    ActionStatus::Done
+                };
+                if a.link.is_none() {
+                    a.link = r.link.clone();
+                }
+            }
+        } else if prev == ActionStatus::Approved {
+            a.status = if a.kind.sends_mail() {
+                ActionStatus::Sending
+            } else {
+                ActionStatus::Running
+            };
+        }
+        if a.status != prev {
+            self.status_since
+                .insert((card, action_id), (prev, Instant::now()));
+        }
+        true
+    }
+
     /// Start a fix card for `target` (tests: the item Fix button is gone;
     /// cards come from Act and Do it).
     #[cfg(test)]
     pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
-        if let Some(f) = self.list.iter().find(|f| {
-            f.target == target && !matches!(f.state, State::Dismissed | State::Failed { .. })
-        }) {
-            let _ = f;
+        if self.existing(&target, "FIX", None, now).is_some() {
             return None;
         }
         let request_id = self.next_id();
@@ -417,12 +502,10 @@ impl Fixes {
     ) -> Option<Outgoing> {
         let step_id = step.as_ref().map(|s| s.0.clone());
         let step_text = step.map(|s| s.1);
-        if self.list.iter().any(|f| {
-            f.target == target
-                && f.label == "DO IT FOR ME"
-                && f.prompt == step_text
-                && matches!(f.state, State::Pending)
-        }) {
+        if self
+            .existing(&target, "DO IT FOR ME", step_text.as_deref(), now)
+            .is_some()
+        {
             return None;
         }
         let request_id = self.next_id();
@@ -510,9 +593,10 @@ impl Fixes {
                 }
                 for a in u.actions {
                     match actions.iter_mut().find(|x| x.action_id == a.action_id) {
-                        // A local Dismiss wins over a stale "proposed".
+                        // A later agent status wins, but nothing goes back to
+                        // "proposed" (a local Approve/Dismiss stands).
                         Some(x)
-                            if x.status == ActionStatus::Dismissed
+                            if x.status != ActionStatus::Proposed
                                 && a.status == ActionStatus::Proposed => {}
                         Some(x) => {
                             if x.status != a.status {
@@ -632,6 +716,12 @@ impl Fixes {
                 })
             }
             Msg::Retry(fi) => self.rerun(fi, now),
+            Msg::NewAct(fi) => {
+                let f = self.list.get(fi)?;
+                let (t, title) = (f.target.clone(), f.title.clone());
+                self.compose(t, title);
+                None
+            }
             Msg::ComposeAction(a) => {
                 if let Some(c) = &mut self.compose {
                     c.content.perform(a);
@@ -1061,13 +1151,16 @@ fn action_card<'a>(
         .spacing(space::MD)
         .align_y(Alignment::Center)
         .into(),
+        ActionStatus::Dismissed => muted("Dismissed. Nothing was done.")
+            .size(size::SMALL)
+            .into(),
         _ => Space::new().into(),
     };
     col = col.push(foot);
     container(col)
         .padding(space::MD)
         .width(Length::Fill)
-        .style(if replied {
+        .style(if replied || st == ActionStatus::Dismissed {
             theme::action_card_dim
         } else {
             theme::action_card
@@ -1149,6 +1242,23 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
         .style(theme::fix_card(color::MAGENTA, true))
         .into(),
     )
+}
+
+/// "Run again" (a new request for the same thing; reopening never sends
+/// one), plus "New instruction" on an Act card.
+fn run_again(f: &Fix, fi: usize) -> Element<'static, Message> {
+    let mut r = row![super::widgets::ghost(
+        "Run again",
+        Some(Message::Fix(Msg::Retry(fi)))
+    )]
+    .spacing(space::SM);
+    if f.label == "ACT" {
+        r = r.push(super::widgets::ghost(
+            "New instruction",
+            Some(Message::Fix(Msg::NewAct(fi))),
+        ));
+    }
+    r.into()
 }
 
 /// The primary neon "Do it for me" button (matters, steps).
@@ -1236,7 +1346,14 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
         State::Dismissed => (
             column![
                 head(f, close(fi)),
-                muted("Proposal dismissed.").size(size::SMALL)
+                row![
+                    muted("Proposal dismissed.")
+                        .size(size::SMALL)
+                        .width(Length::Fill),
+                    run_again(f, fi)
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center)
             ]
             .spacing(space::SM)
             .into(),
@@ -1322,6 +1439,9 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                     "Dismiss all",
                     Some(Message::Fix(Msg::Dismiss(fi, None))),
                 ));
+            }
+            if !live {
+                foot = foot.push(run_again(f, fi));
             }
             col = col.push(foot);
             (

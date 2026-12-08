@@ -108,7 +108,7 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
 /// Fabricated Arc projects and sites (demo "now" is Tue 8 Dec 2026).
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / sent /
 /// failed, 2 = running / sending / proposed.
-fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
+pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
     use daily_core::Recipient;
     let ext = |s: &str| {
@@ -506,6 +506,26 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(true, true),
         ),
         (
+            "fix-actions-settled",
+            "Do it for me after approve x2 + dismiss: dismissed, sent (link), done (link); Run again",
+            with(base(), |a| {
+                use super::fix::ActionStatus as S;
+                a.agent_name = Some("Master Chief".into());
+                a.snap.matters = vec![matter()];
+                let _ = a.update(Message::DoIt(0, None));
+                let rid = a.fixes.list[0].request_id.clone();
+                let mut u = fix_update(&rid, false, 0);
+                u.actions[0].status = S::Dismissed;
+                u.actions[1].status = S::Sent;
+                u.actions[1].link = Some("https://example.invalid/mail/thread/7".into());
+                u.actions[2].status = S::Done;
+                u.actions[2].link = Some("https://example.invalid/arc/note/3".into());
+                a.fixes.apply(u);
+                a.fixes.list[0].since -= std::time::Duration::from_secs(300);
+                a.sync_tray_cards();
+            }),
+        ),
+        (
             "topbar-sync-now",
             "Top bar: Sync now next to the sync indicator",
             with(base(), |a| a.page = Page::Ongoing),
@@ -517,7 +537,10 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                 a.page = Page::Ongoing;
                 let _ = a.update(Message::SyncNow);
                 for e in &mut a.tray.list {
-                    e.since -= std::time::Duration::from_secs(12);
+                    e.since -= std::time::Duration::from_secs(72);
+                }
+                if let Some(t) = &mut a.sync_now.started {
+                    *t -= std::time::Duration::from_secs(72);
                 }
             }),
         ),
