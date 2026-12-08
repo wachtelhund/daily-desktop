@@ -4,17 +4,27 @@
 //! filesystem and is atomic):
 //!
 //! ```text
-//! ~/Applications/Daily.app            the installed version
-//! ~/Applications/Daily.app.previous   the version before it (rollback target)
-//! ~/Applications/.Daily.app.staged/   a verified, unpacked update waiting for a restart
+//! ~/Applications/Nod.app            the installed version
+//! ~/Applications/Nod.app.previous   the version before it (rollback target)
+//! ~/Applications/.Nod.app.staged/   a verified, unpacked update waiting for a restart
+//! ~/Applications/Daily.app          (after the rename) a symlink to Nod.app, so
+//!                                   Daily.app/Contents/MacOS/daily keeps working
 //! ```
+//!
+//! Rename (v0.5.0, Daily → Nod): a staged `Nod.app` whose install target is
+//! `Daily.app` lands as `Nod.app` next to it, the old bundle becomes
+//! `Nod.app.previous` and `Daily.app` becomes a symlink ([`swap`]). The 0.4.x
+//! updater cannot do that (it renames the staged bundle to `Daily.app`), so a
+//! healthy Nod running from a real `Daily.app` moves itself
+//! ([`migrate_legacy_install`]).
 //!
 //! Downloads land in `<data dir>/updates/<version>/` and are removed once the
 //! archive is unpacked.
 
 use crate::health::{Pending, Persisted, RollbackNote, now_secs};
 use crate::{
-    BUNDLE_EXE, BUNDLE_ID, Downloaded, HEALTH_GRACE, Release, UpdateError, UpdateSource, Version,
+    ACCEPTED_BUNDLE_IDS, APP_NAME, BUNDLE_EXE, Downloaded, HEALTH_GRACE, LEGACY_APP_NAME,
+    LEGACY_BUNDLE_EXE, Release, UpdateError, UpdateSource, Version,
 };
 use daily_core::{Error, Result, process};
 use std::path::{Path, PathBuf};
@@ -54,7 +64,8 @@ pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
 impl Config {
     /// Resolve from the environment:
     /// - install path: `DAILY_INSTALL_PATH`, else the bundle this binary runs
-    ///   from, else `~/Applications/Daily.app`;
+    ///   from, else `~/Applications/Nod.app`; a symlink (e.g. `Daily.app` after
+    ///   the rename) resolves to its target;
     /// - `DAILY_HEALTH_GRACE_SECS` (default 20), `DAILY_UPDATE_AUTO_RESTART=1`;
     /// - public key: `DAILY_UPDATE_PUBKEY` at build time (never at run time,
     ///   so an environment variable cannot weaken verification).
@@ -63,7 +74,7 @@ impl Config {
             .ok()
             .and_then(|e| bundle_of(&e.canonicalize().unwrap_or(e)));
         let (install_path, managed) = match std::env::var_os("DAILY_INSTALL_PATH") {
-            Some(p) => (PathBuf::from(p), true),
+            Some(p) => (resolve_symlink(PathBuf::from(p)), true),
             None => match own_bundle {
                 Some(b) => (b, true),
                 None => (default_install_path(), false),
@@ -83,13 +94,21 @@ impl Config {
         }
     }
 
+    /// The same settings for another install path.
+    pub fn retarget(&self, install_path: PathBuf) -> Self {
+        Self {
+            install_path,
+            ..self.clone()
+        }
+    }
+
     fn sibling(&self, name: String) -> PathBuf {
         self.install_path.with_file_name(name)
     }
     fn app_name(&self) -> String {
         self.install_path
             .file_name()
-            .map_or_else(|| "Daily.app".into(), |n| n.to_string_lossy().into_owned())
+            .map_or_else(|| APP_NAME.into(), |n| n.to_string_lossy().into_owned())
     }
     pub fn previous_path(&self) -> PathBuf {
         self.sibling(format!("{}.previous", self.app_name()))
@@ -109,14 +128,23 @@ pub fn default_install_path() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Applications/Daily.app")
+        .join("Applications")
+        .join(APP_NAME)
+}
+
+/// A symlinked install path (`Daily.app` → `Nod.app`) means its target.
+fn resolve_symlink(p: PathBuf) -> PathBuf {
+    match std::fs::symlink_metadata(&p) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(&p).unwrap_or(p),
+        _ => p,
+    }
 }
 
 /// A verified update, unpacked next to the install.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
     pub version: Version,
-    /// The unpacked `Daily.app` inside [`Config::staged_root`].
+    /// The unpacked `Nod.app` inside [`Config::staged_root`].
     pub app: PathBuf,
 }
 
@@ -134,8 +162,15 @@ pub fn bundle_version(app: &Path) -> Result<Version> {
     bundle_info(app, "CFBundleShortVersionString")?.parse()
 }
 
+/// The bundle's executable: `nod`, or `daily` in a pre-rename bundle.
 pub fn bundle_exe(app: &Path) -> PathBuf {
-    app.join("Contents/MacOS").join(BUNDLE_EXE)
+    let dir = app.join("Contents/MacOS");
+    let nod = dir.join(BUNDLE_EXE);
+    if nod.exists() {
+        return nod;
+    }
+    let legacy = dir.join(LEGACY_BUNDLE_EXE);
+    if legacy.exists() { legacy } else { nod }
 }
 
 fn remove_dir_if_exists(p: &Path) -> Result<()> {
@@ -196,7 +231,7 @@ pub fn unpack(cfg: &Config, archive: &Path, version: &Version) -> Result<Staged>
         return Err(Error::Parse("bundle layout is invalid".into()));
     }
     let id = bundle_info(&app, "CFBundleIdentifier")?;
-    if id != BUNDLE_ID {
+    if !ACCEPTED_BUNDLE_IDS.contains(&id.as_str()) {
         return Err(Error::Parse(format!("unexpected bundle id {id}")));
     }
     let v = bundle_version(&app)?;
@@ -211,13 +246,22 @@ pub fn unpack(cfg: &Config, archive: &Path, version: &Version) -> Result<Staged>
     })
 }
 
-/// Swap a staged bundle in: `Daily.app` → `Daily.app.previous`,
-/// staged → `Daily.app`. Both are renames within one directory. If the second
-/// rename fails the first is undone. Records the install as pending until the
-/// new version reports healthy.
-pub fn swap(cfg: &Config, staged: &Staged, current: &Version) -> Result<()> {
+/// Swap a staged bundle in: `Nod.app` → `Nod.app.previous`, staged →
+/// `Nod.app`. Both are renames within one directory. If the second rename
+/// fails the first is undone. Records the install as pending until the new
+/// version reports healthy. Returns the install path, which differs from
+/// `cfg.install_path` for the rename: `Daily.app` + staged `Nod.app` installs
+/// `Nod.app` (old bundle → `Nod.app.previous`) and leaves `Daily.app` as a
+/// symlink to it.
+pub fn swap(cfg: &Config, staged: &Staged, current: &Version) -> Result<PathBuf> {
     let install = &cfg.install_path;
-    let prev = cfg.previous_path();
+    let target = match staged.app.file_name() {
+        Some(n) if Some(n) != install.file_name() => install.with_file_name(n),
+        _ => install.clone(),
+    };
+    let renamed = target != *install;
+    let tcfg = cfg.retarget(target.clone());
+    let prev = tcfg.previous_path();
     if let Some(parent) = install.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -230,21 +274,35 @@ pub fn swap(cfg: &Config, staged: &Staged, current: &Version) -> Result<()> {
             staged.version
         )));
     }
-    if prev.exists() {
-        let trash = cfg.scratch_path("trash");
-        remove_dir_if_exists(&trash)?;
-        std::fs::rename(&prev, &trash)?;
-        remove_dir_if_exists(&trash)?;
+    let discard = |p: &Path, tag: &str| -> Result<()> {
+        if std::fs::symlink_metadata(p).is_ok() {
+            let trash = tcfg.scratch_path(tag);
+            remove_dir_if_exists(&trash)?;
+            std::fs::rename(p, &trash)?;
+            remove_dir_if_exists(&trash)?;
+        }
+        Ok(())
+    };
+    discard(&prev, "trash")?;
+    if renamed {
+        // A stray Nod.app next to the Daily.app being updated is stale.
+        discard(&target, "trash")?;
     }
     let had_install = install.exists();
     if had_install {
         std::fs::rename(install, &prev)?;
     }
-    if let Err(e) = std::fs::rename(&staged.app, install) {
+    if let Err(e) = std::fs::rename(&staged.app, &target) {
         if had_install {
             let _ = std::fs::rename(&prev, install);
         }
         return Err(e.into());
+    }
+    if renamed {
+        // Daily.app/Contents/MacOS/daily keeps working through the link.
+        let _ = std::os::unix::fs::symlink(staged.app.file_name().unwrap_or_default(), install);
+        // The pre-rename rollback target is two versions old now.
+        let _ = remove_dir_if_exists(&cfg.previous_path());
     }
     let _ = remove_dir_if_exists(&cfg.staged_root());
 
@@ -256,10 +314,44 @@ pub fn swap(cfg: &Config, staged: &Staged, current: &Version) -> Result<()> {
         installed_at: now_secs(),
     });
     state.save(&cfg.data_dir)?;
-    Ok(())
+    Ok(target)
 }
 
-/// Swap `Daily.app` and `Daily.app.previous` back. Returns `(from, to)`.
+/// After the 0.4.x updater installed Nod into `Daily.app`: once Nod is
+/// healthy, move the real bundle to `Nod.app`, `Daily.app.previous` to
+/// `Nod.app.previous`, and leave `Daily.app` as a symlink to `Nod.app`.
+/// Returns the new config, or `None` when there is nothing to do (already
+/// migrated, not a Nod bundle, or `Nod.app` exists: never clobbered).
+pub fn migrate_legacy_install(cfg: &Config) -> Result<Option<Config>> {
+    let install = &cfg.install_path;
+    if install.file_name() != Some(std::ffi::OsStr::new(LEGACY_APP_NAME)) {
+        return Ok(None);
+    }
+    let Ok(meta) = std::fs::symlink_metadata(install) else {
+        return Ok(None);
+    };
+    if !meta.is_dir() || bundle_info(install, "CFBundleExecutable")? != BUNDLE_EXE {
+        return Ok(None);
+    }
+    let target = install.with_file_name(APP_NAME);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Ok(None);
+    }
+    std::fs::rename(install, &target)?;
+    if let Err(e) = std::os::unix::fs::symlink(APP_NAME, install) {
+        // Keep the old path working at any cost: undo.
+        let _ = std::fs::rename(&target, install);
+        return Err(e.into());
+    }
+    let new = cfg.retarget(target);
+    let (old_prev, new_prev) = (cfg.previous_path(), new.previous_path());
+    if old_prev.exists() && std::fs::symlink_metadata(&new_prev).is_err() {
+        std::fs::rename(old_prev, new_prev)?;
+    }
+    Ok(Some(new))
+}
+
+/// Swap `Nod.app` and `Nod.app.previous` back. Returns `(from, to)`.
 /// The version rolled back from is kept as the new `.previous` and is
 /// skipped by later checks (newer releases are still offered).
 pub fn rollback(cfg: &Config, reason: &str) -> Result<(Option<Version>, Version)> {
@@ -317,10 +409,27 @@ pub(crate) mod testutil {
         d
     }
 
-    /// A minimal `Daily.app` whose executable is a shell script.
+    /// What a fabricated bundle looks like.
+    #[derive(Clone, Copy)]
+    pub enum Kind {
+        /// Nod (v0.5.0+): exe `nod` plus a `daily` copy (as bundle.sh).
+        Nod,
+        /// Pre-rename Daily (0.4.x): exe `daily` only.
+        Legacy,
+    }
+
+    /// A minimal Nod bundle whose executable is a shell script.
     pub fn make_bundle(app: &Path, version: &str, id: &str) {
+        make_bundle_kind(app, version, id, Kind::Nod)
+    }
+
+    pub fn make_bundle_kind(app: &Path, version: &str, id: &str, kind: Kind) {
         let macos = app.join("Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
+        let exe_name = match kind {
+            Kind::Nod => BUNDLE_EXE,
+            Kind::Legacy => LEGACY_BUNDLE_EXE,
+        };
         std::fs::write(
             app.join("Contents/Info.plist"),
             format!(
@@ -329,30 +438,38 @@ pub(crate) mod testutil {
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>{id}</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
-<key>CFBundleExecutable</key><string>daily</string>
+<key>CFBundleExecutable</key><string>{exe_name}</string>
 </dict></plist>
 "#
             ),
         )
         .unwrap();
-        let exe = macos.join("daily");
+        let exe = macos.join(exe_name);
         std::fs::write(&exe, format!("#!/bin/sh\necho {version}\n")).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if let Kind::Nod = kind {
+            std::fs::copy(&exe, macos.join(LEGACY_BUNDLE_EXE)).unwrap();
+        }
     }
 
-    /// `<root>/v<ver>/Daily-<ver>-aarch64.zip` + `.sha256`, like release.sh.
+    /// `<root>/v<ver>/Nod-<ver>-aarch64.zip` + `.sha256`, like release.sh.
     pub fn make_release(root: &Path, version: &str) -> PathBuf {
-        make_release_with_id(root, version, BUNDLE_ID)
+        make_release_with_id(root, version, crate::BUNDLE_ID)
     }
 
     pub fn make_release_with_id(root: &Path, version: &str, id: &str) -> PathBuf {
-        let build = root.join(format!(".build-{version}"));
-        let app = build.join("Daily.app");
+        make_release_as(root, version, id, &format!("Nod-{version}-aarch64.zip"))
+    }
+
+    /// Zip a Nod.app with bundle id `id` as `<root>/v<ver>/<zip_name>`.
+    pub fn make_release_as(root: &Path, version: &str, id: &str, zip_name: &str) -> PathBuf {
+        let build = root.join(format!(".build-{version}-{zip_name}"));
+        let app = build.join(APP_NAME);
         make_bundle(&app, version, id);
         let dir = root.join(format!("v{version}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let zip = dir.join(format!("Daily-{version}-aarch64.zip"));
+        let zip = dir.join(zip_name);
         let st = Command::new("/usr/bin/ditto")
             .args(["-c", "-k", "--keepParent"])
             .arg(&app)
@@ -371,8 +488,8 @@ pub(crate) mod testutil {
             .unwrap()
             .to_owned();
         std::fs::write(
-            dir.join(format!("Daily-{version}-aarch64.zip.sha256")),
-            format!("{hex}  Daily-{version}-aarch64.zip\n"),
+            dir.join(format!("{zip_name}.sha256")),
+            format!("{hex}  {zip_name}\n"),
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&build);
@@ -381,7 +498,7 @@ pub(crate) mod testutil {
 
     pub fn config(base: &Path) -> Config {
         Config {
-            install_path: base.join("Applications/Daily.app"),
+            install_path: base.join("Applications").join(APP_NAME),
             data_dir: base.join("data"),
             managed: true,
             health_grace: Duration::from_millis(400),
@@ -414,7 +531,7 @@ mod tests {
     fn stage_and_swap_then_rollback() {
         let base = tmpdir("swap");
         let cfg = config(&base);
-        make_bundle(&cfg.install_path, "0.0.1", BUNDLE_ID);
+        make_bundle(&cfg.install_path, "0.0.1", crate::BUNDLE_ID);
         let src = LocalDirSource::new(base.join("releases"));
         make_release(&src.root, "0.0.2");
 
@@ -452,7 +569,7 @@ mod tests {
     fn checksum_failure_leaves_install_untouched() {
         let base = tmpdir("sum");
         let cfg = config(&base);
-        make_bundle(&cfg.install_path, "0.0.1", BUNDLE_ID);
+        make_bundle(&cfg.install_path, "0.0.1", crate::BUNDLE_ID);
         let src = LocalDirSource::new(base.join("releases"));
         let zip = make_release(&src.root, "0.0.2");
         // Corrupt the archive after its checksum was written.
@@ -515,9 +632,149 @@ mod tests {
     fn rollback_without_previous_fails() {
         let base = tmpdir("noprev");
         let cfg = config(&base);
-        make_bundle(&cfg.install_path, "0.0.1", BUNDLE_ID);
+        make_bundle(&cfg.install_path, "0.0.1", crate::BUNDLE_ID);
         assert!(rollback(&cfg, "manual").is_err());
         assert_eq!(bundle_version(&cfg.install_path).unwrap(), v("0.0.1"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Daily.app (0.4.x) + staged Nod.app → Nod.app, Daily.app symlink.
+    #[test]
+    fn rename_swap_from_daily_app() {
+        let base = tmpdir("rename");
+        let mut cfg = config(&base);
+        cfg.install_path = base.join("Applications").join(LEGACY_APP_NAME);
+        make_bundle_kind(
+            &cfg.install_path,
+            "0.4.1",
+            crate::LEGACY_BUNDLE_ID,
+            Kind::Legacy,
+        );
+        // A leftover rollback target from 0.4.x.
+        make_bundle_kind(
+            &cfg.previous_path(),
+            "0.4.0",
+            crate::LEGACY_BUNDLE_ID,
+            Kind::Legacy,
+        );
+        let src = LocalDirSource::new(base.join("releases"));
+        make_release(&src.root, "0.5.0");
+        let rel = src.latest().unwrap().unwrap();
+        let staged = stage(&cfg, &src, &rel).unwrap();
+        let installed = swap(&cfg, &staged, &v("0.4.1")).unwrap();
+
+        let nod = base.join("Applications").join(APP_NAME);
+        assert_eq!(installed, nod);
+        assert_eq!(bundle_version(&nod).unwrap(), v("0.5.0"));
+        let link = std::fs::read_link(&cfg.install_path).unwrap();
+        assert_eq!(link, Path::new(APP_NAME));
+        // The old path and the old executable name keep working.
+        let out = Command::new(cfg.install_path.join("Contents/MacOS/daily"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0.5.0");
+        let ncfg = cfg.retarget(nod.clone());
+        assert_eq!(bundle_version(&ncfg.previous_path()).unwrap(), v("0.4.1"));
+        assert!(!cfg.previous_path().exists());
+        // A config built from the symlink resolves to Nod.app.
+        assert_eq!(
+            resolve_symlink(cfg.install_path.clone()),
+            nod.canonicalize().unwrap()
+        );
+
+        // Rollback restores 0.4.1 behind both paths.
+        let (from, to) = rollback(&ncfg, "manual").unwrap();
+        assert_eq!((from, to), (Some(v("0.5.0")), v("0.4.1")));
+        assert_eq!(bundle_version(&cfg.install_path).unwrap(), v("0.4.1"));
+        assert_eq!(
+            bundle_exe(&cfg.install_path),
+            cfg.install_path.join("Contents/MacOS/daily")
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// What the 0.4.x updater leaves (Nod content in a real Daily.app) is
+    /// moved to Nod.app once; a second run does nothing.
+    #[test]
+    fn migrates_nod_content_out_of_daily_app() {
+        let base = tmpdir("migrate");
+        let mut cfg = config(&base);
+        cfg.install_path = base.join("Applications").join(LEGACY_APP_NAME);
+        make_bundle(&cfg.install_path, "0.5.0", crate::LEGACY_BUNDLE_ID);
+        make_bundle_kind(
+            &cfg.previous_path(),
+            "0.4.1",
+            crate::LEGACY_BUNDLE_ID,
+            Kind::Legacy,
+        );
+
+        let new = migrate_legacy_install(&cfg).unwrap().unwrap();
+        let nod = base.join("Applications").join(APP_NAME);
+        assert_eq!(new.install_path, nod);
+        assert_eq!(bundle_version(&nod).unwrap(), v("0.5.0"));
+        assert!(
+            std::fs::symlink_metadata(&cfg.install_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(bundle_version(&new.previous_path()).unwrap(), v("0.4.1"));
+        assert!(!cfg.previous_path().exists());
+        assert!(migrate_legacy_install(&cfg).unwrap().is_none());
+        assert!(migrate_legacy_install(&new).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn migration_leaves_legacy_content_and_existing_nod_alone() {
+        let base = tmpdir("nomigrate");
+        let mut cfg = config(&base);
+        cfg.install_path = base.join("Applications").join(LEGACY_APP_NAME);
+        // Still Daily 0.4.x content (e.g. after a rollback): untouched.
+        make_bundle_kind(
+            &cfg.install_path,
+            "0.4.1",
+            crate::LEGACY_BUNDLE_ID,
+            Kind::Legacy,
+        );
+        assert!(migrate_legacy_install(&cfg).unwrap().is_none());
+        // Nod content, but a Nod.app already exists: never clobbered.
+        let _ = std::fs::remove_dir_all(&cfg.install_path);
+        make_bundle(&cfg.install_path, "0.5.0", crate::BUNDLE_ID);
+        make_bundle(
+            &base.join("Applications").join(APP_NAME),
+            "0.5.1",
+            crate::BUNDLE_ID,
+        );
+        assert!(migrate_legacy_install(&cfg).unwrap().is_none());
+        assert!(cfg.install_path.is_dir());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn prefers_nod_archive_and_accepts_legacy_id() {
+        let base = tmpdir("assets");
+        let cfg = config(&base);
+        let src = LocalDirSource::new(base.join("releases"));
+        make_release_as(
+            &src.root,
+            "0.5.0",
+            crate::LEGACY_BUNDLE_ID,
+            "Daily-0.5.0-aarch64.zip",
+        );
+        // Only the legacy asset: it is used, and its legacy id is accepted.
+        let rel = src.latest().unwrap().unwrap();
+        assert_eq!(rel.archive().unwrap().name, "Daily-0.5.0-aarch64.zip");
+        assert_eq!(
+            rel.checksum().unwrap().name,
+            "Daily-0.5.0-aarch64.zip.sha256"
+        );
+        stage(&cfg, &src, &rel).unwrap();
+        // Both: the Nod archive wins.
+        make_release(&src.root, "0.5.0");
+        let rel = src.latest().unwrap().unwrap();
+        assert_eq!(rel.archive().unwrap().name, "Nod-0.5.0-aarch64.zip");
+        assert_eq!(rel.checksum().unwrap().name, "Nod-0.5.0-aarch64.zip.sha256");
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -8,9 +8,10 @@
 # DAILY_BUILD_VERSION=<version> (used by scripts/update-e2e.sh).
 #
 # Output in dist/ (override with DIST_DIR):
-#   Daily-<version>-aarch64.zip
-#   Daily-<version>-aarch64.zip.sha256
-#   Daily-<version>-aarch64.zip.minisig   only with DAILY_MINISIGN_KEY
+#   Nod-<version>-aarch64.zip            Nod.app, id dev.wachtelhund.nod (v0.5.0+ updaters)
+#   Daily-<version>-aarch64.zip          Nod.app, id dev.wachtelhund.daily: the name and id
+#                                        the installed 0.4.x updater requires
+#   <zip>.sha256 for each, <zip>.minisig only with DAILY_MINISIGN_KEY
 #
 # Signing (optional): DAILY_MINISIGN_KEY=<path to a minisign secret key kept
 # outside the repo> signs the zip. Build with DAILY_UPDATE_PUBKEY=<base64
@@ -53,27 +54,39 @@ dist="${DIST_DIR:-dist}"
 mkdir -p "$dist"
 stage="$dist/.build-$version"
 rm -rf "$stage"
-app=$(scripts/bundle.sh --out "$stage")
 
-zip_name="Daily-$version-aarch64.zip"
-rm -f "$dist/$zip_name" "$dist/$zip_name.sha256" "$dist/$zip_name.minisig"
-# ditto keeps the bundle's metadata and code signature intact.
-ditto -c -k --keepParent "$app" "$dist/$zip_name"
+# One build, two bundles (both Nod.app, same binary):
+#   Nod-<v>   bundle id dev.wachtelhund.nod   for v0.5.0+ updaters;
+#   Daily-<v> bundle id dev.wachtelhund.daily for installed 0.4.x updaters,
+#             which only look for this name and only accept the old id.
+assets=()
+zips=()
+for flavour in nod daily; do
+  if [ "$flavour" = nod ]; then
+    zip_name="Nod-$version-aarch64.zip" id=dev.wachtelhund.nod build_flag=""
+  else
+    zip_name="Daily-$version-aarch64.zip" id=dev.wachtelhund.daily build_flag="--no-build"
+  fi
+  app=$(BUNDLE_ID="$id" scripts/bundle.sh $build_flag --out "$stage/$flavour")
+  rm -f "$dist/$zip_name" "$dist/$zip_name.sha256" "$dist/$zip_name.minisig"
+  # ditto keeps the bundle's metadata and code signature intact.
+  ditto -c -k --keepParent "$app" "$dist/$zip_name"
+  (cd "$dist" && shasum -a 256 "$zip_name" > "$zip_name.sha256")
+  assets+=("$dist/$zip_name" "$dist/$zip_name.sha256")
+  zips+=("$zip_name")
+  if [ -n "${DAILY_MINISIGN_KEY:-}" ]; then
+    if ! command -v minisign >/dev/null 2>&1; then
+      echo "release.sh: DAILY_MINISIGN_KEY is set but minisign is not installed" >&2
+      exit 1
+    fi
+    minisign -S -s "$DAILY_MINISIGN_KEY" -m "$dist/$zip_name" -t "Nod $version" \
+      -x "$dist/$zip_name.minisig"
+    assets+=("$dist/$zip_name.minisig")
+  fi
+done
 rm -rf "$stage"
-(cd "$dist" && shasum -a 256 "$zip_name" > "$zip_name.sha256")
-
-assets=("$dist/$zip_name" "$dist/$zip_name.sha256")
-if [ -n "${DAILY_MINISIGN_KEY:-}" ]; then
-  if ! command -v minisign >/dev/null 2>&1; then
-    echo "release.sh: DAILY_MINISIGN_KEY is set but minisign is not installed" >&2
-    exit 1
-  fi
-  minisign -S -s "$DAILY_MINISIGN_KEY" -m "$dist/$zip_name" -t "Daily $version" \
-    -x "$dist/$zip_name.minisig"
-  assets+=("$dist/$zip_name.minisig")
-  if [ -z "${DAILY_UPDATE_PUBKEY:-}" ]; then
-    echo "release.sh: note: built without DAILY_UPDATE_PUBKEY; this build will not require signatures" >&2
-  fi
+if [ -n "${DAILY_MINISIGN_KEY:-}" ] && [ -z "${DAILY_UPDATE_PUBKEY:-}" ]; then
+  echo "release.sh: note: built without DAILY_UPDATE_PUBKEY; this build will not require signatures" >&2
 fi
 
 echo
@@ -81,10 +94,10 @@ echo "Release $version prepared:"
 for a in "${assets[@]}"; do
   printf '  %s  (%s bytes)\n' "$a" "$(stat -f %z "$a")"
 done
-echo "SHA256: $(cut -d' ' -f1 "$dist/$zip_name.sha256")"
+for z in "${zips[@]}"; do echo "SHA256 $z: $(cut -d' ' -f1 "$dist/$z.sha256")"; done
 echo
 echo "Publish (operator):"
-printf '  gh release create v%s --repo %s --title "Daily v%s" --notes "Daily v%s"' \
+printf '  gh release create v%s --repo %s --title "Nod v%s" --notes "Nod v%s"' \
   "$version" "$repo" "$version" "$version"
 for a in "${assets[@]}"; do printf ' %q' "$a"; done
 echo

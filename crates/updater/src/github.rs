@@ -12,7 +12,10 @@
 //! 403, 429, 5xx and network errors are [`UpdateError::Transient`]; the
 //! worker backs off and never shows them as a failure.
 
-use crate::{Asset, Downloaded, Release, UpdateError, UpdateSource, archive_name, safe_file_name};
+use crate::{
+    Asset, Downloaded, Release, UpdateError, UpdateSource, archive_name, legacy_archive_name,
+    safe_file_name,
+};
 use daily_core::{Error, process};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -208,19 +211,16 @@ impl UpdateSource for GithubReleases {
             Probe::Tag(t) => t,
         };
         let version = tag.parse().map_err(UpdateError::Other)?;
-        let zip = archive_name(&version);
-        let assets = [
-            zip.clone(),
-            format!("{zip}.sha256"),
-            format!("{zip}.minisig"),
-        ]
-        .into_iter()
-        .map(|name| Asset {
-            url: self.asset_url(&tag, &name),
-            name,
-            size: 0,
-        })
-        .collect();
+        // Both names: releases from v0.5.0 on carry Nod-…, older ones only Daily-….
+        let assets = [archive_name(&version), legacy_archive_name(&version)]
+            .into_iter()
+            .flat_map(|zip| [format!("{zip}.sha256"), format!("{zip}.minisig"), zip])
+            .map(|name| Asset {
+                url: self.asset_url(&tag, &name),
+                name,
+                size: 0,
+            })
+            .collect();
         Ok(Some(Release {
             tag,
             version,
@@ -230,19 +230,30 @@ impl UpdateSource for GithubReleases {
 
     fn download(&self, release: &Release, dest: &Path) -> Result<Downloaded, UpdateError> {
         std::fs::create_dir_all(dest)?;
-        let get = |a: Option<&crate::Asset>| -> Result<Option<PathBuf>, UpdateError> {
-            let Some(a) = a else { return Ok(None) };
-            let path = dest.join(safe_file_name(&a.name)?);
-            Ok(self.fetch(&a.url, &path)?.then_some(path))
+        let get = |name: &str| -> Result<Option<PathBuf>, UpdateError> {
+            let path = dest.join(safe_file_name(name)?);
+            let url = self.asset_url(&release.tag, name);
+            Ok(self.fetch(&url, &path)?.then_some(path))
         };
-        let missing =
-            |what: &str| UpdateError::Other(Error::Parse(format!("release has no {what}")));
-        Ok(Downloaded {
-            archive: get(release.archive())?.ok_or_else(|| missing(".zip"))?,
-            checksum: get(release.checksum())?.ok_or_else(|| missing(".sha256"))?,
-            // Optional: a 404 just means the release is unsigned.
-            signature: get(release.signature())?,
-        })
+        // The Nod archive first; a release without it falls back to the legacy name.
+        for zip in [
+            archive_name(&release.version),
+            legacy_archive_name(&release.version),
+        ] {
+            let Some(archive) = get(&zip)? else { continue };
+            let checksum = get(&format!("{zip}.sha256"))?.ok_or_else(|| {
+                UpdateError::Other(Error::Parse(format!("release has no {zip}.sha256")))
+            })?;
+            return Ok(Downloaded {
+                archive,
+                checksum,
+                // Optional: a 404 just means the release is unsigned.
+                signature: get(&format!("{zip}.minisig"))?,
+            });
+        }
+        Err(UpdateError::Other(Error::Parse(
+            "release has no .zip".into(),
+        )))
     }
 }
 
