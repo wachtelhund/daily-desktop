@@ -30,7 +30,8 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
-export DAILY_DATA_DIR="$TMP/data" DAILY_HOME="$TMP/home" DAILY_FIXTURES=1
+# No release checks: they would spend the shared unauthenticated GitHub API quota.
+export DAILY_DATA_DIR="$TMP/data" DAILY_HOME="$TMP/home" DAILY_FIXTURES=1 DAILY_NO_UPDATE_CHECK=1
 
 EXPECTED_VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
 
