@@ -18,6 +18,9 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(name = "daily", version, about = "Daily: your day, local and instant.")]
 struct Cli {
+    /// Open the window, print the time to first frame, and exit.
+    #[arg(long)]
+    bench_startup: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -79,6 +82,7 @@ fn main() -> ExitCode {
     startup::begin();
     let cli = Cli::parse();
     let Some(cmd) = cli.cmd else {
+        startup::set_bench(cli.bench_startup);
         return match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

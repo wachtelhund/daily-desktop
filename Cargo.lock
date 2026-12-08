@@ -500,6 +500,7 @@ dependencies = [
  "daily-updater",
  "iced",
  "iced_graphics",
+ "log",
  "serde_json",
 ]
 

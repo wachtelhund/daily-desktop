@@ -64,6 +64,7 @@ pub enum Message {
 }
 
 pub fn run() -> iced::Result {
+    startup::mark("ui::run");
     // Fonts + snapshot load in parallel with window and GPU setup.
     startup::prewarm();
     let mut app = iced::application(boot, update, view)
@@ -77,6 +78,7 @@ pub fn run() -> iced::Result {
     for f in theme::FONT_FILES {
         app = app.font(f);
     }
+    startup::mark("iced run");
     app.run()
 }
 
@@ -128,6 +130,10 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
         Message::Drawn => {
             app.drawn = true;
             startup::first_frame();
+            if startup::bench() {
+                println!("{}", startup::bench_line());
+                return iced::exit();
+            }
         }
         Message::Restart => {
             // Install + relaunch belongs to the updater (owner: daily-update).
