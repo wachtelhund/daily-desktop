@@ -327,12 +327,154 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     }
     Update {
         request_id: rid.into(),
+        working: false,
         failed: None,
         summary: Some(ext(
             "The checks fail on a migration timeout in staging, not on the change itself. Fix the test first, then tell the author and note the slip",
         )),
         actions: a,
     }
+}
+
+/// An agent result pushed over the bus (as `ingest agent` delivers it).
+fn push_result(
+    a: &mut App,
+    request_id: &str,
+    kind: daily_core::AgentKind,
+    status: daily_core::ResultStatus,
+    summary: Option<&str>,
+    link: Option<&str>,
+) {
+    let r = daily_core::AgentResult {
+        request_id: request_id.into(),
+        kind,
+        status,
+        summary: summary.map(Into::into),
+        draft: None,
+        error: None,
+        link: link.map(Into::into),
+        actions: vec![],
+        proposal: None,
+        item: None,
+        received_at: chrono::Utc::now(),
+    };
+    let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+        r,
+    ))));
+}
+
+/// The tray after work was set in motion and the panels were closed:
+/// an Act on an Arc site still running, an answered question, and
+/// (with `needs_you`) a Fix whose proposal waits for approval.
+fn tray_app(needs_you: bool, open: bool) -> App {
+    use daily_core::{AgentKind as K, ResultStatus as R};
+    let mut a = base();
+    a.agent_name = Some("Master Chief".into());
+    a.snap.arc = arc_items(false);
+    a.page = Page::Arc;
+    // 1. Ask a question, close the panel, the answer lands later.
+    let _ = a.open_ai(None);
+    let _ = a.update(Message::AiSuggest(1));
+    let _ = a.update(Message::AiSubmit);
+    a.close_modal();
+    // 2. Act on an Arc site, close the panel at once.
+    let _ = a.update(Message::ActFor(super::FixSubject::Arc(5)));
+    type_into(
+        &mut a,
+        "Add a note that the inverter firmware update is moved to Monday",
+    );
+    let _ = a.update(Message::Fix(super::fix::Msg::ComposeSend));
+    a.close_modal();
+    let ids: Vec<String> = a.tray.list.iter().map(|e| e.request_id.clone()).collect();
+    push_result(
+        &mut a,
+        &ids[0],
+        K::Ask,
+        R::Ok,
+        Some(
+            "Two mails can wait until tomorrow: the newsletter digest and the invoice reminder from the print shop. Everything else needs an answer today.",
+        ),
+        None,
+    );
+    push_result(
+        &mut a,
+        &ids[1],
+        K::Act,
+        R::Running,
+        Some("Opening the site in Arc…"),
+        None,
+    );
+    if needs_you {
+        let _ = a.update(Message::FixFor(super::FixSubject::Item(Sel::Pr(0))));
+        a.close_modal();
+        let rid = a
+            .fixes
+            .list
+            .last()
+            .map(|f| f.request_id.clone())
+            .unwrap_or_default();
+        a.fixes.apply(fix_update(&rid, false, 0));
+        let mut r = daily_core::AgentResult {
+            request_id: rid,
+            kind: K::Fix,
+            status: R::Done,
+            summary: None,
+            draft: None,
+            error: None,
+            link: None,
+            actions: vec![],
+            proposal: None,
+            item: None,
+            received_at: chrono::Utc::now(),
+        };
+        let u = fix_update(&r.request_id, false, 0);
+        r.proposal = Some(daily_core::Proposal {
+            summary: u.summary.unwrap_or_default(),
+            actions: u.actions,
+        });
+        let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+            r,
+        ))));
+        // A failed one, too.
+        let _ = a.update(Message::FixFor(super::FixSubject::Arc(1)));
+        a.close_modal();
+        let fid = a
+            .tray
+            .list
+            .last()
+            .map(|e| e.request_id.clone())
+            .unwrap_or_default();
+        let mut f = daily_core::AgentResult {
+            request_id: fid,
+            kind: K::Fix,
+            status: R::Failed,
+            summary: None,
+            draft: None,
+            error: Some("Arc returned 403: no write access to this project.".into()),
+            link: None,
+            actions: vec![],
+            proposal: None,
+            item: None,
+            received_at: chrono::Utc::now(),
+        };
+        f.status = R::Failed;
+        let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+            f,
+        ))));
+    }
+    // Realistic ages.
+    let n = a.tray.list.len();
+    for (i, e) in a.tray.list.iter_mut().enumerate() {
+        let back = std::time::Duration::from_secs(60 * (n - i) as u64 + 17);
+        e.since -= back;
+        if let Some(t) = &mut e.finished {
+            *t -= std::time::Duration::from_secs(20 * (n - i) as u64);
+        }
+    }
+    if open {
+        let _ = a.update(Message::Tray(super::tray::Msg::Open));
+    }
+    a
 }
 
 /// The app with a fix for PR 0 at `stage` (None = still pending).
@@ -366,6 +508,21 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "fix-pending",
             "Fix: the agent is looking into it",
             fix_app(false, None),
+        ),
+        (
+            "tray-pill",
+            "Top bar activity pill: one running, one finished (unseen)",
+            tray_app(false, false),
+        ),
+        (
+            "tray-running-and-done",
+            "Activity tray after closing the panels: running + finished",
+            tray_app(false, true),
+        ),
+        (
+            "tray-needs-you",
+            "Activity tray: a proposal needs you, one failed",
+            tray_app(true, true),
         ),
         (
             "act-compose",
