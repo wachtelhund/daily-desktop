@@ -73,6 +73,13 @@ impl State {
         });
     }
 
+    /// Screenshots: the state right after the click (prompt copied).
+    #[cfg(test)]
+    pub fn force_prompt_ready(&mut self) {
+        self.phase = SetupPhase::PromptReady { copied: true };
+        self.note = Some(Ok("Setup prompt copied. Paste it into your agent.".into()));
+    }
+
     /// Screenshots: jump straight to the live checklist.
     #[cfg(test)]
     pub fn force_connected(&mut self) {
@@ -369,6 +376,18 @@ pub fn view<'a>(
             col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE));
         }
         _ => {}
+    }
+    // After the click: where AI actions will go.
+    if !state.webhook && matches!(state.phase, SetupPhase::PromptReady { .. }) {
+        col = col.push(Space::new().height(Length::Fixed(space::MD)));
+        col = col.push(
+            text(
+                "Your agent also saves its webhook in ~/.daily/agent.json, \
+                 so drafts and Fix go to it.",
+            )
+            .size(size::CAPTION)
+            .color(color::TEXT_FAINT),
+        );
     }
     let content = above_horizon(col);
     stack![bg, content].into()

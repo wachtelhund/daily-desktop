@@ -39,6 +39,143 @@ fn settle(a: &mut App) {
     a.clock.now = t0 + std::time::Duration::from_secs(30);
 }
 
+/// Fabricated agent traffic for the activity rail (ids from the demo snapshot).
+fn demo_activity(a: &mut App) {
+    use daily_core::{
+        ActionStatus, AgentDelivery, AgentItem, AgentItemType, AgentKind, AgentResult, Proposal,
+        ResultStatus,
+    };
+    let now = demo::now().with_timezone(&chrono::Utc);
+    let ago = |s: i64| now - chrono::Duration::seconds(s);
+    let long = demo::is_long();
+    let item = |kind, id: &str| {
+        Some(AgentItem {
+            kind,
+            id: id.to_owned(),
+        })
+    };
+    let result = |id: &str, kind, status, it| AgentResult {
+        request_id: id.to_owned(),
+        kind,
+        status,
+        summary: None,
+        draft: None,
+        error: None,
+        link: None,
+        actions: Vec::new(),
+        proposal: None,
+        item: it,
+        received_at: now,
+    };
+    let mail0 = a.snap.mail[0].id.clone();
+    let mail2 = a.snap.mail[2].id.clone();
+    let pr0 = a.snap.pull_requests[0].id.clone();
+    let arc0 = a.snap.arc[0].id.clone();
+    let f = &mut a.activity;
+    // Oldest first: the feed shows newest on top.
+    let mut done = result(
+        "req-ask",
+        AgentKind::Ask,
+        ResultStatus::Done,
+        item(AgentItemType::Pr, &pr0),
+    );
+    done.link = Some("https://github.com/acme/app/pull/88#comment".into());
+    f.on_request(
+        "req-ask",
+        AgentKind::Ask,
+        AgentDelivery::Delivered,
+        ago(3 * 3600),
+    );
+    f.on_result(done, ago(3 * 3600));
+    let mut failed = result(
+        "req-fix-arc",
+        AgentKind::Fix,
+        ResultStatus::Failed,
+        item(AgentItemType::Arc, &arc0),
+    );
+    failed.error = Some(if long {
+        "The Arc API answered 503 Service Unavailable three times in a row while fetching the commissioning checklist; the agent gave up after the retry budget".into()
+    } else {
+        "Arc did not answer (503)".into()
+    });
+    f.on_request(
+        "req-fix-arc",
+        AgentKind::Fix,
+        AgentDelivery::Delivered,
+        ago(40 * 60),
+    );
+    f.on_result(failed, ago(40 * 60));
+    f.on_request(
+        "req-read",
+        AgentKind::MarkRead,
+        AgentDelivery::Retrying {
+            attempts: 2,
+            next_attempt: now,
+            error: "connection refused".into(),
+        },
+        ago(9 * 60),
+    );
+    f.on_request(
+        "req-draft",
+        AgentKind::DraftReply,
+        AgentDelivery::Delivered,
+        ago(95),
+    );
+    a.activity.on_result(
+        AgentResult {
+            item: item(AgentItemType::Mail, &mail2),
+            ..result(
+                "req-draft",
+                AgentKind::DraftReply,
+                ResultStatus::Running,
+                None,
+            )
+        },
+        ago(95),
+    );
+    let mut fix = result(
+        "req-fix",
+        AgentKind::Fix,
+        ResultStatus::Done,
+        item(AgentItemType::Mail, &mail0),
+    );
+    let forward = if long {
+        "Forward the countersigned pilot contract and the data-retention addendum to legal, finance and the customer's procurement team"
+    } else {
+        "Forward the contract to legal"
+    };
+    fix.proposal = Some(Proposal {
+        summary: "Get the redlines signed before Friday".into(),
+        actions: vec![
+            super::activity::tests::action(
+                "a1",
+                forward,
+                ActionStatus::Done,
+                Some("https://mail.example.invalid/sent/1"),
+            ),
+            super::activity::tests::action(
+                "a2",
+                "Reply to Maya with the timeline",
+                ActionStatus::Running,
+                None,
+            ),
+            super::activity::tests::action(
+                "a3",
+                "Add a note on the Arc project",
+                ActionStatus::Proposed,
+                None,
+            ),
+        ],
+    });
+    a.activity.on_request(
+        "req-fix",
+        AgentKind::Fix,
+        AgentDelivery::Delivered,
+        ago(4 * 60),
+    );
+    a.activity.on_result(fix, ago(4 * 60));
+}
+
 fn with(mut a: App, f: impl FnOnce(&mut App)) -> App {
     f(&mut a);
     a
@@ -75,14 +212,30 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         (
             "first-run",
             "First launch: the one button",
-            demo_app(first_run),
+            demo_app(first_run.clone()),
+        ),
+        (
+            "first-run-clicked",
+            "After the click: open-agent actions and the webhook hint",
+            with(demo_app(first_run.clone()), |a| {
+                a.first_run.force_prompt_ready()
+            }),
         ),
         (
             "setup-progress",
             "Agent connected: live setup checklist",
             with(demo_app(setup), |a| a.first_run.force_connected()),
         ),
-        ("overview", "Overview dashboard", demo_app(demo::snapshot())),
+        (
+            "home-do-next",
+            "Home: ranked Do next across all sources, agent activity rail",
+            demo_app(demo::snapshot()),
+        ),
+        (
+            "activity-feed",
+            "Home with live agent activity: fix running, done with links, retrying, failed",
+            with(demo_app(demo::snapshot()), demo_activity),
+        ),
         (
             "mail",
             "Mail, nothing selected",
@@ -94,6 +247,87 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             with(demo_app(demo::snapshot()), |a| {
                 a.page = Page::Mail;
                 let _ = a.select(Sel::Mail(0));
+            }),
+        ),
+        (
+            "mail-reader",
+            "Mail reader: rendered body (links, bold, signature), quoted history collapsed",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+            }),
+        ),
+        (
+            "mail-act",
+            "Act on a mail: the prompt box with the mail attached",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+                let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Mail(0))));
+            }),
+        ),
+        (
+            "mail-draft-pending",
+            "Reply draft requested from the user's agent: drafting card with sweep",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+                let _ = a.update(Message::AgentDraft);
+                if let Some(d) = a.draft_req.as_mut() {
+                    d.since = a.clock.now - std::time::Duration::from_millis(14_600);
+                }
+            }),
+        ),
+        (
+            "mail-draft-ready",
+            "The agent's reply draft landed in the editor",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+                let _ = a.update(Message::AgentDraft);
+                let request_id = a
+                    .draft_req
+                    .as_ref()
+                    .map(|d| d.request_id.clone())
+                    .unwrap_or_default();
+                let _ = a.update(Message::AgentDrafted {
+                    request_id,
+                    result: Ok(demo::agent_draft()),
+                });
+            }),
+        ),
+        (
+            "mail-draft-failed",
+            "The agent could not draft: error with Retry",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::AgentDraft);
+                let request_id = a
+                    .draft_req
+                    .as_ref()
+                    .map(|d| d.request_id.clone())
+                    .unwrap_or_default();
+                let _ = a.update(Message::AgentDrafted {
+                    request_id,
+                    result: Err("Mailbox is locked for maintenance; try again in a minute.".into()),
+                });
             }),
         ),
         (

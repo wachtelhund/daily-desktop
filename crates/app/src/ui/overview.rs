@@ -180,7 +180,7 @@ fn kind_mark(k: DoKind) -> (&'static str, Color) {
     }
 }
 
-fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
+fn do_row<'a>(app: &'a App, n: usize, r: &'a DoRow) -> Element<'a, Message> {
     let (glyph, c) = kind_mark(r.item.kind);
     let icon = container(text(glyph).size(size::SMALL).color(c))
         .center_x(Length::Fixed(layout::KIND_ICON))
@@ -195,17 +195,27 @@ fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
             color::TEXT_FAINT
         })
         .wrapping(text::Wrapping::None);
+    // A fix for this item is already with the agent: say so, do not send twice.
+    let fixing = app
+        .activity
+        .fixing(&super::kind_item(r.item.kind, &r.item.id));
     let fix = button(
         row![
             text("✦").size(size::CAPTION),
-            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+            text(if fixing { "Working…" } else { "Fix" })
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
         ]
         .spacing(space::XS)
         .align_y(Alignment::Center),
     )
     .padding([space::XS, space::MD])
     .style(theme::button_fix)
-    .on_press(Message::FixItem(r.item.kind, r.item.id.clone()));
+    .on_press_maybe(r.fix.filter(|_| !fixing).map(Message::FixFor));
+    let act: Element<'a, Message> = match r.fix {
+        Some(f) => super::fix::act_button(Message::ActFor(f)),
+        None => Space::new().into(),
+    };
     let body = row![
         rank,
         icon,
@@ -222,7 +232,7 @@ fn do_row<'a>(n: usize, r: &'a DoRow) -> Element<'a, Message> {
                 .wrapping(text::Wrapping::None)
         )
         .align_right(Length::Fixed(layout::WHEN_W)),
-        fix,
+        row![act, fix].spacing(space::XS),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
@@ -250,7 +260,7 @@ fn do_next(app: &App) -> Element<'_, Message> {
     } else {
         Column::with_children(d.do_next.iter().enumerate().map(|(n, r)| {
             anim::enter(
-                do_row(n, r),
+                do_row(app, n, r),
                 app.card_progress(n.min(8) + 1),
                 color::SURFACE,
             )
@@ -265,14 +275,7 @@ fn do_next(app: &App) -> Element<'_, Message> {
 // --- Agent activity ---------------------------------------------------------------------
 
 fn activity(app: &App) -> Element<'_, Message> {
-    let _ = app;
-    let body: Element<'_, Message> = column![
-        muted("No agent activity yet."),
-        faint("Press Fix on anything in Do next. Your agent's proposals, approvals and runs show up here live."),
-    ]
-    .spacing(space::SM)
-    .into();
-    section("AGENT ACTIVITY", None, body).into()
+    super::activity::view(&app.activity, &app.snap, app.now, &app.clock)
 }
 
 // --- Page ------------------------------------------------------------------------------
@@ -300,9 +303,13 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .spacing(space::LG)
             .into()
         } else {
-            column![do_next(app), enter(3, activity(app))]
-                .spacing(space::LG)
-                .into()
+            // Stacked: running agent work goes first, or it would sit below a long list.
+            let (first, second) = if app.activity.live() {
+                (enter(2, activity(app)), do_next(app))
+            } else {
+                (do_next(app), enter(3, activity(app)))
+            };
+            column![first, second].spacing(space::LG).into()
         };
         column![enter(0, stats_el), enter(1, brief(app)), main]
             .spacing(space::LG)

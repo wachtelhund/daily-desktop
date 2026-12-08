@@ -4,6 +4,7 @@
 //! not running it works on the store directly.
 
 mod agent;
+mod agent_req;
 mod cli;
 mod ingest;
 mod jobs;

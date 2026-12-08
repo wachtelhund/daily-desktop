@@ -3,6 +3,7 @@
 
 pub mod calendar;
 pub mod mail;
+pub mod mail_body;
 
 use crate::theme::{self, color, size, size_extra, space};
 use crate::ui::Message;

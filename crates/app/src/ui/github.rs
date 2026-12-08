@@ -840,13 +840,10 @@ mod tests {
     }
 
     #[test]
-    fn home_fix_on_a_github_item_starts_a_fix() {
+    fn row_fix_on_an_issue_starts_a_fix() {
         let mut app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
         let id = app.snap.issues[0].id.clone();
-        let _ = app.update(Message::FixItem(
-            daily_core::rank::DoKind::Issue,
-            id.clone(),
-        ));
+        let _ = app.update(fix_msg(Sel::Issue(0)).unwrap());
         let (t, _) = app
             .fix_target(FixSubject::Item(Sel::Issue(0)))
             .expect("target");
