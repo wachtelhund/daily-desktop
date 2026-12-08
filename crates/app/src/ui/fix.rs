@@ -37,10 +37,10 @@ fn type_label(t: ActionType) -> &'static str {
     match t {
         ActionType::ForwardMail => "Forward",
         ActionType::ReplyMail => "Reply",
-        ActionType::SendMail => "Send mail",
         ActionType::StartAgents => "Start agents",
         ActionType::ArcNote => "Arc note",
         ActionType::CalendarReply => "Calendar reply",
+        ActionType::SendMail => "New mail",
         ActionType::Other => "Action",
     }
 }
@@ -62,7 +62,8 @@ fn status_color(s: ActionStatus) -> Color {
     match s {
         ActionStatus::Proposed => color::VIOLET_LIGHT,
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => color::MAGENTA,
-        ActionStatus::Done | ActionStatus::Sent => color::CYAN,
+        ActionStatus::Sent => color::CYAN,
+        ActionStatus::Done => color::CYAN,
         ActionStatus::Failed => color::ORANGE,
         ActionStatus::Dismissed => color::TEXT_FAINT,
     }
@@ -158,11 +159,9 @@ impl Outgoing {
                 prompt,
             },
             Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
-            // Until dd-link's `act` kind lands, an Act is a fix with the
-            // user's prompt (same proposal flow on the agent side).
-            Outgoing::Act { target, prompt, .. } => Request::Fix {
+            Outgoing::Act { target, prompt, .. } => Request::Act {
                 item: target,
-                prompt: Some(prompt),
+                prompt,
             },
             Outgoing::Approve {
                 request_id,
@@ -494,9 +493,12 @@ impl Fixes {
     pub fn animating(&self) -> bool {
         self.list.iter().any(|f| match &f.state {
             State::Pending => true,
-            State::Proposal { actions, .. } => actions
-                .iter()
-                .any(|a| matches!(a.status, ActionStatus::Approved | ActionStatus::Running)),
+            State::Proposal { actions, .. } => actions.iter().any(|a| {
+                matches!(
+                    a.status,
+                    ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                )
+            }),
             _ => false,
         })
     }
@@ -650,28 +652,36 @@ fn action_card<'a>(
     }
     let mut col = Column::new().spacing(space::SM).push(top);
     let send = sends_mail(a);
+    let people = |v: &[daily_core::Recipient]| {
+        v.iter()
+            .map(|r| match (&r.name, send) {
+                (Some(n), true) => format!("{n} <{}>", r.email),
+                (Some(n), false) => n.clone(),
+                (None, _) => r.email.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // A mail that will be sent names every recipient exactly.
+    let field = |label: &'a str, value: String| {
+        row![
+            container(text(label).size(size::SMALL).color(color::TEXT_FAINT))
+                .width(Length::Fixed(space::XXL + space::LG)),
+            text(value)
+                .size(size::SMALL)
+                .color(if send { color::TEXT } else { color::TEXT_MUTED })
+                .wrapping(text::Wrapping::WordOrGlyph)
+        ]
+        .spacing(space::SM)
+    };
     if !a.to.is_empty() {
-        // A mail that will be sent names every recipient exactly.
-        let to =
-            a.to.iter()
-                .map(|r| match (&r.name, send) {
-                    (Some(n), true) => format!("{n} <{}>", r.email),
-                    (Some(n), false) => n.clone(),
-                    (None, _) => r.email.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-        col = col.push(
-            row![
-                container(text("To").size(size::SMALL).color(color::TEXT_FAINT))
-                    .width(Length::Fixed(space::XXL)),
-                text(to)
-                    .size(size::SMALL)
-                    .color(if send { color::TEXT } else { color::TEXT_MUTED })
-                    .wrapping(text::Wrapping::WordOrGlyph)
-            ]
-            .spacing(space::SM),
-        );
+        col = col.push(field("To", people(&a.to)));
+    }
+    if !a.cc.is_empty() {
+        col = col.push(field("Cc", people(&a.cc)));
+    }
+    if let Some(subj) = a.subject.as_deref().filter(|s| !s.is_empty()) {
+        col = col.push(field("Subject", subj.to_owned()));
     }
     let dim = st == ActionStatus::Dismissed;
     if !dim {
@@ -764,24 +774,34 @@ fn action_card<'a>(
             ))
             .into()
         }
-        ActionStatus::Approved | ActionStatus::Running => column![
+        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
             sweep(since, now),
-            muted(if st == ActionStatus::Approved {
-                "Approved. Waiting for your agent to start…"
-            } else {
-                "Your agent is doing this now…"
+            muted(match st {
+                ActionStatus::Approved if send => "Approved. Your agent sends it next…",
+                ActionStatus::Approved => "Approved. Waiting for your agent to start…",
+                ActionStatus::Sending => "Sending…",
+                _ => "Your agent is doing this now…",
             })
             .size(size::SMALL),
         ]
         .spacing(space::SM)
         .into(),
-        ActionStatus::Done => {
-            let mut r = row![text("Done.").size(size::SMALL).color(color::CYAN)]
-                .spacing(space::MD)
-                .align_y(Alignment::Center);
+        ActionStatus::Done | ActionStatus::Sent => {
+            let sent = st == ActionStatus::Sent;
+            let mut r = row![
+                text(if sent { "Sent." } else { "Done." })
+                    .size(size::SMALL)
+                    .color(color::CYAN)
+            ]
+            .spacing(space::MD)
+            .align_y(Alignment::Center);
             if a.link.is_some() {
                 r = r.push(super::widgets::link(
-                    "Open result ↗",
+                    if sent {
+                        "Open thread ↗"
+                    } else {
+                        "Open result ↗"
+                    },
                     Message::Fix(Msg::Open(fi, ai)),
                 ));
             }
@@ -810,7 +830,7 @@ fn action_card<'a>(
 
 /// Whether approving this action sends mail (reply, forward, new mail).
 pub fn sends_mail(a: &Action) -> bool {
-    matches!(a.kind, ActionType::ReplyMail | ActionType::ForwardMail)
+    a.kind.sends_mail()
 }
 
 /// The "Act" prompt box: tell the agent what to do with an item.
@@ -959,9 +979,12 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                 .iter()
                 .filter(|a| a.status == ActionStatus::Proposed)
                 .count();
-            let live = actions
-                .iter()
-                .any(|a| matches!(a.status, ActionStatus::Approved | ActionStatus::Running));
+            let live = actions.iter().any(|a| {
+                matches!(
+                    a.status,
+                    ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                )
+            });
             let mut col = Column::new().spacing(space::MD).push(head(
                 f,
                 row![
@@ -1038,13 +1061,13 @@ mod tests {
     fn act(id: &str, st: ActionStatus) -> Action {
         Action {
             action_id: id.into(),
-            cc: vec![],
-            subject: None,
             kind: ActionType::ReplyMail,
             title: "Reply".into(),
             preview: "Sends a reply".into(),
             editable_text: Some("Hi".into()),
             to: vec![],
+            cc: vec![],
+            subject: None,
             target: None,
             status: st,
             link: None,
