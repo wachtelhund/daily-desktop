@@ -64,6 +64,8 @@ pub enum Request {
         item: AgentItem,
         prompt: Option<String>,
     },
+    /// "Act" on any item: what the user typed; answered with a proposal like `fix`.
+    Act { item: AgentItem, prompt: String },
     /// Approve one action of a proposal (`request_id` = the fix request).
     Approve {
         request_id: String,
@@ -83,6 +85,7 @@ impl Request {
             Self::Ask { .. } => AgentKind::Ask,
             Self::DraftReply { .. } => AgentKind::DraftReply,
             Self::Fix { .. } => AgentKind::Fix,
+            Self::Act { .. } => AgentKind::Act,
             Self::Approve { .. } => AgentKind::Approve,
             Self::Dismiss { .. } => AgentKind::Dismiss,
         }
@@ -107,6 +110,10 @@ impl Request {
             Self::Fix { item, prompt } => {
                 b.item = Some(item);
                 b.prompt = prompt.filter(|p| !p.trim().is_empty());
+            }
+            Self::Act { item, prompt } => {
+                b.item = Some(item);
+                b.prompt = Some(prompt);
             }
             Self::Approve {
                 request_id,
@@ -930,6 +937,23 @@ mod tests {
             )
             .is_err()
         );
+        let id = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Event,
+                    id: "ev-1".into(),
+                },
+                prompt: "Move it to Friday".into(),
+            },
+            Utc::now(),
+        )
+        .unwrap();
+        let e = store.outbox_get(&id).unwrap().unwrap();
+        let v: Value = serde_json::from_str(&e.body).unwrap();
+        assert_eq!(v["kind"], "act");
+        assert_eq!(v["prompt"], "Move it to Friday");
+        assert_eq!(v["item"], json!({"type": "event", "id": "ev-1"}));
         let _ = std::fs::remove_dir_all(d);
     }
 }
