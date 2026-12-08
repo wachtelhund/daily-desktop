@@ -5,12 +5,24 @@
 use crate::runtime::{self, Bus, Handles};
 use crate::startup;
 use crate::theme::{self, color, size, space};
+use crate::vlist;
 use chrono::{DateTime, Datelike, Local, Timelike};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
-use daily_core::{ItemRef, PrRole, Snapshot, SourceState, SyncEvent};
+use daily_core::{ItemRef, MailItem, PrRole, Snapshot, SourceState, SyncEvent};
 use daily_updater::UpdateState;
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Fixed row height of virtualised lists (see `vlist`).
+const ROW_H: f32 = 56.0;
+/// Most mail the Mail page holds in memory (paged from the store).
+const MAIL_PAGE_MAX: usize = 20_000;
+
+fn mail_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("mail-list")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -55,6 +67,12 @@ pub struct App {
     load_error: Option<String>,
     /// Set once the first frame has been drawn (stops the frame probe).
     drawn: bool,
+    /// Full mail list for the Mail page (loaded off the UI thread on demand;
+    /// until then the snapshot's mail is shown).
+    mail_all: Option<Arc<Vec<MailItem>>>,
+    mail_scroll: vlist::Scroll,
+    /// `--bench-scroll` state.
+    scroll_bench: Option<ScrollBench>,
     _handles: Handles,
 }
 
@@ -69,6 +87,37 @@ pub enum Message {
     Restart,
     /// First redraw after boot (frame probe).
     Drawn,
+    MailLoaded(Result<Arc<Vec<MailItem>>, String>),
+    MailScrolled(vlist::Scroll),
+    /// A frame was drawn while `--bench-scroll` runs.
+    BenchFrame(Instant),
+}
+
+/// `--bench-scroll`: scroll the 5k-mail list one step per frame and record
+/// frame intervals and `view` build times.
+#[derive(Default)]
+struct ScrollBench {
+    last: Option<Instant>,
+    intervals_ms: Vec<f64>,
+}
+
+/// Frames measured by `--bench-scroll`.
+const BENCH_FRAMES: usize = 300;
+/// Scroll step per frame (px): fast, continuous scrolling.
+const BENCH_STEP: f32 = 37.0;
+
+static VIEW_MS: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
+
+fn load_mail() -> Task<Message> {
+    Task::perform(
+        async {
+            daily_store::Store::open(&daily_store::default_path())
+                .and_then(|s| s.mail_page(None, MAIL_PAGE_MAX))
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        },
+        Message::MailLoaded,
+    )
 }
 
 pub fn run() -> iced::Result {
@@ -111,6 +160,9 @@ fn boot() -> (App, Task<Message>) {
             update: UpdateState::Idle,
             load_error,
             drawn: false,
+            mail_all: None,
+            mail_scroll: vlist::Scroll::default(),
+            scroll_bench: None,
             _handles: handles,
         },
         Task::none(),
@@ -178,7 +230,21 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
                 Err(e) => Err(e),
             });
         }
-        Message::Navigate(p) => app.page = p,
+        Message::Navigate(p) => {
+            app.page = p;
+            if p == Page::Mail {
+                return load_mail();
+            }
+        }
+        Message::MailLoaded(Ok(v)) => {
+            app.mail_all = Some(v);
+            if startup::bench_scroll() && app.scroll_bench.is_none() {
+                app.scroll_bench = Some(ScrollBench::default());
+            }
+        }
+        Message::MailLoaded(Err(e)) => app.load_error = Some(e),
+        Message::MailScrolled(s) => app.mail_scroll = s,
+        Message::BenchFrame(t) => return bench_frame(app, t),
         Message::Bus(Bus::Sync(e)) => {
             if let SyncEvent::SetupChanged { complete } = e {
                 app.phase = app.phase.next(if complete {
@@ -187,7 +253,11 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
                     SetupEvent::Reset
                 });
             }
+            let mail_changed = matches!(e, SyncEvent::Mail(_));
             app.snap.apply(e);
+            if mail_changed && app.page == Page::Mail {
+                return load_mail();
+            }
         }
         Message::Bus(Bus::AgentContact) => app.phase = app.phase.next(SetupEvent::AgentContact),
         Message::Bus(Bus::Update(s)) => app.update = s,
@@ -198,6 +268,10 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
                 println!("{}", startup::bench_line());
                 return iced::exit();
             }
+            if startup::bench_scroll() {
+                app.page = Page::Mail;
+                return load_mail();
+            }
         }
         Message::Restart => {
             // Install + relaunch belongs to the updater (owner: daily-update).
@@ -206,9 +280,66 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
     Task::none()
 }
 
+fn bench_frame(app: &mut App, t: Instant) -> Task<Message> {
+    let Some(b) = app.scroll_bench.as_mut() else {
+        return Task::none();
+    };
+    if let Some(last) = b.last {
+        b.intervals_ms.push((t - last).as_secs_f64() * 1000.0);
+    }
+    b.last = Some(t);
+    if b.intervals_ms.len() >= BENCH_FRAMES {
+        let views = VIEW_MS.lock().map(|v| v.clone()).unwrap_or_default();
+        println!(
+            "{}",
+            scroll_report(
+                &b.intervals_ms,
+                &views,
+                app.mail_all.as_ref().map_or(0, |v| v.len())
+            )
+        );
+        return iced::exit();
+    }
+    iced::widget::operation::scroll_by(
+        mail_list_id(),
+        iced::widget::scrollable::AbsoluteOffset {
+            x: 0.0,
+            y: BENCH_STEP,
+        },
+    )
+}
+
+fn pct(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+/// One machine-readable line: frame interval and view-build percentiles.
+fn scroll_report(intervals: &[f64], views: &[f64], rows: usize) -> String {
+    let mut i = intervals.to_vec();
+    i.sort_by(f64::total_cmp);
+    let mut v = views.to_vec();
+    v.sort_by(f64::total_cmp);
+    let over = intervals.iter().filter(|x| **x > 17.5).count();
+    format!(
+        "rows={rows} frames={} frame_p50_ms={:.2} frame_p95_ms={:.2} frame_max_ms={:.2} frames_over_17_5ms={over} view_p50_ms={:.3} view_p95_ms={:.3} view_max_ms={:.3}",
+        i.len(),
+        pct(&i, 0.5),
+        pct(&i, 0.95),
+        pct(&i, 1.0),
+        pct(&v, 0.5),
+        pct(&v, 0.95),
+        pct(&v, 1.0),
+    )
+}
+
 fn subscription(app: &App) -> Subscription<Message> {
     let bus = Subscription::run(bus_stream);
-    if app.drawn {
+    if app.scroll_bench.is_some() {
+        Subscription::batch([bus, iced::window::frames().map(Message::BenchFrame)])
+    } else if app.drawn {
         bus
     } else {
         // Probe for the first redraw; dropped right after so it costs nothing later.
@@ -366,7 +497,7 @@ fn shell(app: &App) -> Element<'_, Message> {
 
     let content = match app.page {
         Page::Overview => overview(app),
-        Page::Mail => list_page("Mejl", mail_rows(app, usize::MAX)),
+        Page::Mail => mail_page(app),
         Page::Calendar => list_page("Kalender", event_rows(app, usize::MAX)),
         Page::Github => list_page("GitHub", github_rows(app, usize::MAX)),
     };
@@ -653,6 +784,68 @@ fn item_row<'a>(
         );
     }
     r.into()
+}
+
+/// The Mail page: every cached mail in one virtualised list.
+fn mail_page(app: &App) -> Element<'_, Message> {
+    let t = app.scroll_bench.is_some().then(Instant::now);
+    let items: &[MailItem] = match &app.mail_all {
+        Some(v) => v,
+        None => &app.snap.mail,
+    };
+    let body: Element<'_, Message> = if items.is_empty() {
+        empty("Inga mejl.")
+    } else {
+        vlist::view(
+            mail_list_id(),
+            items,
+            ROW_H,
+            app.mail_scroll,
+            |m| mail_row(app, m),
+            |v| Message::MailScrolled(vlist::Scroll::from_viewport(&v)),
+        )
+    };
+    let page = column![
+        row![
+            text("Mejl").size(size::HEADLINE).font(theme::SANS_BOLD),
+            mono(items.len().to_string())
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center),
+        container(body)
+            .padding(space::LG)
+            .style(theme::card)
+            .height(Length::Fill),
+    ]
+    .spacing(space::XL)
+    .padding(space::XXL)
+    .into();
+    if let (Some(t), Ok(mut v)) = (t, VIEW_MS.lock()) {
+        v.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    page
+}
+
+fn mail_row<'a>(app: &'a App, m: &'a MailItem) -> Element<'a, Message> {
+    let when = m.received.with_timezone(&Local).format("%H:%M").to_string();
+    let tag = app.snap.insight_for(&ItemRef::Mail(m.id.clone())).map(|i| {
+        let label = match i.priority {
+            daily_core::Priority::Urgent => "Brådskande",
+            daily_core::Priority::High => "Viktigt",
+            daily_core::Priority::Normal => "Normal",
+            daily_core::Priority::Low => "Låg",
+        };
+        (label.to_owned(), theme::priority_color(i.priority))
+    });
+    item_row(
+        when,
+        color::TEXT_MUTED,
+        &m.subject,
+        m.from_name.clone(),
+        tag,
+    )
 }
 
 fn mail_rows(app: &App, limit: usize) -> Element<'_, Message> {

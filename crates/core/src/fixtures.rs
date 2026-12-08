@@ -43,6 +43,40 @@ fn mail_item(
     }
 }
 
+/// `n` fictional inbox messages, newest first, every 50th needing a reply
+/// (for list and store benchmarks).
+pub fn bulk_mail(n: usize) -> Vec<MailItem> {
+    const FROM: [&str; 6] = [
+        "Anna Berg",
+        "Johan Lind",
+        "Sara Ek",
+        "Driftlarm",
+        "Nyhetsbrev",
+        "Kalle Ström",
+    ];
+    const SUBJECT: [&str; 5] = [
+        "Avstämning",
+        "Fråga om offerten",
+        "Veckorapport",
+        "Möte nästa vecka",
+        "Faktura",
+    ];
+    (0..n)
+        .map(|i| {
+            let mut m = mail_item(
+                i as u32 + 1000,
+                FROM[i % FROM.len()],
+                SUBJECT[i % SUBJECT.len()],
+                "Fiktivt utdrag för test.",
+                i as i64 * 11,
+                i % 50 == 0,
+            );
+            m.subject = format!("{} #{i}", m.subject);
+            m
+        })
+        .collect()
+}
+
 pub fn mail() -> Vec<MailItem> {
     vec![
         mail_item(
