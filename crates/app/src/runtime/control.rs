@@ -99,8 +99,11 @@ impl Control {
                 Ok(json!({ "setup_complete": true }))
             }
             Request::Update { action } => {
+                // Build the reply before queueing: install/rollback may end
+                // this process shortly after.
+                let details = daily_updater::Updater::from_env(daily_store::data_dir()).status();
                 let _ = self.handles.update.send(action);
-                Ok(json!({ "update": update, "action": action }))
+                Ok(json!({ "update": update, "action": action, "details": details }))
             }
             Request::TestSource { .. }
             | Request::Permissions

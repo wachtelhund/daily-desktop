@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "daily", version, about = "Daily: your day, local and instant.")]
+#[command(name = "daily", version = daily_updater::CURRENT_VERSION, about = "Daily: your day, local and instant.")]
 pub struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
@@ -62,6 +62,14 @@ pub enum Cmd {
     },
     /// Serve the control tools as an MCP server over stdio.
     Mcp,
+    /// Internal: the post-update watchdog, run from the previous bundle.
+    #[command(name = "__update-watchdog", hide = true)]
+    UpdateWatchdog {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        parent: Option<u32>,
+    },
     /// Development helpers.
     #[command(hide = true)]
     Dev {
@@ -219,7 +227,32 @@ fn open_store() -> daily_core::Result<Store> {
 
 /// The running app if there is one, else the store directly.
 pub fn dispatch(req: Request) -> daily_core::Result<Value> {
+    if matches!(req, Request::Update { .. }) {
+        return dispatch_update(req);
+    }
     ask_app(&req).unwrap_or_else(|| direct(req))
+}
+
+/// Updates fall back to working locally only when no app listens at all: an
+/// app that cut the reply short is restarting into the update, and a second,
+/// local install would swap the new version over itself.
+fn dispatch_update(req: Request) -> daily_core::Result<Value> {
+    let reply = daily_agentlink::request(&runtime::socket_path(), &req, Duration::from_secs(15));
+    match reply {
+        Ok(r) if r.ok => Ok(r.data),
+        Ok(r) => Err(daily_core::Error::Command(r.error.unwrap_or_default())),
+        Err(daily_core::Error::Io(e))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            direct(req)
+        }
+        Err(e) => Err(daily_core::Error::Command(format!(
+            "the running app did not answer ({e}); it may be restarting into an update, see `daily update status`"
+        ))),
+    }
 }
 
 /// Handle a request without the app (it is not running).
@@ -255,15 +288,22 @@ fn direct(req: Request) -> daily_core::Result<Value> {
             open_store()?.set_setup_complete(true)?;
             Ok(json!({ "setup_complete": true, "app_running": false }))
         }
-        Request::Update { action } => match action {
-            UpdateAction::Check | UpdateAction::Status => Ok(json!({
-                "current": daily_updater::CURRENT_VERSION,
-                "update": runtime::update::check_update(&daily_updater::GithubReleases::default()),
-            })),
-            UpdateAction::Install | UpdateAction::Rollback => Err(daily_core::Error::Command(
-                "install/rollback: not implemented yet (milestone 1)".into(),
-            )),
-        },
+        Request::Update { action } => {
+            // No app running: do the work here (no relaunch).
+            let u = daily_updater::Updater::from_env(daily_store::data_dir());
+            let mut out = json!({ "app_running": false });
+            match action {
+                UpdateAction::Status => {}
+                UpdateAction::Check => out["update"] = json!(runtime::update::check_update(&u)),
+                UpdateAction::Install => out["installed"] = json!(u.install_now()?),
+                UpdateAction::Rollback => {
+                    let (from, to) = u.rollback()?;
+                    out["rolled_back"] = json!({ "from": from, "to": to });
+                }
+            }
+            out["details"] = u.status();
+            Ok(out)
+        }
     }
 }
 
@@ -334,6 +374,16 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
             out(Kind::Other, dispatch(Request::Update { action })?)
         }
         Cmd::Mcp => out(Kind::Other, Value::Null),
+        Cmd::UpdateWatchdog { version, parent } => {
+            let u = daily_updater::Updater::from_env(daily_store::data_dir());
+            let res = daily_updater::health::watchdog(
+                &u.cfg,
+                &version.parse()?,
+                parent,
+                &daily_updater::health::launch,
+            )?;
+            out(Kind::Other, json!(res))
+        }
         Cmd::Dev {
             action: DevCmd::SeedFixtures { mail },
         } => {

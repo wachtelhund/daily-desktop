@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# Build Daily.app: the release `daily` binary + Info.plist + ad-hoc signature.
+# Build Daily.app: the `daily` binary + Info.plist + ad-hoc code signature.
 #
 #   scripts/bundle.sh                    build release, write dist/Daily.app
-#   scripts/bundle.sh --no-build         bundle an existing target/release/daily
+#   scripts/bundle.sh --no-build         bundle an existing binary
 #   scripts/bundle.sh --out DIR          write DIR/Daily.app instead of dist/
-#   scripts/bundle.sh --version X.Y.Z    override CFBundleShortVersionString
+#   scripts/bundle.sh --version X.Y.Z    same as DAILY_BUILD_VERSION=X.Y.Z
 #
+# Version: the Cargo workspace version, or DAILY_BUILD_VERSION when set
+# explicitly. It is compiled into the binary too, so the app reports it, and
+# the bundle is refused if the binary reports another version.
+# DAILY_BUNDLE_PROFILE=debug bundles a debug build (faster, for local tests).
+# DAILY_UPDATE_PUBKEY (base64 minisign public key) at build time makes the app
+# require signed updates.
+#
+# Info.plist comes from packaging/Info.plist.in (shared with the calendar
+# crate's examples): bundle id, Calendar/Apple Events usage descriptions.
 # Why a bundle: macOS (TCC) shows the Calendar prompt only for an app whose
 # Info.plist carries NSCalendarsFullAccessUsageDescription, and it records the
 # grant against that app. Run unbundled from a terminal, the permission belongs
@@ -15,37 +24,52 @@
 # build has a new code hash, so macOS may ask for Calendar/Full Disk Access
 # again after an update. A stable Developer ID signature would avoid that.
 #
-# Env: BUNDLE_ID (default app.daily.desktop), CARGO_TARGET_DIR.
-# Prints the bundle path on the last line (for scripts/release.sh).
+# Env: BUNDLE_ID (default dev.wachtelhund.daily; the updater only accepts
+# that id), CARGO_TARGET_DIR. Prints the bundle path on the last line (for
+# scripts/release.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 build=1
 out_dir="dist"
-version=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-build) build=0 ;;
     --out) out_dir="$2"; shift ;;
-    --version) version="$2"; shift ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $1" >&2; exit 64 ;;
+    --version) export DAILY_BUILD_VERSION="${2#v}"; shift ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    *) echo "bundle.sh: unknown argument: $1" >&2; exit 64 ;;
   esac
   shift
 done
 
-if [[ -z "$version" ]]; then
-  version="$(cargo metadata --no-deps --format-version 1 \
-    | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="daily-app"))')"
+cargo_version=$(cargo pkgid -p daily-app | sed -E 's/.*[@#]([0-9][^@#]*)$/\1/')
+version="${DAILY_BUILD_VERSION:-$cargo_version}"
+if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "bundle.sh: not a semver version: $version" >&2
+  exit 2
 fi
-bundle_id="${BUNDLE_ID:-app.daily.desktop}"
-target_dir="${CARGO_TARGET_DIR:-target}"
+bundle_id="${BUNDLE_ID:-dev.wachtelhund.daily}"
+if [[ "$bundle_id" != "dev.wachtelhund.daily" ]]; then
+  echo "bundle.sh: warning: bundle id $bundle_id; the self-updater will refuse this bundle" >&2
+fi
 
-if [[ "$build" == 1 ]]; then
-  cargo build --release -p daily-app
+profile="${DAILY_BUNDLE_PROFILE:-release}"
+target_dir="${CARGO_TARGET_DIR:-target}"
+if [[ "$profile" == "release" ]]; then
+  [[ "$build" == 1 ]] && cargo build --release -p daily-app >&2
+  bin="$target_dir/release/daily"
+else
+  [[ "$build" == 1 ]] && cargo build -p daily-app >&2
+  bin="$target_dir/debug/daily"
 fi
-bin="$target_dir/release/daily"
-[[ -x "$bin" ]] || { echo "missing $bin (build first or drop --no-build)" >&2; exit 1; }
+[[ -x "$bin" ]] || { echo "bundle.sh: missing $bin (build first or drop --no-build)" >&2; exit 1; }
+
+built=$("$bin" --version | awk '{print $2}')
+if [[ "$built" != "$version" ]]; then
+  echo "bundle.sh: binary reports $built, expected $version" >&2
+  exit 1
+fi
 
 app="$out_dir/Daily.app"
 rm -rf "$app"
@@ -59,8 +83,9 @@ sed -e "s/@NAME@/Daily/g" \
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint -s "$app/Contents/Info.plist"
 
-codesign --force --sign - --timestamp=none --identifier "$bundle_id" "$app"
-codesign --verify --strict "$app"
+# Ad-hoc signature: no identity, no keys.
+codesign --force --sign - --timestamp=none --identifier "$bundle_id" "$app" >&2
+codesign --verify --strict "$app" >&2
 
 echo "bundled Daily $version ($bundle_id)" >&2
 echo "$app"

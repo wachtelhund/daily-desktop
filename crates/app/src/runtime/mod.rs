@@ -162,7 +162,7 @@ pub fn start() -> Handles {
     if !bench {
         let bus = bus_tx.clone();
         let state = update_state.clone();
-        spawn("daily-update", move || update::run(&upd_rx, &state, &bus));
+        spawn("daily-update", move || update::run(upd_rx, &state, &bus));
     }
     {
         let handles = handles.clone();

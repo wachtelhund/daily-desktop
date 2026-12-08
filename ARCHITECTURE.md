@@ -63,7 +63,7 @@ never depend on each other or on `store`.
 | ai | `crates/ai/src/lib.rs` | extend `ClaudeCli` (`prioritize`, `draft_reply`, `brief`) | Every call bounded by `timeout`. Cache results by content hash in `store`. |
 | store | `crates/store/src/lib.rs` | `Store` API (`load_snapshot`, `put_*`, `source_statuses`, kv) | Add migrations by appending to `MIGRATIONS`; never edit an old one. |
 | agentlink | `crates/agentlink/src/lib.rs` | `Request` / `Response`, `ControlHandler`, `handshake` | New commands are new `Request` variants, handled in `app/src/runtime/control.rs`. |
-| updater | `crates/updater/src/lib.rs` | `UpdateSource` (`latest`, `download`), `install`, `rollback`, `scripts/release.sh` | Owned by the `daily-update` agent. |
+| updater | `crates/updater/src/*.rs` | `UpdateSource` (`latest`, `download`), `Updater`, stage/swap/rollback, watchdog, `scripts/{bundle,release,update-e2e}.sh` | Owned by the `daily-update` agent. |
 | app | `crates/app/src/{ui,runtime,theme,main}.rs` | integration (lead) | UI pages, wiring, CLI. |
 
 All trait methods are **blocking** and are called only from worker threads.
@@ -81,7 +81,8 @@ main thread (iced event loop, UI only)
 daily-sync          owns a Store; sync scheduler: each SyncTask on its own interval
                     (mail 2 min, calendar on EventKit change or 5 min, github 5 min, ai when inputs change)
                     or on request; requests are coalesced
-daily-update        writes the health marker, checks releases, then every 30 min / on request
+daily-update        writes the health marker, checks + stages releases, then every 30 min /
+                    on request; install = swap, start watchdog, exit
 daily-control-init  opens a Store, binds the unix socket (~/.daily/daily.sock); one short thread per connection
 daily-bus           bridges the std mpsc Bus channel into the iced subscription stream
 child processes     gh / claude / osascript / curl via core::process::run (hard timeout)
@@ -374,32 +375,52 @@ Rules:
 
 ## Self-update (milestone 1)
 
-Owned by the `daily-update` agent. The scaffold provides the crate, the trait, the CLI surface and the UI
-indicator.
+Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sources/verify, `local.rs`,
+`install.rs`, `health.rs`, `worker.rs`) and `scripts/{bundle,release,update-e2e}.sh`.
 
-- **Releases**: `scripts/release.sh <version>` (to be written by daily-update) builds the release, bundles
-  `Daily.app` (ad-hoc codesign) and zips it as `Daily-<ver>-macos.zip`. It also writes `….zip.sha256` and,
-  if feasible, a detached minisign/ed25519 signature; the signing key is kept locally and never committed.
-  The operator publishes these with `gh release create vX.Y.Z` on the public repo.
-- **Check**: in a background thread, 2 s after launch (after the first frame), then every 30 minutes and on
-  `daily update check`. It calls `GET https://api.github.com/repos/<repo>/releases/latest` over plain HTTPS
-  with no auth and no tokens, using the system `curl` with `--proto =https` and a timeout. The release
-  version is compared as semver against the build version (`CARGO_PKG_VERSION`). A 404 means "no release
-  yet".
-- **Install**: download → verify the SHA256 (and the signature if present) → unpack next to the install →
-  atomically swap by rename (`Daily.app` → `Daily.app.previous`, staged → `Daily.app`) → relaunch. Asset names
-  are reduced to a bare file name, so they cannot write outside the staging directory.
-- **UI**: a small pill with a soft cyan glow in the header: "Ny version vX" or "Uppdatering redo vX" with a
-  "Starta om" action. It never blocks the UI. Auto-restart when idle happens only if enabled.
-- **Rollback**: the previous bundle is kept. Once startup succeeds, the app writes
-  `healthy-version` in the data directory. If the new version writes no marker within `HEALTH_GRACE` (20 s), or
-  crash-loops, the previous bundle is restored. `daily update rollback` does the same on demand.
-- **Control**: `daily update check|install|status|rollback`, plus `update` in `daily status`.
-- **Status today**: `Version`, `UpdateSource`, `GithubReleases` (`latest`/`download`), `check`, `verify_sha256`
-  and the health marker are implemented and tested. `install`, `rollback`, `release.sh` and the launcher-side
-  rollback watchdog are stubs for daily-update.
-- **Acceptance**: on the mini, release v0.0.1, install it, publish v0.0.2, and confirm that v0.0.1 updates
-  itself to v0.0.2.
+- **Bundle**: `scripts/bundle.sh [--out DIR] [--no-build] [--version X]` builds the binary and writes
+  `Daily.app` from `packaging/Info.plist.in` (bundle id `dev.wachtelhund.daily`, which the updater requires;
+  version from Cargo or `DAILY_BUILD_VERSION`; Calendar/Apple Events usage descriptions), then signs it ad
+  hoc (`codesign -s -`). Other agents add Info.plist keys to the template only.
+- **Releases**: `scripts/release.sh <version>` bumps nothing: the version must equal the Cargo workspace
+  version (or be passed explicitly as `DAILY_BUILD_VERSION`, which is compiled in). It bundles, zips with
+  `ditto` to `dist/Daily-<ver>-aarch64.zip`, writes `….zip.sha256`, signs with minisign when
+  `DAILY_MINISIGN_KEY` points at a key kept outside the repo, and prints the `gh release create` command for
+  the operator.
+- **Check**: the `daily-update` thread starts after the first frame, writes the health marker, checks
+  `GET https://api.github.com/repos/<repo>/releases/latest` (no auth; system `curl`, `--proto =https`,
+  timeouts; 404 = no release), then every 30 min or on request. Semver against `CURRENT_VERSION`. A version
+  that was rolled back is never offered again (newer ones are). `DAILY_UPDATE_DIR=<dir>` swaps in a local
+  release directory (`LocalDirSource`, used by tests and the e2e).
+- **Stage**: when the build runs from an installed bundle (or `DAILY_INSTALL_PATH` is set) a newer release is
+  downloaded to `<data>/updates/<ver>/`, verified (SHA256; minisign required when the build has
+  `DAILY_UPDATE_PUBKEY`), unpacked with `ditto` to `.Daily.app.staged/` next to the install, and checked
+  (one `.app`, no symlinks, bundle id, version = release). State `ready`; nothing in the install changed. A
+  `cargo run` build only reports `available`.
+- **Install** ("Starta om" or `daily update install`): rename `Daily.app` → `Daily.app.previous`, staged →
+  `Daily.app` (same directory, so atomic; the first rename is undone if the second fails). The install is
+  recorded as pending in `<data>/update-state.json`. The previous binary is started detached as the
+  **watchdog** (`daily __update-watchdog`), the app exits, the watchdog launches the new bundle with `open -n`
+  and waits `HEALTH_GRACE` (20 s, `DAILY_HEALTH_GRACE_SECS`) for `healthy-version` = new version.
+- **Rollback**: no marker in time → the watchdog stops the new process, swaps `Daily.app` and
+  `Daily.app.previous` back and launches the restored version. A **startup guard** (first thing on every GUI
+  launch, one small file) rolls back a pending version that starts more than 3 times without getting healthy.
+  `daily update rollback` does the same swap on demand. Both versions are always kept.
+- **Install location**: `DAILY_INSTALL_PATH`, else the bundle the binary runs from, else
+  `~/Applications/Daily.app`. Auto-restart into a staged update after 10 idle minutes only with
+  `DAILY_UPDATE_AUTO_RESTART=1`.
+- **UI**: `Bus::Update(UpdateState)` (`checking`, `up_to_date`, `available`, `downloading`, `ready`,
+  `installing`, `rolled_back`, `failed`). The header pill shows "Ny version vX" / "Uppdatering redo vX" with
+  "Starta om".
+- **Control**: `daily update check|install|status|rollback` talks to the running app; with no app listening
+  it works directly (install/rollback without relaunch). `status` includes installed/previous versions,
+  pending install, health marker and skipped version.
+- **Tests / e2e**: unit tests use fabricated bundles in temp dirs (version compare, checksum failure, bundle
+  checks, swap, rollback, watchdog without marker, crash loop). `scripts/update-e2e.sh [--fast] [--gui]`
+  builds v0.0.1 and v0.0.2 and runs the whole flow against a local release directory in a temp dir;
+  `--gui` also lets a running v0.0.1 update itself to a healthy v0.0.2.
+- **Acceptance** (operator): on the mini, release v0.0.1, install it, publish v0.0.2, and confirm that v0.0.1
+  updates itself to v0.0.2.
 
 ## Secrets and the public repo
 

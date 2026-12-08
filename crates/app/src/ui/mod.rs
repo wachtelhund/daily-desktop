@@ -775,6 +775,20 @@ fn load_mail() -> Task<Message> {
 }
 
 fn update(app: &mut App, msg: Message) -> Task<Message> {
+    // Idle tracking for the opt-in auto-restart into a staged update.
+    if !matches!(
+        msg,
+        Message::Bus(_)
+            | Message::Tick
+            | Message::Drawn
+            | Message::BenchFrame(_)
+            | Message::Handshake(_)
+            | Message::AgentOpened(..)
+            | Message::MailLoaded(_)
+            | Message::MailBody(..)
+    ) {
+        runtime::update::note_user_input();
+    }
     let before = app.page;
     let task = app.update(msg);
     if app.page == Page::Mail && before != Page::Mail {

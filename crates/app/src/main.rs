@@ -18,6 +18,14 @@ fn main() -> ExitCode {
     startup::begin();
     let mut args = cli::Cli::parse();
     let Some(cmd) = args.cmd.take() else {
+        // Crash-loop guard for a freshly installed update (one small file).
+        let updater = daily_updater::Updater::from_env(daily_store::data_dir());
+        if let daily_updater::GuardOutcome::RolledBack { .. } =
+            daily_updater::startup_guard(&updater.cfg, &updater.current)
+        {
+            let _ = daily_updater::health::launch(&updater.cfg.install_path);
+            return ExitCode::FAILURE;
+        }
         startup::set_bench(args.bench_startup);
         startup::set_bench_scroll(args.bench_scroll);
         return match ui::run() {
