@@ -31,24 +31,6 @@ fn advance(c: char, mono: bool) -> f32 {
 }
 
 /// `s` cut to fit `max_w` px at `size` (single line), ending in "…" when cut.
-/// "Act": open the prompt box for this item ("Tell <agent> what to do…").
-pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
-    iced::widget::button(
-        iced::widget::row![
-            iced::widget::text("›").size(size::SMALL).color(color::CYAN),
-            iced::widget::text("Act")
-                .size(size::SMALL)
-                .font(theme::SANS_SEMIBOLD)
-        ]
-        .spacing(space::XS)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([space::XXS + space::XXS, space::MD])
-    .style(theme::chip(false))
-    .on_press(on_press)
-    .into()
-}
-
 pub fn ellipsize(s: &str, max_w: f32, size: f32, font: Font) -> Cow<'_, str> {
     let mono = font.family == theme::MONO.family;
     let bold = matches!(

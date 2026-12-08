@@ -118,7 +118,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                     a.sel_mail.clone().unwrap_or_default(),
                     Ok(demo::mail_body()),
                 ));
-                let _ = a.update(Message::ActFor(Sel::Mail(0)));
+                let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Mail(0))));
             }),
         ),
         (

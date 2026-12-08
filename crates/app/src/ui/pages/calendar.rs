@@ -620,7 +620,9 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
         c = c.push(muted("This already happened."));
     }
     let mut actions = row![
-        super::act_button(Message::ActFor(Sel::Event(i as u32))),
+        crate::ui::fix::act_button(Message::ActFor(crate::ui::FixSubject::Item(Sel::Event(
+            i as u32
+        )))),
         crate::ui::fix::button(Message::FixFor(crate::ui::FixSubject::Item(Sel::Event(
             i as u32
         )))),

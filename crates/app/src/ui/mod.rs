@@ -323,8 +323,6 @@ pub enum Message {
     MailBody(String, Result<String, String>),
     DraftEdit(text_editor::Action),
     CopyDraft,
-    /// "Act": tell the agent what to do with an item (prompt box, item attached).
-    ActFor(Sel),
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
     /// `u` / button: mark the open mail unread (locally now, agent queued).
@@ -1352,14 +1350,6 @@ impl App {
             Message::CloseModal => self.close_modal(),
 
             Message::AiFor(s) => return self.open_ai(Some(s)),
-            Message::ActFor(s) => {
-                // The general request: a free prompt about this item.
-                let t = self.open_ai(Some(s));
-                if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                    sheet.set_mode(ai_sheet::Mode::Plan);
-                }
-                return t;
-            }
             Message::AiMode(m) => {
                 if let Some(Modal::Ai(sheet)) = &mut self.modal {
                     sheet.set_mode(m);
@@ -1855,17 +1845,6 @@ mod tests {
         assert!(a.draft_req.is_none());
         assert_eq!(a.draft_source, DraftSource::Agent);
         assert!(a.draft.text().starts_with("Hej Anna"));
-    }
-
-    #[test]
-    fn act_opens_the_prompt_box_for_the_item_in_plan_mode() {
-        let mut a = app();
-        // Fixture mail 2 needs a reply, yet Act is the general prompt, not a draft.
-        let _ = a.update(Message::ActFor(Sel::Mail(1)));
-        let Some(Modal::Ai(sheet)) = &a.modal else {
-            panic!("no sheet")
-        };
-        assert_eq!(sheet.mode, ai_sheet::Mode::Plan);
     }
 
     #[test]

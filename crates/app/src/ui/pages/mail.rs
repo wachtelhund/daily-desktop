@@ -470,7 +470,9 @@ fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
         .spacing(space::SM)
         .align_y(Alignment::Start);
     if let Some(i) = selected(app) {
-        tags = tags.push(super::act_button(Message::ActFor(Sel::Mail(i as u32))));
+        tags = tags.push(crate::ui::fix::act_button(Message::ActFor(
+            crate::ui::FixSubject::Item(Sel::Mail(i as u32)),
+        )));
     }
     if !m.unread {
         tags = tags.push(
@@ -778,7 +780,9 @@ fn draft_section(app: &App, i: usize) -> Element<'_, Message> {
                 (!app.draft.is_empty()).then_some(Message::CopyDraft)
             ),
             iced::widget::space::horizontal(),
-            super::act_button(Message::ActFor(Sel::Mail(i as u32))),
+            crate::ui::fix::act_button(Message::ActFor(crate::ui::FixSubject::Item(Sel::Mail(
+                i as u32
+            )))),
             crate::ui::fix::button(Message::FixFor(FixSubject::Item(Sel::Mail(i as u32)))),
             crate::ui::widgets::primary(ask, (!drafting).then_some(Message::AgentDraft)),
         ]
