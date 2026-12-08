@@ -2,6 +2,10 @@
 # Render every screen headlessly with demo data to PNGs in snap/ (gitignored).
 #   scripts/snap.sh                    all screens -> snap/<screen>.png + INDEX.md
 #   SNAP_ONLY=overview,mail scripts/snap.sh
+#   scripts/snap.sh --long             long-text / HTML-entity stress fixtures -> snap/<screen>-long.png
+#   scripts/snap.sh --sizes [LIST]     every screen, demo + long fixtures, at each window size
+#                                      (default 900x600,1100x700,1440x900,1920x1080)
+#                                      -> snap/<screen>[-long]@WxH.png
 #   scripts/snap.sh --frames           animations as frame sequences at fixed
 #                                      timestamps -> snap/anim-<name>-NN.png,
 #                                      contact sheets anim-<name>-sheet.png, ANIM.md
@@ -22,6 +26,14 @@ run() {
 case "${1:-}" in
   "")
     run ui::snap::snap_all
+    echo "index: $SNAP_DIR/INDEX.md"
+    ;;
+  --long)
+    SNAP_SETS=long run ui::snap::snap_all
+    echo "index: $SNAP_DIR/INDEX.md"
+    ;;
+  --sizes)
+    SNAP_SIZES="${2:-900x600,1100x700,1440x900,1920x1080}" SNAP_SETS=demo,long run ui::snap::snap_all
     echo "index: $SNAP_DIR/INDEX.md"
     ;;
   --frames|--video)
@@ -48,7 +60,7 @@ case "${1:-}" in
     rm -rf "$home"
     ;;
   *)
-    echo "usage: scripts/snap.sh [--frames|--video|--bench-anim]" >&2
+    echo "usage: scripts/snap.sh [--long|--sizes [LIST]|--frames|--video|--bench-anim]" >&2
     exit 2
     ;;
 esac

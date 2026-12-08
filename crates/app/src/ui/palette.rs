@@ -36,7 +36,8 @@ fn glyph(e: &Entry) -> (&'static str, Color) {
     }
 }
 
-/// `s` split into spans, with the fuzzy-matched characters lit in cyan.
+/// `s` split into spans, with the fuzzy-matched characters lit in cyan;
+/// one line, ending in "…" when it does not fit the row.
 fn highlighted<'a>(s: &'a str, query: &str, base: Color, size_px: f32) -> Element<'a, Message> {
     let q = query.trim().to_lowercase();
     let hits = if q.is_empty() {
@@ -44,27 +45,38 @@ fn highlighted<'a>(s: &'a str, query: &str, base: Color, size_px: f32) -> Elemen
     } else {
         fuzzy::positions(&q, s)
     };
-    let mut spans: Vec<Span<'a, (), Font>> = Vec::with_capacity(hits.len() * 2 + 1);
-    let mut run_start = 0usize;
-    let mut run_lit = false;
-    for (ci, (bi, _)) in s.char_indices().enumerate() {
-        let lit = hits.contains(&ci);
-        if lit != run_lit && bi > run_start {
-            spans.push(span_of(&s[run_start..bi], run_lit, base));
-            run_start = bi;
-        }
-        run_lit = lit;
-    }
-    if run_start < s.len() {
-        spans.push(span_of(&s[run_start..], run_lit, base));
-    }
-    rich_text(spans)
-        .size(size_px)
-        .wrapping(text::Wrapping::None)
-        .into()
+    container(
+        iced::widget::responsive(move |area| {
+            let max = super::widgets::chars_for(area.width, size_px, false);
+            let shown = super::widgets::ellipsize(s, max);
+            let shown: &str = &shown;
+            let mut spans: Vec<Span<'a, (), Font>> = Vec::with_capacity(hits.len() * 2 + 1);
+            let mut run_start = 0usize;
+            let mut run_lit = false;
+            for (ci, (bi, _)) in shown.char_indices().enumerate() {
+                let lit = hits.contains(&ci);
+                if lit != run_lit && bi > run_start {
+                    spans.push(span_of(shown[run_start..bi].to_owned(), run_lit, base));
+                    run_start = bi;
+                }
+                run_lit = lit;
+            }
+            if run_start < shown.len() {
+                spans.push(span_of(shown[run_start..].to_owned(), run_lit, base));
+            }
+            rich_text(spans)
+                .size(size_px)
+                .wrapping(text::Wrapping::None)
+                .into()
+        })
+        .height(Length::Fixed((size_px * super::widgets::LINE).ceil())),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()
 }
 
-fn span_of(s: &str, lit: bool, base: Color) -> Span<'_, (), Font> {
+fn span_of<'a>(s: String, lit: bool, base: Color) -> Span<'a, (), Font> {
     let sp = Span::new(s);
     if lit {
         sp.color(color::CYAN).font(theme::SANS_BOLD)

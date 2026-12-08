@@ -10,7 +10,7 @@ use iced::widget::{Space, column, container, stack};
 use iced::{Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
 /// Horizon height as a share of the window.
-const HORIZON: f32 = 0.60;
+pub const HORIZON: f32 = 0.60;
 /// Horizontal grid lines between the horizon and the bottom edge.
 const ROWS: usize = 14;
 /// Vertical lines on each side of the centre.
