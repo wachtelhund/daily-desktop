@@ -74,7 +74,7 @@ pub mod color {
     /// Text on a magenta/cyan fill.
     pub const TEXT_ON_ACCENT: Color = hex(0x0a0414);
 
-    /// Neon magenta: primary action, key accent, "needs you".
+    /// Magenta: primary action, key accent, "needs you".
     pub const MAGENTA: Color = hex(0xff2bd6);
     /// Cyan: numbers, focus, ok/live.
     pub const CYAN: Color = hex(0x00f0ff);
@@ -110,7 +110,7 @@ pub mod layout {
     pub const PALETTE_ROWS: usize = 9;
     /// Width of the leading time/number column in item rows.
     pub const LEAD: f32 = 56.0;
-    /// Diameter of a neon status dot.
+    /// Diameter of a status dot.
     pub const DOT: f32 = 8.0;
     /// Sidebar width.
     pub const SIDEBAR: f32 = 232.0;
@@ -347,7 +347,7 @@ pub fn horizon_floor(_: &Theme) -> container::Style {
     }
 }
 
-/// The horizon line: hot magenta with a wide glow.
+/// The horizon line: a thin magenta line (first run; no glow).
 pub fn horizon_line(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::MAGENTA)),
@@ -381,7 +381,7 @@ pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The boot scanline: bright cyan with a wide glow.
+/// The boot scanline: a thin cyan line (no glow).
 pub fn scanline(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::CYAN)),
@@ -390,7 +390,7 @@ pub fn scanline(_: &Theme) -> container::Style {
     }
 }
 
-/// Decaying neon ring around a streamed-in item; `a` 0..1.
+/// Decaying hairline ring around a streamed-in item; `a` 0..1.
 pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: Border {
@@ -452,7 +452,7 @@ pub fn divider(_: &Theme) -> container::Style {
     }
 }
 
-/// The logo mark: a small magenta tile with a soft glow (key accent).
+/// The logo mark: a small magenta tile.
 pub fn logo_mark(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
@@ -466,7 +466,7 @@ pub fn logo_mark(_: &Theme) -> container::Style {
     }
 }
 
-/// The selected nav item's accent bar: magenta with a tight glow.
+/// The selected nav item's accent bar: one of the two lit accents (flat).
 pub fn accent_bar(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(c)),
@@ -477,7 +477,7 @@ pub fn accent_bar(c: Color) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// Navigation item; the selected one is active: raised fill, bright text
-/// (its glow is the accent bar next to it).
+/// (its accent is the bar next to it).
 pub fn nav_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -532,7 +532,7 @@ pub fn panel_edge(_: &Theme) -> container::Style {
     }
 }
 
-/// Inner layer of a panel. Never glows.
+/// Inner layer of a panel.
 pub fn panel_body(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE)),
@@ -542,7 +542,7 @@ pub fn panel_body(_: &Theme) -> container::Style {
     }
 }
 
-/// Card: surface + hairline border (plain panels). Never glows.
+/// Card: surface + hairline border.
 pub fn card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE)),
@@ -552,7 +552,7 @@ pub fn card(_: &Theme) -> container::Style {
     }
 }
 
-/// Hero card (AI brief): magenta-tinted surface + accent edge. No glow.
+/// Hero card (AI brief): a slightly raised surface, hairline edge.
 pub fn card_accent(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
@@ -602,7 +602,7 @@ pub fn pill(c: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A neon status dot. `filled = false` draws a ring (waiting); `lit` adds the glow.
+/// A status dot. `filled = false` draws a ring (waiting).
 pub fn status_dot(c: Color, filled: bool, _lit: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: filled.then_some(Background::Color(c)),
@@ -680,8 +680,7 @@ pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// The per-item "Fix" button: neon magenta outline; fills and glows on hover.
-/// Next-step checkbox: outlined; filled magenta with a glow when done.
+/// Next-step checkbox: outlined; filled magenta when done.
 pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: done.then_some(Background::Color(color::MAGENTA)),
@@ -730,7 +729,7 @@ pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
 }
 
 /// A clickable list row (mail, PRs, palette results). Selected = violet edge +
-/// soft glow (active element); hover = colour change only.
+/// raised surface (active element); hover = colour change only.
 pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -963,7 +962,7 @@ pub fn glass(r: f32) -> impl Fn(&Theme) -> container::Style {
 
 /// The palette's search field: focused, so it carries the focus ring (a
 /// thin cyan hairline; the one accent besides the selected nav item).
-pub fn input_glow(_: &Theme) -> container::Style {
+pub fn input_focus(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(overlay::FIELD)),
         border: border(alpha(color::CYAN, 0.6), radius::MD),
@@ -1009,7 +1008,7 @@ pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// One proposed action card in the AI sheet (never glows: nothing is active).
+/// One proposed action card in the AI sheet.
 pub fn action_card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE)),
@@ -1029,12 +1028,13 @@ pub fn action_card_dim(_: &Theme) -> container::Style {
     }
 }
 
-/// Update pill by state accent; `glow_on` for the actionable "ready" state.
-pub fn update_pill(c: Color, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
+/// Update pill by state accent; `live` (the actionable "ready" state) gets
+/// the stronger hairline.
+pub fn update_pill(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, 0.10))),
         border: border(
-            alpha(c, if glow_on { tone::EDGE_LIVE } else { tone::EDGE }),
+            alpha(c, if live { tone::EDGE_LIVE } else { tone::EDGE }),
             radius::MD,
         ),
         shadow: Shadow::default(),
@@ -1118,7 +1118,8 @@ pub fn thread_stub(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Fix proposal card: accent hairline in the state colour; `live` glows
+/// Fix proposal card: accent hairline in the state colour; `live` (the agent
+/// is working) uses the stronger hairline.
 /// (the agent is working or an action is running).
 pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -1133,7 +1134,7 @@ pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The agent "working" track and its travelling neon segment.
+/// The agent "working" track and its travelling segment.
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(alpha(color::VIOLET, 0.18))),

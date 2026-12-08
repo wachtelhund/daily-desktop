@@ -276,7 +276,7 @@ fn step_row<'a>(
     r.into()
 }
 
-/// The primary neon "Do it for me" (animated edge) and Act.
+/// The primary "Do it for me" and Act.
 fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(d) = &m.do_it {

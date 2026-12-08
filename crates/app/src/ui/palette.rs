@@ -1,4 +1,4 @@
-//! Command palette (⌘K, `/`): a centered glass panel with a glowing input.
+//! Command palette (⌘K, `/`): a centered panel with a focused input.
 //! Fuzzy results (computed once per keystroke in `update`, never in `view`)
 //! are grouped: Ongoing (matters), Go to, Actions. ↑/↓ move, ↵ runs. Also
 //! the "?" shortcut overlay.
@@ -112,7 +112,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     )
     .padding([space::XS, space::LG])
-    .style(theme::input_glow);
+    .style(theme::input_focus);
 
     let mut list = Column::new().spacing(space::XXS);
     let mut last_group: Option<Group> = None;

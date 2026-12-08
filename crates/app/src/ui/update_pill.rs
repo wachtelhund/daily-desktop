@@ -1,5 +1,5 @@
 //! The small update indicator in the sidebar, one look per updater state.
-//! Only the actionable "ready" state glows; errors use hot orange. Never
+//! Only the actionable "ready" state is emphasised; errors use hot orange. Never
 //! blocks: the restart is a button, the install itself is the updater's job.
 
 use super::Message;
@@ -9,10 +9,10 @@ use daily_updater::UpdateState;
 use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Color, Element, Length};
 
-/// (accent, glow, title, version line, detail, restart button)
+/// (accent, live, title, version line, detail, restart button)
 struct Look {
     c: Color,
-    glow: bool,
+    live: bool,
     title: &'static str,
     version: Option<String>,
     detail: Option<String>,
@@ -20,9 +20,9 @@ struct Look {
 }
 
 fn look(s: &UpdateState) -> Option<Look> {
-    let l = |c, glow, title, version: Option<String>, detail: Option<String>, restart| Look {
+    let l = |c, live, title, version: Option<String>, detail: Option<String>, restart| Look {
         c,
-        glow,
+        live,
         title,
         version,
         detail,
@@ -102,7 +102,7 @@ pub fn view<'a>(s: &UpdateState) -> Option<Element<'a, Message>> {
     let dot = container(iced::widget::space())
         .width(Length::Fixed(layout::DOT))
         .height(Length::Fixed(layout::DOT))
-        .style(theme::status_dot(lk.c, true, lk.glow));
+        .style(theme::status_dot(lk.c, true, lk.live));
     let mut head = row![
         dot,
         text(lk.title).size(size::SMALL).font(theme::SANS_SEMIBOLD)
@@ -139,7 +139,7 @@ pub fn view<'a>(s: &UpdateState) -> Option<Element<'a, Message>> {
         container(c)
             .padding([space::SM, space::MD])
             .width(Length::Fill)
-            .style(theme::update_pill(lk.c, lk.glow))
+            .style(theme::update_pill(lk.c, lk.live))
             .into(),
     )
 }
@@ -174,7 +174,7 @@ mod tests {
             shown,
             [false, true, false, true, true, true, true, true, true]
         );
-        assert!(look(&states[5]).is_some_and(|l| l.restart && l.glow));
+        assert!(look(&states[5]).is_some_and(|l| l.restart && l.live));
         assert!(short(&"x".repeat(200)).chars().count() <= 61);
     }
 }
