@@ -48,6 +48,7 @@ use derived::{Derived, MailFilter, Target};
 use iced::widget::{container, mouse_area, opaque, stack};
 use iced::widget::{operation, text_editor};
 use iced::{Element, Length, Subscription, Task, keyboard};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Decode HTML entities that leak from providers (`&amp;`, `&#39;`,
@@ -209,6 +210,15 @@ pub struct App {
     show_quoted: bool,
     draft: text_editor::Content,
     draft_for: Option<String>,
+    /// Where the editor's draft came from (label above the editor).
+    draft_source: DraftSource,
+    /// The latest `draft_reply` request to the user's agent, if any.
+    draft_req: Option<DraftReq>,
+    /// The user's agent, by name ("your agent" without a config).
+    agent_name: String,
+    /// Local read state set by the user (optimistic), kept over stale
+    /// refreshes until it expires (the agent applies it in the meantime).
+    read_local: HashMap<String, (bool, Instant)>,
 
     // Calendar
     week_start: NaiveDate,
@@ -227,6 +237,29 @@ pub struct App {
 
     ai_seq: u64,
 }
+
+/// Where the reply draft in the editor came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftSource {
+    None,
+    /// The local AI's draft from the insight ("Offline draft").
+    Offline,
+    /// The user's agent answered a `draft_reply` request.
+    Agent,
+}
+
+/// An open `draft_reply` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftReq {
+    pub mail_id: String,
+    pub request_id: String,
+    pub since: Instant,
+    /// `Some` once the agent reported a failure.
+    pub error: Option<String>,
+}
+
+/// Optimistic read state wins over refreshes for this long.
+const READ_LOCAL_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -269,6 +302,15 @@ pub enum Message {
     CopyDraft,
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
+    /// `u` / button: mark the open mail unread (locally now, agent queued).
+    MarkUnread,
+    /// Ask the user's agent to draft a reply to the open mail.
+    AgentDraft,
+    /// The agent answered a `draft_reply` request (`daily ingest agent`).
+    AgentDrafted {
+        request_id: String,
+        result: Result<String, String>,
+    },
     /// A link in a mail body (opened only if https).
     OpenLink(String),
 
@@ -377,6 +419,10 @@ impl App {
             show_quoted: false,
             draft: text_editor::Content::new(),
             draft_for: None,
+            draft_source: DraftSource::None,
+            draft_req: None,
+            agent_name: crate::agent_req::agent_name(),
+            read_local: HashMap::new(),
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
@@ -405,7 +451,8 @@ impl App {
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
         // Ambient motion (grid drift, breathing dots) only on the first-run screen.
-        self.clock.continuous = self.first_run.is_first_run();
+        // ...and while the agent drafts a reply (scanline on the pending card).
+        self.clock.continuous = self.first_run.is_first_run() || self.draft_pending().is_some();
     }
 
     /// Progress of the page's view transition.
@@ -421,7 +468,73 @@ impl App {
 
     fn rebuild(&mut self) {
         decode_snapshot(&mut self.snap);
+        self.apply_read_local();
         self.derived = Derived::build(&self.snap, self.now, self.week_start);
+    }
+
+    /// Re-apply the user's own read/unread choices over (possibly stale)
+    /// refreshed mail, dropping expired ones.
+    fn apply_read_local(&mut self) {
+        if self.read_local.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        self.read_local
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < READ_LOCAL_TTL);
+        for m in &mut self.snap.mail {
+            if let Some(&(read, _)) = self.read_local.get(&m.id) {
+                m.unread = !read;
+            }
+        }
+    }
+
+    /// Set a mail's read state now and queue the matching request for the agent.
+    fn set_read(&mut self, id: &str, read: bool) {
+        let Some(m) = self.snap.mail.iter_mut().find(|m| m.id == id) else {
+            return;
+        };
+        if m.unread != read {
+            return;
+        }
+        m.unread = !read;
+        self.read_local
+            .insert(id.to_owned(), (read, Instant::now()));
+        let ids = vec![id.to_owned()];
+        crate::agent_req::request(if read {
+            crate::agent_req::Req::MarkRead(ids)
+        } else {
+            crate::agent_req::Req::MarkUnread(ids)
+        });
+        self.rebuild();
+    }
+
+    /// Ask the user's agent for a reply draft to the open mail.
+    fn request_draft(&mut self) {
+        let Some(m) = self
+            .sel_mail
+            .as_deref()
+            .and_then(|id| self.snap.mail.iter().find(|m| m.id == id))
+        else {
+            return;
+        };
+        let request_id = crate::agent_req::request(crate::agent_req::Req::DraftReply {
+            mail_id: m.id.clone(),
+            thread_id: m.thread_id.clone(),
+            instruction: None,
+        });
+        self.draft_req = Some(DraftReq {
+            mail_id: m.id.clone(),
+            request_id,
+            since: Instant::now(),
+            error: None,
+        });
+    }
+
+    /// A draft request for the open mail that is still waiting.
+    pub fn draft_pending(&self) -> Option<&DraftReq> {
+        self.draft_req
+            .as_ref()
+            .filter(|d| d.error.is_none() && self.sel_mail.as_deref() == Some(d.mail_id.as_str()))
     }
 
     fn item_ref(&self, s: Sel) -> Option<ItemRef> {
@@ -488,9 +601,16 @@ impl App {
                     .insight
                     .and_then(|x| self.snap.insights[x as usize].draft.as_deref())
                     .unwrap_or("");
+                self.draft_source = if draft.trim().is_empty() {
+                    DraftSource::None
+                } else {
+                    DraftSource::Offline
+                };
                 self.draft =
                     text_editor::Content::with_text(&daily_core::text::decode_entities(draft));
                 self.draft_for = Some(id.clone());
+                // Opening a mail reads it: instantly here, queued for the agent.
+                self.set_read(&id, true);
                 self.mail_body = None;
                 self.mail_render = None;
                 self.show_quoted = false;
@@ -738,6 +858,8 @@ impl App {
                 }))
             }
             A::PrevWeek | A::NextWeek => Task::none(),
+            A::MarkUnread if self.page == Page::Mail => self.update(Message::MarkUnread),
+            A::MarkUnread => Task::none(),
         }
     }
 
@@ -755,6 +877,26 @@ impl App {
             Message::Navigate(p) => self.page = p,
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
+                if let SyncEvent::AgentResult(res) = &e
+                    && res.kind == daily_core::AgentKind::DraftReply
+                    && res.status.is_final()
+                {
+                    let result = if res.status.is_failure() {
+                        Err(res
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "The agent could not draft a reply.".into()))
+                    } else {
+                        res.draft
+                            .clone()
+                            .filter(|d| !d.trim().is_empty())
+                            .ok_or_else(|| "The agent sent no draft.".into())
+                    };
+                    let _ = self.update(Message::AgentDrafted {
+                        request_id: res.request_id.clone(),
+                        result,
+                    });
+                }
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
@@ -899,6 +1041,34 @@ impl App {
             }
             Message::DraftEdit(a) => self.draft.perform(a),
             Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
+            Message::MarkUnread => {
+                if let Some(id) = self.sel_mail.clone() {
+                    self.set_read(&id, false);
+                }
+            }
+            Message::AgentDraft => self.request_draft(),
+            Message::AgentDrafted { request_id, result } => {
+                let Some(req) = self
+                    .draft_req
+                    .as_mut()
+                    .filter(|d| d.request_id == request_id)
+                else {
+                    // Not ours (or superseded by a newer request).
+                    return Task::none();
+                };
+                match result {
+                    Ok(text) => {
+                        if self.draft_for.as_deref() == Some(req.mail_id.as_str()) {
+                            self.draft = text_editor::Content::with_text(
+                                &daily_core::text::decode_entities(&text),
+                            );
+                            self.draft_source = DraftSource::Agent;
+                        }
+                        self.draft_req = None;
+                    }
+                    Err(e) => req.error = Some(e),
+                }
+            }
             Message::OpenLink(u) => jobs::open_url(&u),
             Message::CopyDraft => {
                 let t = self.draft.text();
