@@ -203,7 +203,7 @@ pub fn long_snapshot() -> Snapshot {
         p.repo = repos[n % 2].to_owned();
         p.id = format!("{}#{}", p.repo, p.number);
         p.title = format!(
-            "{} and make the retry/backoff policy configurable per tenant with sane defaults",
+            "{} &amp; make the retry/backoff policy configurable per &lt;tenant&gt; with sane defaults",
             p.title
         );
         p.author = format!("{}-with-a-very-long-handle", p.author);
@@ -212,7 +212,7 @@ pub fn long_snapshot() -> Snapshot {
         x.repo = repos[n % 2].to_owned();
         x.id = format!("{}#{}", x.repo, x.number);
         x.title = format!(
-            "{}: reproducible on large mailboxes after the overnight sync window",
+            "{}: it&#39;s reproducible on large mailboxes after the overnight sync window",
             x.title
         );
         x.labels = vec![

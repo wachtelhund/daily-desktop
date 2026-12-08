@@ -10,6 +10,14 @@ use std::borrow::Cow;
 pub const SANS_EM: f32 = 0.56;
 pub const MONO_EM: f32 = 0.6;
 
+/// HTML entities decoded (data may arrive raw), then [`fit`].
+pub fn fit_decoded(s: &str, width: f32, size: f32, em: f32) -> Cow<'_, str> {
+    match daily_core::text::decode_entities(s) {
+        Cow::Borrowed(b) => fit(b, width, size, em),
+        Cow::Owned(o) => Cow::Owned(fit(&o, width, size, em).into_owned()),
+    }
+}
+
 /// `s` shortened with "…" so it fits `width` px at `size` px (`em` per glyph).
 pub fn fit(s: &str, width: f32, size: f32, em: f32) -> Cow<'_, str> {
     let max = (width / (size * em)).floor().max(1.0) as usize;
@@ -47,6 +55,14 @@ mod tests {
         let f = fit(s, 150.0, 15.0, SANS_EM);
         assert!(f.ends_with('…'));
         assert!(f.chars().count() as f32 * 15.0 * SANS_EM <= 150.0 + 15.0 * SANS_EM);
+    }
+
+    #[test]
+    fn entities_are_decoded_before_fitting() {
+        assert_eq!(
+            fit_decoded("Fix &lt;Row&gt; &amp; it&#39;s", 400.0, 15.0, SANS_EM),
+            "Fix <Row> & it's"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ use super::textfit;
 use super::widgets::{ai_button, ghost, mono, muted};
 use super::{App, Message, Sel};
 use crate::theme::{self, color, layout, overlay, size, space};
+use daily_core::text::decode_entities as decode;
 use daily_core::{CiState, ItemRef, PrRole, PullRequest, SourceKind};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
@@ -192,7 +193,7 @@ impl Geo {
 }
 
 fn fitted<'a>(s: &'a str, w: f32, px: f32) -> text::Text<'a> {
-    text(textfit::fit(s, w, px, textfit::SANS_EM)).size(px)
+    text(textfit::fit_decoded(s, w, px, textfit::SANS_EM)).size(px)
 }
 
 fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
@@ -212,7 +213,10 @@ fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
     let meta = row![
         fitted(&p.author, author_w, size::SMALL).color(color::TEXT_MUTED),
         mono("·").size(size::SMALL).color(color::TEXT_MUTED),
-        mono(updated).size(size::SMALL).color(color::TEXT_MUTED),
+        mono(updated)
+            .size(size::SMALL)
+            .color(color::TEXT_MUTED)
+            .wrapping(text::Wrapping::None),
     ]
     .spacing(space::XS);
     let mut body = row![
@@ -272,7 +276,7 @@ fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
     if g.ci_text {
         for l in x.labels.iter().take(2) {
             labels = labels.push(chip(
-                textfit::fit(l, CI_W / 2.0 - space::LG, size::CAPTION, textfit::SANS_EM),
+                textfit::fit_decoded(l, CI_W / 2.0 - space::LG, size::CAPTION, textfit::SANS_EM),
                 label_color(l),
             ));
         }
@@ -286,14 +290,26 @@ fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
         container(
             column![
                 fitted(&x.title, g.title_w, size::BODY).wrapping(text::Wrapping::None),
-                row![
-                    text("Assigned to you")
-                        .size(size::SMALL)
-                        .color(color::TEXT_MUTED),
-                    mono("·").size(size::SMALL).color(color::TEXT_MUTED),
-                    mono(&r.updated).size(size::SMALL).color(color::TEXT_MUTED),
-                ]
-                .spacing(space::XS)
+                {
+                    let mut meta = row![].spacing(space::XS);
+                    // Narrow: the time alone; the tab already says "assigned".
+                    if g.title_w >= 260.0 {
+                        meta = meta
+                            .push(
+                                text("Assigned to you")
+                                    .size(size::SMALL)
+                                    .color(color::TEXT_MUTED)
+                                    .wrapping(text::Wrapping::None),
+                            )
+                            .push(mono("·").size(size::SMALL).color(color::TEXT_MUTED));
+                    }
+                    meta.push(
+                        mono(&r.updated)
+                            .size(size::SMALL)
+                            .color(color::TEXT_MUTED)
+                            .wrapping(text::Wrapping::None),
+                    )
+                }
             ]
             .spacing(space::XXS),
         )
@@ -484,7 +500,11 @@ fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
             let (chip_label, chip_color) = review_chip(p);
             c = c
                 .push(small_caps("PULL REQUEST"))
-                .push(text(&p.title).size(size::TITLE).font(theme::SANS_BOLD))
+                .push(
+                    text(decode(&p.title))
+                        .size(size::TITLE)
+                        .font(theme::SANS_BOLD),
+                )
                 .push(
                     mono(textfit::fit_owned(
                         format!("{}#{}", p.repo, p.number),
@@ -537,7 +557,11 @@ fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
             }
             c = c
                 .push(small_caps("ISSUE"))
-                .push(text(&x.title).size(size::TITLE).font(theme::SANS_BOLD))
+                .push(
+                    text(decode(&x.title))
+                        .size(size::TITLE)
+                        .font(theme::SANS_BOLD),
+                )
                 .push(
                     mono(textfit::fit_owned(
                         format!("{}#{}", x.repo, x.number),
