@@ -380,7 +380,7 @@ fn para_view(p: &[Seg], c: iced::Color) -> Element<'_, Message> {
 }
 
 /// The rendered body: paragraphs, dimmed signature, collapsible quotes.
-fn rendered_body(r: &Rendered, show_quoted: bool) -> Element<'_, Message> {
+pub(crate) fn rendered_body(r: &Rendered, show_quoted: bool) -> Element<'_, Message> {
     let mut c = Column::new().spacing(space::MD).width(Length::Fill);
     for p in &r.main {
         c = c.push(para_view(p, color::TEXT));

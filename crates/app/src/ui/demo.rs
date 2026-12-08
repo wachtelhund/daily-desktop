@@ -698,6 +698,39 @@ fn arc() -> Vec<daily_core::ArcItem> {
     v
 }
 
+/// Long-text worst cases for the Ongoing cards.
+fn long_matters() -> Vec<daily_core::matters::Matter> {
+    let mut v = matters();
+    // [0] Northwind contract (blocked): long title, status, blocking, steps, entities.
+    if let Some(m) = v.first_mut() {
+        m.title = "Northwind pilot contract &amp; data-retention addendum &#39;v7&#39;: final redlines, annex B sub-processors and the October DPA re-check".into();
+        m.status = format!(
+            "Legal at {LONG_NAME} is waiting on your call on clause 7.2 (data retention) &ndash; and on the &lt;annex B&gt; sub-processor list &ndash; before they can send the countersigned version back on Monday."
+        );
+        m.blocking = Some("Your decision on 90-day telemetry retention, deletion on request within 30 days, and whether derived analytics count as personal data".into());
+        m.phase = Some("Contract, second round of redlines after the DPA review".into());
+        if let Some(st) = m.next_steps.first_mut() {
+            st.text = format!(
+                "Decide on 90-day retention for raw telemetry &amp; tell {LONG_NAME} whether backups are in scope"
+            );
+        }
+        for src in &mut m.sources {
+            src.label = format!("{} &ndash; {LONG_NAME}", src.label);
+        }
+    }
+    // [1] Harbor Street grid (waiting): long waiting-on line.
+    if let Some(m) = v.get_mut(1) {
+        m.waiting_on = Some(format!(
+            "{LONG_NAME}, Westbrook Grid distribution system operator, connection desk"
+        ));
+    }
+    // [2] App release (blocked): long blocking line.
+    if let Some(m) = v.get_mut(2) {
+        m.blocking = Some("App review rejected build 2.4.1 twice: the login screen needs a working demo account and the privacy label must list crash diagnostics".into());
+    }
+    v
+}
+
 fn base_snapshot() -> Snapshot {
     Snapshot {
         setup_complete: true,
@@ -709,7 +742,7 @@ fn base_snapshot() -> Snapshot {
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
         arc: arc(),
-        matters: Vec::new(),
+        matters: matters(),
     }
 }
 
@@ -732,6 +765,7 @@ pub fn long_snapshot() -> Snapshot {
         "Re: Re: Re: Q1 roadmap review &ndash; can we move the sync-engine work ahead of the billing revamp &amp; the &#x27;quick wins&#x27; list?",
         "Invoice #4471 for November hosting is overdue (&amp;lt;b&amp;gt;second reminder&amp;lt;/b&amp;gt;) &mdash; action required",
     ];
+    s.matters = long_matters();
     if let Some(a) = s.arc.first_mut() {
         a.name = "Hillside 12 &amp; Hillside 14 combined battery, solar and heat-pump retrofit &ndash; phase&nbsp;two".to_owned();
         a.next_step = Some(format!(
@@ -844,4 +878,210 @@ pub fn agent_draft() -> String {
         d.push_str("\n\nP.S. &lt;Region two &amp;amp; three&gt; pricing: yes, same as the pilot &ndash; for the first twelve months, then the standard list price applies unless we agree otherwise.");
     }
     d
+}
+
+/// Fabricated matters in the `daily ingest matters` wire format (brief v0.4.0).
+pub const MATTERS_JSON: &str = include_str!("../../fixtures/matters.json");
+/// Fabricated agent activity (requests with human titles and states).
+pub const ACTIVITY_JSON: &str = include_str!("../../fixtures/activity.json");
+
+/// The fixtures' "now"; their times move by (demo now - this).
+const FIXTURE_NOW: &str = "2026-12-08T08:00:00Z";
+
+fn fixture_shift() -> Duration {
+    let base = DateTime::parse_from_rfc3339(FIXTURE_NOW).expect("valid");
+    now().with_timezone(&Utc) - base.with_timezone(&Utc)
+}
+
+fn shift_time(v: &mut serde_json::Value, key: &str, by: Duration) {
+    if let Some(t) = v[key]
+        .as_str()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+    {
+        v[key] = serde_json::Value::String((t.with_timezone(&Utc) + by).to_rfc3339());
+    }
+}
+
+/// The demo matters (agent-ordered), from [`MATTERS_JSON`]: wire `progress`
+/// (0..1) and `due` (date or time) mapped onto the stored fields, times moved
+/// to the demo day.
+pub fn matters() -> Vec<daily_core::matters::Matter> {
+    let doc: serde_json::Value = serde_json::from_str(MATTERS_JSON).expect("fixture parses");
+    let by = fixture_shift();
+    let mut out: Vec<daily_core::matters::Matter> = doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if let Some(p) = m.get("progress").and_then(serde_json::Value::as_f64) {
+                m["progress_permille"] = ((p * 1000.0).round() as u16).into();
+            }
+            if let Some(o) = m.as_object_mut() {
+                o.remove("progress");
+            }
+            if let Some(d) = m["due"].as_str().map(str::to_owned) {
+                if let Ok(day) = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d") {
+                    let day = day + by;
+                    let t = Local
+                        .from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
+                        .single()
+                        .expect("local midnight")
+                        .with_timezone(&Utc);
+                    m["due"] = t.to_rfc3339().into();
+                    m["due_all_day"] = true.into();
+                } else {
+                    shift_time(&mut m, "due", by);
+                }
+            }
+            shift_time(&mut m, "updated_at", by);
+            serde_json::from_value(m).expect("fixture matter")
+        })
+        .collect();
+    daily_core::matters::sort_matters(&mut out);
+    out
+}
+
+/// The demo agent activity, from [`ACTIVITY_JSON`], times moved to the demo day.
+pub fn activity() -> Vec<daily_core::matters::ActivityEntry> {
+    let doc: serde_json::Value = serde_json::from_str(ACTIVITY_JSON).expect("fixture parses");
+    let by = fixture_shift();
+    doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|a| {
+            let mut a = a.clone();
+            shift_time(&mut a, "created_at", by);
+            shift_time(&mut a, "finished_at", by);
+            serde_json::from_value(a).expect("fixture activity")
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod fixture_contract {
+    use super::{ACTIVITY_JSON, MATTERS_JSON};
+    use serde_json::Value;
+    use std::collections::HashSet;
+
+    #[test]
+    fn fixtures_load_into_the_stored_types() {
+        let m = super::matters();
+        assert_eq!(m.len(), 8);
+        assert_eq!(m[0].priority, 1, "agent order");
+        assert_eq!(m[1].progress_permille, Some(550));
+        assert!(m.iter().any(|x| x.due_all_day));
+        let a = super::activity();
+        assert_eq!(a.len(), 6);
+        assert!(
+            a.iter()
+                .all(|x| x.created_at <= super::now().with_timezone(&chrono::Utc))
+        );
+    }
+
+    fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+        v[k].as_str()
+            .unwrap_or_else(|| panic!("{k} missing in {v}"))
+    }
+
+    #[test]
+    fn matters_follow_the_ingest_contract() {
+        let doc: Value = serde_json::from_str(MATTERS_JSON).unwrap();
+        assert_eq!(s(&doc, "schema"), "v1");
+        assert_eq!(s(&doc, "source"), "agent");
+        assert_eq!(s(&doc, "mode"), "replace");
+        let items = doc["items"].as_array().unwrap();
+        assert!((6..=8).contains(&items.len()), "6-8 demo matters");
+        let mut ids = HashSet::new();
+        let mut types = HashSet::new();
+        let mut states = HashSet::new();
+        for m in items {
+            let id = s(m, "id");
+            assert!(id.starts_with("m-") && ids.insert(id), "{id}");
+            assert!(s(m, "title").chars().count() <= 200);
+            assert!(s(m, "status").chars().count() <= 300);
+            let st = s(m, "state");
+            assert!(
+                ["active", "waiting", "blocked", "done"].contains(&st),
+                "{st}"
+            );
+            states.insert(st);
+            assert!(m["priority"].as_u64().is_some_and(|p| p >= 1));
+            if let Some(p) = m.get("progress") {
+                assert!((0.0..=1.0).contains(&p.as_f64().unwrap()));
+            }
+            chrono::DateTime::parse_from_rfc3339(s(m, "updated_at")).unwrap();
+            let steps = m["next_steps"].as_array().map_or(&[][..], |v| v);
+            assert!(steps.len() <= 20);
+            let mut step_ids = HashSet::new();
+            for st in steps {
+                assert!(step_ids.insert(s(st, "id")));
+                assert!(st["done"].is_boolean());
+            }
+            let sources = m["sources"].as_array().map_or(&[][..], |v| v);
+            assert!(sources.len() <= 30);
+            for src in sources {
+                let t = s(src, "type");
+                assert!(
+                    [
+                        "mail", "thread", "pr", "issue", "arc", "event", "discord", "doc", "other"
+                    ]
+                    .contains(&t),
+                    "{t}"
+                );
+                types.insert(t);
+                if let Some(u) = src.get("url") {
+                    let u = u.as_str().unwrap();
+                    assert!(u.starts_with("https://") && u.contains("example"), "{u}");
+                }
+            }
+            if let Some(d) = m.get("do_it") {
+                assert!(!s(d, "label").is_empty() && !s(d, "preview").is_empty());
+            }
+        }
+        assert_eq!(types.len(), 9, "every source type appears: {types:?}");
+        assert_eq!(states.len(), 4, "every state appears: {states:?}");
+    }
+
+    #[test]
+    fn activity_has_titles_and_every_state_the_tray_groups() {
+        let doc: Value = serde_json::from_str(ACTIVITY_JSON).unwrap();
+        let items = doc["items"].as_array().unwrap();
+        let mut states = HashSet::new();
+        for a in items {
+            assert_eq!(s(a, "request_id").len(), 36);
+            assert!(!s(a, "title").is_empty());
+            let k = s(a, "kind");
+            assert!(
+                [
+                    "mark_read",
+                    "mark_unread",
+                    "draft_reply",
+                    "ask",
+                    "fix",
+                    "act",
+                    "approve",
+                    "dismiss",
+                    "do_it",
+                    "step_done",
+                    "step_undone"
+                ]
+                .contains(&k),
+                "{k}"
+            );
+            let st = s(a, "state");
+            assert!(
+                ["queued", "sent", "running", "needs_you", "done", "failed"].contains(&st),
+                "{st}"
+            );
+            states.insert(st);
+            if let Some(u) = a.get("link") {
+                assert!(u.as_str().unwrap().starts_with("https://"));
+            }
+        }
+        for want in ["running", "needs_you", "done", "failed", "queued"] {
+            assert!(states.contains(want), "{want}");
+        }
+    }
 }

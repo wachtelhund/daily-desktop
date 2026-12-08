@@ -4,7 +4,7 @@
 
 use super::page::{self, Header};
 use super::widgets::{divider_h, divider_v, dot, faint, keys, label, mono, muted};
-use super::{App, Message, Page, arc, derived};
+use super::{App, Message, Page, derived};
 use crate::theme::{self, color, layout, size, space};
 use daily_core::{SourceKind, SourceState};
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text};
@@ -69,20 +69,12 @@ fn logo<'a>() -> Element<'a, Message> {
     .into()
 }
 
-fn nav_count(app: &App, p: Page) -> usize {
-    let k = &app.derived.kpi;
-    match p {
-        Page::Overview => 0,
-        Page::Mail => k.unread,
-        Page::Calendar => k.meetings,
-        Page::Github => k.reviews,
-        Page::Arc => arc::active_count(app),
-        Page::Ai => app.snap.insights.len(),
-    }
-}
-
 fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
-    let selected = app.page == p;
+    let selected = if p == Page::Activity {
+        app.tray_open()
+    } else {
+        app.page == p && !app.tray_open()
+    };
     let bar: Element<'_, Message> = if selected {
         container(Space::new())
             .width(Length::Fixed(layout::ACCENT_BAR_W))
@@ -99,7 +91,7 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
     } else {
         color::TEXT_FAINT
     };
-    let mut r = row![
+    let r = row![
         bar,
         text(p.icon())
             .size(size::BODY)
@@ -116,14 +108,7 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
-    let n = nav_count(app, p);
-    if n > 0 {
-        r = r.push(mono(n.to_string()).size(size::CAPTION).color(if selected {
-            color::CYAN
-        } else {
-            color::TEXT_FAINT
-        }));
-    }
+    // No counts in the sidebar: what needs you lives on Ongoing.
     button(r)
         .width(Length::Fill)
         .padding(iced::Padding {
@@ -137,7 +122,7 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
         .into()
 }
 
-fn source_mark(s: &SourceState) -> (iced::Color, bool) {
+pub(super) fn source_mark(s: &SourceState) -> (iced::Color, bool) {
     match s {
         SourceState::Ok => (color::CYAN, true),
         SourceState::Syncing => (color::CYAN, true),
@@ -149,7 +134,7 @@ fn source_mark(s: &SourceState) -> (iced::Color, bool) {
     }
 }
 
-fn source_label(k: SourceKind) -> &'static str {
+pub(super) fn source_label(k: SourceKind) -> &'static str {
     match k {
         SourceKind::Mail => "Mail",
         SourceKind::Calendar => "Calendar",
@@ -159,46 +144,6 @@ fn source_label(k: SourceKind) -> &'static str {
     }
 }
 
-fn source_state_text(app: &App, s: &daily_core::SourceStatus) -> String {
-    match &s.state {
-        SourceState::Ok => s.last_sync.map_or_else(
-            || "ok".to_owned(),
-            |t| derived::ago(t.with_timezone(&chrono::Local), app.now),
-        ),
-        SourceState::Syncing => "syncing".to_owned(),
-        SourceState::Off => "off".to_owned(),
-        SourceState::PermissionNeeded { .. } => "needs access".to_owned(),
-        SourceState::SetupNeeded { .. } => "needs setup".to_owned(),
-        SourceState::Error { .. } => "error".to_owned(),
-    }
-}
-
-fn sources(app: &App) -> Element<'_, Message> {
-    let mut col = Column::new().spacing(space::SM).push(label("SOURCES"));
-    for s in &app.snap.sources {
-        let (c, lit) = source_mark(&s.state);
-        col = col.push(
-            row![
-                dot(c, lit),
-                text(source_label(s.kind))
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED)
-                    .width(Length::Fill),
-                mono(source_state_text(app, s)).size(size::CAPTION).color(
-                    if s.state.needs_action() {
-                        c
-                    } else {
-                        color::TEXT_FAINT
-                    }
-                ),
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center),
-        );
-    }
-    col.into()
-}
-
 /// The update pill: one look per updater state (`ui/update_pill.rs`).
 pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
     super::update_pill::view(&app.update)
@@ -206,7 +151,7 @@ pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
 
 fn sidebar(app: &App) -> Element<'_, Message> {
     let mut nav = Column::new().spacing(space::XXS);
-    for p in Page::ALL {
+    for p in Page::NAV {
         nav = nav.push(nav_item(app, p));
     }
     let mut col = column![
@@ -216,7 +161,6 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         Space::new().height(Length::Fixed(space::SM)),
         nav,
         Space::new().height(Length::Fill),
-        container(sources(app)).padding([0.0, space::MD]),
     ]
     .padding(iced::Padding {
         top: space::XL,
@@ -308,7 +252,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
     let search = button(
         row![
             text("⌕").size(size::BODY).color(color::TEXT_FAINT),
-            text("Search mail, events, PRs or jump to…")
+            text("Search matters, mail, PRs or jump to…")
                 .size(size::SMALL)
                 .color(color::TEXT_FAINT)
                 .width(Length::Fill),
@@ -325,20 +269,19 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .padding([space::XS, space::SM + space::XXS])
         .style(theme::button_ghost)
         .on_press(Message::HelpOpen);
-    container(
-        row![
-            search,
-            Space::new().width(Length::Fill),
-            sync_indicator(app),
-            help
-        ]
-        .spacing(space::LG)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(layout::TOPBAR))
-    .padding([0.0, space::XL])
-    .center_y(Length::Fixed(layout::TOPBAR))
-    .width(Length::Fill)
-    .style(theme::topbar)
-    .into()
+    let mut bar = row![
+        search,
+        Space::new().width(Length::Fill),
+        sync_indicator(app)
+    ];
+    if let Some(p) = super::tray::pill(app) {
+        bar = bar.push(p);
+    }
+    container(bar.push(help).spacing(space::LG).align_y(Alignment::Center))
+        .height(Length::Fixed(layout::TOPBAR))
+        .padding([0.0, space::XL])
+        .center_y(Length::Fixed(layout::TOPBAR))
+        .width(Length::Fill)
+        .style(theme::topbar)
+        .into()
 }

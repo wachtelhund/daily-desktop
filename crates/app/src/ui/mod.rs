@@ -23,16 +23,19 @@ mod github;
 mod horizon;
 mod keys;
 mod notify_ui;
+mod ongoing;
 mod overview;
 mod page;
 mod pages;
 mod palette;
+mod settings;
 mod shell;
 #[cfg(test)]
 mod snap;
 #[cfg(test)]
 mod snap_ui3;
 mod textfit;
+mod tray;
 mod update_pill;
 mod widgets;
 
@@ -104,6 +107,23 @@ fn decode_snapshot(s: &mut Snapshot) {
     for i in &mut s.issues {
         fix(&mut i.title);
     }
+    for m in &mut s.matters {
+        fix(&mut m.title);
+        fix(&mut m.status);
+        fix_opt(&mut m.phase);
+        fix_opt(&mut m.blocking);
+        fix_opt(&mut m.waiting_on);
+        for st in &mut m.next_steps {
+            fix(&mut st.text);
+        }
+        if let Some(d) = &mut m.do_it {
+            fix(&mut d.label);
+            fix(&mut d.preview);
+        }
+        for so in &mut m.sources {
+            fix(&mut so.label);
+        }
+    }
     for a in &mut s.arc {
         fix(&mut a.name);
         fix_opt(&mut a.status);
@@ -133,55 +153,79 @@ const CLOCK_TICK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
+    /// Home: what the agent is working on, as matters (dd-ui).
+    Ongoing,
+    /// Every request to the agent and where it stands: opens dd-ui3's tray
+    /// panel over the current page (never the current page itself).
+    Activity,
+    /// "Do next": the ranked list across sources (the v0.3.0 home).
     Overview,
     Mail,
     Calendar,
     Github,
     Arc,
     Ai,
+    /// Source health and the agent connection.
+    Settings,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
-        Page::Overview,
+    const ALL: [Page; 9] = [
+        Page::Ongoing,
+        Page::Activity,
         Page::Mail,
         Page::Calendar,
         Page::Github,
         Page::Arc,
+        Page::Overview,
         Page::Ai,
+        Page::Settings,
     ];
+    /// The sidebar (and the palette's GO TO). Raw item lists (mail,
+    /// calendar, GitHub, Arc, Do next, AI) are evidence, not destinations:
+    /// reachable from a matter's sources, or "Open raw sources (debug)".
+    pub const NAV: [Page; 3] = [Page::Ongoing, Page::Activity, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Home",
+            Page::Ongoing => "Ongoing",
+            Page::Activity => "Activity",
+            Page::Overview => "Do next",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
             Page::Arc => "Arc",
             Page::Ai => "AI",
+            Page::Settings => "Settings",
         }
     }
 
     /// Sidebar glyph.
     fn icon(self) -> &'static str {
         match self {
-            Page::Overview => "◈",
+            Page::Ongoing => "◈",
+            Page::Activity => "≋",
+            Page::Overview => "≡",
             Page::Mail => "✉",
             Page::Calendar => "▦",
             Page::Github => "⑂",
             Page::Arc => "◭",
             Page::Ai => "✦",
+            Page::Settings => "⚙",
         }
     }
 
     fn shortcut(self) -> &'static str {
         match self {
-            Page::Overview => "g o",
+            Page::Ongoing => "g o",
+            Page::Activity => "g y",
+            Page::Overview => "g d",
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
             Page::Arc => "g r",
             Page::Ai => "g a",
+            Page::Settings => "g s",
         }
     }
 }
@@ -201,6 +245,8 @@ pub enum Sel {
 pub enum FixSubject {
     Item(Sel),
     Arc(u32),
+    /// An agent matter (index into `Snapshot::matters`).
+    Matter(u32),
 }
 
 #[derive(Debug)]
@@ -208,6 +254,8 @@ enum Modal {
     Palette,
     Help,
     Ai(Box<ai_sheet::Sheet>),
+    /// The global activity tray.
+    Tray,
 }
 
 pub struct App {
@@ -245,6 +293,17 @@ pub struct App {
     anim_bench: Option<bench::AnimBench>,
     /// Live agent requests and results (Home rail).
     activity: activity::Feed,
+    /// Ongoing: the matter open in the detail view (by id: survives pushes).
+    matter_open: Option<String>,
+    /// Ongoing detail: the Sources expander is open.
+    sources_open: bool,
+    /// Ongoing: the "Nothing for you right now" footer is open.
+    quiet_open: bool,
+    /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
+    /// Local state that outlives agent pushes; each toggle is also sent.
+    step_overrides: std::collections::HashMap<(String, String), bool>,
+    /// The global activity tray (every request, survives panel close).
+    tray: tray::Tray,
     mail_body: Option<(String, Result<String, String>)>,
     /// The loaded body, rendered once (links, quotes, signature) for the reader.
     mail_render: Option<(String, pages::mail_body::Rendered)>,
@@ -259,6 +318,8 @@ pub struct App {
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
+    /// Evidence open on Ongoing: (matter id, source index).
+    evidence: Option<(String, usize)>,
 
     // Calendar
     week_start: NaiveDate,
@@ -342,6 +403,15 @@ pub enum Message {
     DoOpen(usize),
     /// Go to the item's page and select it.
     Show(Sel),
+    /// Ongoing: open a matter's detail (index into `snap.matters`).
+    OpenMatter(u32),
+    CloseMatter,
+    /// Ongoing detail: show/hide the Sources chips.
+    ToggleSources,
+    /// Ongoing: show/hide the non-actionable matters.
+    ToggleQuiet,
+    /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
+    StepToggle(u32, u32),
     Open(Sel),
     CopyLink(Sel),
 
@@ -356,6 +426,10 @@ pub enum Message {
     CopyDraft,
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
+    /// Open source `.1` of matter `.0` as read-only evidence.
+    OpenEvidence(u32, u32),
+    /// Back from evidence to the matter.
+    CloseEvidence,
     /// `u` / button: mark the open mail unread (locally now, agent queued).
     MarkUnread,
     /// Ask the user's agent to draft a reply to the open mail.
@@ -377,6 +451,10 @@ pub enum Message {
     Fix(fix::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
+    /// "Do it for me" on a matter (index) or one of its steps (step index).
+    DoIt(u32, Option<u32>),
+    /// The activity tray (pill, rows).
+    Tray(tray::Msg),
 
     WeekShift(i32),
     WeekToday,
@@ -443,6 +521,8 @@ fn boot() -> (App, Task<Message>) {
     let mut app = App::new(snap, load_error, handles);
     // Only the display name reaches the UI; the webhook URL never does.
     app.agent_live = true;
+    // What was set in motion before a restart is still in the tray.
+    app.tray.load(crate::agent::activity(), Instant::now());
     app.agent_missing = !crate::agent::configured();
     app.agent_name = Some(crate::agent::agent_name());
     startup::mark("boot done");
@@ -462,7 +542,7 @@ impl App {
             snap,
             derived,
             now,
-            page: Page::Overview,
+            page: Page::Ongoing,
             first_run,
             update: UpdateState::Idle,
             load_error,
@@ -481,6 +561,11 @@ impl App {
             scroll_bench: None,
             anim_bench: None,
             activity: activity::Feed::default(),
+            matter_open: None,
+            sources_open: false,
+            quiet_open: false,
+            step_overrides: std::collections::HashMap::new(),
+            tray: tray::Tray::default(),
             mail_body: None,
             mail_render: None,
             show_quoted: false,
@@ -489,6 +574,7 @@ impl App {
             draft_source: DraftSource::None,
             draft_req: None,
             read_local: HashMap::new(),
+            evidence: None,
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
@@ -508,6 +594,19 @@ impl App {
 
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        // "Activity" is the tray panel over the current page, not a page of
+        // its own: one place for every request (sidebar, g y, palette).
+        if self.page == Page::Activity {
+            self.page = if page_before == Page::Activity {
+                Page::Ongoing
+            } else {
+                page_before
+            };
+            self.close_modal();
+            self.tray.prune(Instant::now());
+            self.tray.seen();
+            self.modal = Some(Modal::Tray);
+        }
         if self.page != page_before && self.drawn {
             let t = Instant::now();
             self.page_since = t;
@@ -527,7 +626,40 @@ impl App {
         self.clock.continuous = self.first_run.is_first_run()
             || self.fixes.animating()
             || self.draft_pending().is_some()
-            || (self.page == Page::Overview && self.activity.live());
+            || (self.page == Page::Overview && self.activity.live())
+            || self.tray.animating()
+            || matches!(self.modal, Some(Modal::Tray));
+    }
+
+    /// Tick/untick a next step: local at once (kept across pushes), and the
+    /// agent is told (step_done / step_undone, batched by the outbox).
+    fn step_toggle(&mut self, mi: u32, si: u32) -> Task<Message> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Task::none();
+        };
+        if (si as usize) >= m.next_steps.len() {
+            return Task::none();
+        }
+        let done = !ongoing::step_done(self, m, si as usize);
+        let key = (m.id.clone(), m.next_steps[si as usize].id.clone());
+        self.step_overrides.insert(key.clone(), done);
+        if self.agent_live
+            && let Err(e) = crate::agent::tick_step(&key.0, &key.1, done)
+        {
+            log::warn!("agent outbox: {e}");
+            self.notice = Some("Could not queue the request for your agent");
+        }
+        Task::none()
+    }
+
+    /// Index of the matter open in the Ongoing detail, if it still exists.
+    fn open_matter(&self) -> Option<u32> {
+        let id = self.matter_open.as_deref()?;
+        self.snap
+            .matters
+            .iter()
+            .position(|m| m.id == id)
+            .map(|i| i as u32)
     }
 
     /// Progress of the page's view transition.
@@ -585,6 +717,28 @@ impl App {
         self.rebuild();
     }
 
+    /// Show a matter's source as evidence; a mail loads its body (read-only
+    /// view; opening it counts as reading it).
+    fn open_evidence(&mut self, mi: u32, si: u32) -> Task<Message> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Task::none();
+        };
+        let Some(s) = m.sources.get(si as usize) else {
+            return Task::none();
+        };
+        self.matter_open = Some(m.id.clone());
+        self.evidence = Some((m.id.clone(), si as usize));
+        self.page = Page::Ongoing;
+        match pages::evidence::resolve(&self.snap, s) {
+            Some(pages::evidence::Item::Mail(i)) => {
+                // Load the body even when this mail was open before.
+                self.sel_mail = None;
+                self.select(Sel::Mail(i as u32))
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// Ask the user's agent for a reply draft to the open mail.
     fn request_draft(&mut self) {
         let Some(m) = self
@@ -613,6 +767,11 @@ impl App {
                 error: Some(format!("Could not queue the request: {e}")),
             },
         });
+    }
+
+    /// The activity tray panel is open.
+    pub fn tray_open(&self) -> bool {
+        matches!(self.modal, Some(Modal::Tray))
     }
 
     /// A draft request for the open mail that is still waiting.
@@ -662,9 +821,9 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
-            // Arc items are not AI subjects (read-only, no Sel).
-            Page::Arc => None,
-            Page::Overview | Page::Ai => self
+            // Arc items are not AI subjects (read-only, no Sel); activity is a panel.
+            Page::Arc | Page::Activity => None,
+            Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(MailFilter::Important)
                 .first()
@@ -749,7 +908,7 @@ impl App {
     /// `j` / `k` on the current page.
     fn step(&mut self, delta: i32) -> Task<Message> {
         let order: Vec<Sel> = match self.page {
-            Page::Mail | Page::Overview | Page::Ai => self
+            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(self.mail_filter)
                 .iter()
@@ -757,17 +916,17 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
-            Page::Arc => Vec::new(),
+            Page::Arc | Page::Activity => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
         }
-        if matches!(self.page, Page::Overview | Page::Ai) {
+        if matches!(self.page, Page::Ongoing | Page::Overview | Page::Ai) {
             self.page = Page::Mail;
         }
         let cur = self
             .current_sel()
-            .filter(|_| self.page != Page::Overview)
+            .filter(|_| !matches!(self.page, Page::Ongoing | Page::Overview))
             .and_then(|c| order.iter().position(|&x| x == c));
         let next = match cur {
             None => 0,
@@ -805,10 +964,12 @@ impl App {
     /// requests stay in `agent_out`).
     fn send(&mut self, out: fix::Outgoing) -> String {
         let local = out.request_id().to_owned();
+        let (kind, title, opens) = self.tray_entry(&out);
         if self.agent_live {
             match crate::agent::request(out.to_request()) {
                 Ok(id) => {
                     self.record_sent(&id, &out);
+                    self.tray.record(id.clone(), kind, title, opens);
                     return id;
                 }
                 Err(e) => {
@@ -817,8 +978,115 @@ impl App {
                 }
             }
         }
+        // Approve/dismiss carry the card's id; their own row needs its own.
+        let row_id = if matches!(
+            out,
+            fix::Outgoing::Approve { .. } | fix::Outgoing::Dismiss { .. }
+        ) {
+            self.fixes.next_id()
+        } else {
+            local.clone()
+        };
         self.agent_out.push(out);
+        self.tray.record(row_id, kind, title, opens);
         local
+    }
+
+    /// "Run Fix again" / "Try again" on card `fi`: re-send its ORIGINAL
+    /// request (dd-link's `retry` re-sends the stored body and links old ->
+    /// new); the card waits for the new proposal.
+    fn rerun_card(&mut self, fi: usize) {
+        let Some(old) = self.fixes.list.get(fi).map(|f| f.request_id.clone()) else {
+            return;
+        };
+        let Some(out) = self.fixes.rerun(fi, Instant::now()) else {
+            return;
+        };
+        let local = out.request_id().to_owned();
+        let stored = self.agent_live && !old.starts_with("local-");
+        let id = match stored.then(|| crate::agent::retry(&old)) {
+            Some(Ok(id)) => {
+                let (kind, title, opens) = self.tray_entry(&out);
+                self.record_sent(&id, &out);
+                self.tray.record(id.clone(), kind, title, opens);
+                id
+            }
+            Some(Err(e)) => {
+                log::warn!("agent retry: {e}");
+                self.send(out)
+            }
+            None => self.send(out),
+        };
+        self.fixes.rekey(&local, &id);
+        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+            sheet.fix = Some(fi);
+        }
+    }
+
+    /// The tray's human title and what its row reopens, for a request.
+    fn tray_entry(&self, out: &fix::Outgoing) -> (daily_core::AgentKind, String, tray::Opens) {
+        use daily_core::AgentKind as K;
+        let card = |id: &str| self.fixes.list.iter().position(|f| f.request_id == id);
+        let card_title = |id: &str| card(id).map(|i| self.fixes.list[i].title.clone());
+        let opens = |id: &str| card(id).map_or(tray::Opens::Inline, tray::Opens::Card);
+        match out {
+            fix::Outgoing::Fix { request_id, .. } => (
+                K::Fix,
+                tray::title(K::Fix, card_title(request_id).as_deref(), None),
+                opens(request_id),
+            ),
+            fix::Outgoing::Act {
+                request_id, prompt, ..
+            } => (
+                K::Act,
+                tray::title(K::Act, card_title(request_id).as_deref(), Some(prompt)),
+                opens(request_id),
+            ),
+            fix::Outgoing::DoIt { request_id, .. } => {
+                let t = match card(request_id).map(|i| &self.fixes.list[i]) {
+                    Some(f) => match &f.prompt {
+                        Some(step) => format!("Do it for me: {step}"),
+                        None => format!("Do it for me: {}", f.title),
+                    },
+                    None => "Do it for me".to_owned(),
+                };
+                (K::DoIt, t, opens(request_id))
+            }
+            fix::Outgoing::Ask { prompt, .. } => {
+                let about = match &self.modal {
+                    Some(Modal::Ai(sheet)) => sheet.focus_title(),
+                    _ => None,
+                };
+                let t = match about {
+                    Some(a) => format!("{}: {a}", tray::title(K::Ask, None, Some(prompt))),
+                    None => tray::title(K::Ask, None, Some(prompt)),
+                };
+                (K::Ask, t, tray::Opens::Inline)
+            }
+            fix::Outgoing::Approve {
+                request_id,
+                action_id,
+                ..
+            } => {
+                let action = card(request_id).and_then(|i| match &self.fixes.list[i].state {
+                    fix::State::Proposal { actions, .. } => actions
+                        .iter()
+                        .find(|a| &a.action_id == action_id)
+                        .map(|a| a.title.clone()),
+                    _ => None,
+                });
+                (
+                    K::Approve,
+                    tray::title(K::Approve, action.as_deref(), None),
+                    opens(request_id),
+                )
+            }
+            fix::Outgoing::Dismiss { request_id, .. } => (
+                K::Dismiss,
+                tray::title(K::Dismiss, card_title(request_id).as_deref(), None),
+                opens(request_id),
+            ),
+        }
     }
 
     /// Show a just-queued request in Agent activity at once (the worker
@@ -829,6 +1097,13 @@ impl App {
             fix::Outgoing::Fix { target, .. } => (AgentKind::Fix, Some(target.clone())),
             fix::Outgoing::Act { target, .. } => (AgentKind::Act, Some(target.clone())),
             fix::Outgoing::Ask { item, .. } => (AgentKind::Ask, item.clone()),
+            fix::Outgoing::DoIt { matter, .. } => (
+                AgentKind::DoIt,
+                Some(daily_core::AgentItem {
+                    kind: daily_core::AgentItemType::Matter,
+                    id: matter.id.clone(),
+                }),
+            ),
             fix::Outgoing::Approve { .. } => (AgentKind::Approve, None),
             fix::Outgoing::Dismiss { .. } => (AgentKind::Dismiss, None),
         };
@@ -886,6 +1161,16 @@ impl App {
                     dec(&x.title),
                 )
             }
+            FixSubject::Matter(i) => {
+                let m = self.snap.matters.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Matter,
+                        id: m.id.clone(),
+                    },
+                    dec(&m.title),
+                )
+            }
             FixSubject::Arc(i) => {
                 let a = self.snap.arc.get(i as usize)?;
                 (
@@ -912,12 +1197,185 @@ impl App {
         }
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
-            FixSubject::Arc(_) => None,
+            FixSubject::Arc(_) | FixSubject::Matter(_) => None,
         };
         self.close_modal();
         self.refresh_agent();
         let mut sheet = ai_sheet::Sheet::new(self, sel);
         sheet.fix = self.fixes.for_target(&target);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        Task::none()
+    }
+
+    /// Refresh the tray from the persisted activity list (live app only).
+    fn reload_tray(&mut self) {
+        if self.agent_live {
+            self.tray.load(crate::agent::activity(), Instant::now());
+        }
+    }
+
+    fn tray_msg(&mut self, m: tray::Msg) -> Task<Message> {
+        match m {
+            tray::Msg::Open => {
+                self.close_modal();
+                self.reload_tray();
+                self.tray.prune(Instant::now());
+                self.tray.seen();
+                if self.agent_live
+                    && let Err(e) = crate::agent::mark_seen(None)
+                {
+                    log::warn!("activity: {e}");
+                }
+                self.modal = Some(Modal::Tray);
+            }
+            tray::Msg::Row(i) => {
+                let Some(e) = self.tray.list.get(i) else {
+                    return Task::none();
+                };
+                match e.opens {
+                    // Reopen the card, even long after its panel was closed.
+                    tray::Opens::Card(fi) if fi < self.fixes.list.len() => {
+                        self.close_modal();
+                        let mut sheet = ai_sheet::Sheet::new(self, None);
+                        sheet.fix = Some(fi);
+                        self.modal = Some(Modal::Ai(Box::new(sheet)));
+                    }
+                    _ => {
+                        self.tray.expanded = if self.tray.expanded == Some(i) {
+                            None
+                        } else {
+                            Some(i)
+                        };
+                    }
+                }
+            }
+            // "Run Fix again" from the tray: re-send, then show the card.
+            tray::Msg::Rerun(fi) => {
+                self.rerun_card(fi);
+                self.sync_tray_cards();
+                let task = Task::none();
+                let mut sheet = ai_sheet::Sheet::new(self, None);
+                sheet.fix = Some(fi);
+                self.modal = Some(Modal::Ai(Box::new(sheet)));
+                return task;
+            }
+            tray::Msg::RetryRow(i) => {
+                let Some(id) = self.tray.list.get(i).map(|e| e.request_id.clone()) else {
+                    return Task::none();
+                };
+                if self.agent_live {
+                    match crate::agent::retry(&id) {
+                        Ok(new) => {
+                            if let Some(e) = self.tray.list.get_mut(i) {
+                                e.retried_as = Some(new);
+                            }
+                            self.reload_tray();
+                        }
+                        Err(e) => {
+                            log::warn!("agent retry: {e}");
+                            self.notice = Some("Could not run the request again");
+                        }
+                    }
+                }
+            }
+            tray::Msg::Link(i) => {
+                if let Some(l) = self.tray.list.get(i).and_then(|e| e.link.as_deref()) {
+                    jobs::open_url(l);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Fix/Act cards whose proposal waits for the user show as "Needs you";
+    /// once every action is handled they move on.
+    fn sync_tray_cards(&mut self) {
+        let updates: Vec<(String, tray::State)> = self
+            .tray
+            .list
+            .iter()
+            .filter_map(|e| {
+                let tray::Opens::Card(fi) = e.opens else {
+                    return None;
+                };
+                if !matches!(
+                    e.kind,
+                    daily_core::AgentKind::Fix
+                        | daily_core::AgentKind::Act
+                        | daily_core::AgentKind::DoIt
+                ) {
+                    return None;
+                }
+                let f = self.fixes.list.get(fi)?;
+                // After "Run again" the card belongs to the new request.
+                if f.request_id != e.request_id {
+                    return None;
+                }
+                if f.expired() {
+                    return Some((e.request_id.clone(), tray::State::Failed));
+                }
+                let fix::State::Proposal { actions, .. } = &f.state else {
+                    return None;
+                };
+                if actions.is_empty() {
+                    return None;
+                }
+                // Approved actions still with the agent keep it running.
+                if actions.iter().any(|a| {
+                    matches!(
+                        a.status,
+                        daily_core::ActionStatus::Approved
+                            | daily_core::ActionStatus::Running
+                            | daily_core::ActionStatus::Sending
+                    )
+                }) && !actions
+                    .iter()
+                    .any(|a| a.status == daily_core::ActionStatus::Proposed)
+                {
+                    return Some((e.request_id.clone(), tray::State::Running));
+                }
+                let open = actions.iter().enumerate().any(|(ai, a)| {
+                    a.status == daily_core::ActionStatus::Proposed
+                        && !self.fixes.already_replied(fi, ai)
+                });
+                Some((
+                    e.request_id.clone(),
+                    if open {
+                        tray::State::NeedsYou
+                    } else {
+                        tray::State::Done
+                    },
+                ))
+            })
+            .collect();
+        for (id, st) in updates {
+            self.tray.set_state(&id, st);
+        }
+    }
+
+    /// "Do it for me": send it and show its card in the AI panel.
+    fn do_it(&mut self, mi: u32, step: Option<u32>) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(FixSubject::Matter(mi)) else {
+            return Task::none();
+        };
+        let step = step.and_then(|si| {
+            let s = self
+                .snap
+                .matters
+                .get(mi as usize)?
+                .next_steps
+                .get(si as usize)?;
+            Some((s.id.clone(), s.text.clone()))
+        });
+        if let Some(out) = self.fixes.do_it(target, title, step, Instant::now()) {
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
+        }
+        self.close_modal();
+        self.refresh_agent();
+        let mut sheet = ai_sheet::Sheet::new(self, None);
+        sheet.fix = self.fixes.list.len().checked_sub(1);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         Task::none()
     }
@@ -929,7 +1387,7 @@ impl App {
         };
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
-            FixSubject::Arc(_) => None,
+            FixSubject::Arc(_) | FixSubject::Matter(_) => None,
         };
         self.close_modal();
         self.refresh_agent();
@@ -939,11 +1397,9 @@ impl App {
         operation::focus(fix::ACT_INPUT_ID)
     }
 
-    /// Close any modal; a running AI request is cancelled.
+    /// Close any modal. Nothing is cancelled: requests keep going and show
+    /// in the activity tray (a local offline draft still saves itself).
     fn close_modal(&mut self) {
-        if let Some(Modal::Ai(sheet)) = &mut self.modal {
-            sheet.cancel();
-        }
         self.fixes.compose = None;
         self.modal = None;
     }
@@ -995,6 +1451,17 @@ impl App {
                 }
                 Task::none()
             }
+            Target::RawSources => {
+                self.page = Page::Mail;
+                Task::none()
+            }
+            Target::Matter(i) => {
+                if let Some(m) = self.snap.matters.get(i as usize) {
+                    self.matter_open = Some(m.id.clone());
+                    self.page = Page::Ongoing;
+                }
+                Task::none()
+            }
         }
     }
 
@@ -1024,12 +1491,15 @@ impl App {
         match action {
             A::Go(g) => {
                 self.page = match g {
+                    Go::Ongoing => Page::Ongoing,
+                    Go::Activity => Page::Activity,
                     Go::Overview => Page::Overview,
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
                     Go::Github => Page::Github,
                     Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
+                    Go::Settings => Page::Settings,
                 };
                 Task::none()
             }
@@ -1118,7 +1588,28 @@ impl App {
             | Message::Handshake(_)
             | Message::OpenAgent(_)
             | Message::AgentOpened(..)) => return self.first_run.update(m),
-            Message::Navigate(p) => self.page = p,
+            Message::Navigate(p) => {
+                // The sidebar's Ongoing always lands on the list.
+                if p == Page::Ongoing {
+                    self.matter_open = None;
+                }
+                self.page = p;
+            }
+            Message::OpenMatter(i) => {
+                if let Some(m) = self.snap.matters.get(i as usize) {
+                    self.matter_open = Some(m.id.clone());
+                    self.sources_open = false;
+                    self.evidence = None;
+                    self.page = Page::Ongoing;
+                }
+            }
+            Message::CloseMatter => {
+                self.matter_open = None;
+                self.evidence = None;
+            }
+            Message::ToggleSources => self.sources_open = !self.sources_open,
+            Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
+            Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::AgentResult(res) = &e
@@ -1179,11 +1670,30 @@ impl App {
                         kind,
                         state,
                     } => {
+                        self.tray.on_delivery(&request_id, &state);
+                        self.reload_tray();
                         self.activity
                             .on_request(&request_id, kind, state, chrono::Utc::now());
                         return Task::none();
                     }
                     SyncEvent::AgentResult(r) => {
+                        // An approve's own failure (e.g. the proposal expired)
+                        // lands on the card it approved from.
+                        if r.kind == daily_core::AgentKind::Approve
+                            && r.status.is_failure()
+                            && let Some(tray::Opens::Card(fi)) = self
+                                .tray
+                                .list
+                                .iter()
+                                .find(|e| e.request_id == r.request_id)
+                                .map(|e| e.opens)
+                        {
+                            let err = r.error.as_deref().unwrap_or("The approve failed.");
+                            self.fixes.approve_failed(fi, err, r.error_code.as_deref());
+                        }
+                        self.tray.on_result(&r);
+                        self.reload_tray();
+                        self.sync_tray_cards();
                         self.activity.on_result(r, chrono::Utc::now());
                         return Task::none();
                     }
@@ -1234,6 +1744,7 @@ impl App {
             }
             Message::Notify(ev) => return self.on_notify(ev),
             Message::Tick => {
+                self.tray.prune(Instant::now());
                 let was_current = self.week_start == derived::monday_of(self.now.date_naive());
                 let was_today = self.cal_day == self.now.date_naive();
                 self.now = Local::now();
@@ -1322,6 +1833,8 @@ impl App {
             }
             Message::DraftEdit(a) => self.draft.perform(a),
             Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
+            Message::OpenEvidence(mi, si) => return self.open_evidence(mi, si),
+            Message::CloseEvidence => self.evidence = None,
             Message::MarkUnread => {
                 if let Some(id) = self.sel_mail.clone() {
                     self.set_read(&id, false);
@@ -1360,20 +1873,31 @@ impl App {
 
             Message::FixFor(subj) => return self.fix_for(subj),
             Message::ActFor(subj) => return self.act_for(subj),
+            Message::DoIt(m, step) => return self.do_it(m, step),
+            Message::Tray(m) => return self.tray_msg(m),
+            Message::Fix(fix::Msg::Retry(fi)) => {
+                self.rerun_card(fi);
+                self.sync_tray_cards();
+            }
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
-                    let new_card =
-                        matches!(out, fix::Outgoing::Fix { .. } | fix::Outgoing::Act { .. });
+                    let new_card = matches!(
+                        out,
+                        fix::Outgoing::Fix { .. }
+                            | fix::Outgoing::Act { .. }
+                            | fix::Outgoing::DoIt { .. }
+                    );
                     let id = self.send(out);
                     if new_card {
                         self.fixes.rekey(&local, &id);
-                        // The panel follows the card it just started.
+                        // The panel follows the card it just started (or ran again).
                         if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                            sheet.fix = self.fixes.list.len().checked_sub(1);
+                            sheet.fix = self.fixes.list.iter().position(|f| f.request_id == id);
                         }
                     }
                 }
+                self.sync_tray_cards();
             }
             Message::ArcOpen(i) => {
                 if let Some(u) = arc::url(self, i) {
@@ -1780,6 +2304,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         ),
         Modal::Help => (palette::help(), false),
         Modal::Ai(s) => (ai_sheet::view(app, s), false),
+        Modal::Tray => (tray::panel(app), false),
     };
     let _ = top;
     let placed = match modal {
@@ -1787,7 +2312,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             .center_x(Length::Fill)
             .padding(iced::Padding::ZERO.top(theme::overlay::PALETTE_TOP)),
         // The AI sheet docks to the right edge, full height.
-        Modal::Ai(_) => container(opaque(sheet))
+        Modal::Ai(_) | Modal::Tray => container(opaque(sheet))
             .align_right(Length::Fill)
             .padding(space::MD),
         Modal::Help => container(opaque(sheet)).center(Length::Fill),
@@ -1937,14 +2462,49 @@ mod tests {
     }
 
     #[test]
+    fn palette_lists_matters_first_and_opens_them_on_ongoing() {
+        let mut a = super::snap::demo_app(super::demo::snapshot());
+        let all = a.derived.search("");
+        let first = &a.derived.palette[all[0] as usize];
+        assert_eq!(first.group, derived::Group::Matters);
+        assert!(first.title.starts_with("Northwind pilot contract"));
+        // "grid" matches a matter and raw items; the matter leads.
+        let hits = a.derived.search("grid");
+        assert_eq!(
+            a.derived.palette[hits[0] as usize].group,
+            derived::Group::Matters
+        );
+        let Target::Matter(i) = a.derived.palette[hits[0] as usize].target else {
+            panic!("not a matter")
+        };
+        let _ = a.run_target(Target::Matter(i));
+        assert_eq!(a.page, Page::Ongoing);
+        assert_eq!(a.matter_open.as_deref(), Some("m-harbor-depot-grid"));
+    }
+
+    #[test]
+    fn activity_opens_the_tray_over_the_current_page() {
+        let mut a = app();
+        a.page = Page::Mail;
+        // Through the app's update (with its after-update hook), as iced runs it.
+        let _ = super::update(&mut a, Message::Navigate(Page::Activity));
+        assert_eq!(a.page, Page::Mail);
+        assert!(a.tray_open());
+    }
+
+    #[test]
     fn palette_runs_targets() {
         let mut a = app();
         let _ = a.update(Message::PaletteOpen);
         assert!(matches!(a.modal, Some(Modal::Palette)));
-        let _ = a.update(Message::PaletteQuery("calendar".into()));
+        let _ = a.update(Message::PaletteQuery("settings".into()));
         let _ = a.update(Message::PaletteSubmit);
         assert!(a.modal.is_none());
-        assert_eq!(a.page, Page::Calendar);
+        assert_eq!(a.page, Page::Settings);
+        let _ = a.update(Message::PaletteOpen);
+        let _ = a.update(Message::PaletteQuery("open raw sources".into()));
+        let _ = a.update(Message::PaletteSubmit);
+        assert_eq!(a.page, Page::Mail);
     }
 
     #[test]
@@ -2070,6 +2630,78 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn a_reply_to_a_thread_you_answered_is_already_replied_and_not_approvable() {
+        let mut a = snap_ui3::replied_app();
+        let fix::State::Proposal { actions, .. } = &a.fixes.list[0].state else {
+            panic!("no proposal")
+        };
+        let reply = actions
+            .iter()
+            .position(|x| x.kind == daily_core::ProposalActionType::ReplyMail)
+            .unwrap();
+        assert!(a.fixes.already_replied(0, reply));
+        // Other actions stay approvable.
+        assert!(!a.fixes.already_replied(0, 0));
+        let before = a.agent_out.len();
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, reply)));
+        assert_eq!(a.agent_out.len(), before, "approve must not be sent");
+        // Forwards and other actions are never guarded.
+        assert!(!a.fixes.already_replied(0, 2));
+    }
+
+    #[test]
+    fn expired_approve_offers_run_again_which_resends_the_original() {
+        let mut a = snap_ui3::expired_app(false);
+        let fi = 0;
+        assert!(a.fixes.list[fi].expired());
+        let old = a.fixes.list[fi].request_id.clone();
+        // The tray shows the fix as failed, with the retry.
+        let fix_row = a.tray.list.iter().find(|e| e.request_id == old).unwrap();
+        assert_eq!(fix_row.state, tray::State::Failed);
+        let before = a.agent_out.len();
+        let _ = a.update(Message::Tray(tray::Msg::Rerun(fi)));
+        assert_eq!(a.agent_out.len(), before + 1);
+        let Some(fix::Outgoing::Fix {
+            request_id, target, ..
+        }) = a.agent_out.last()
+        else {
+            panic!("not a fix: {:?}", a.agent_out.last())
+        };
+        assert_ne!(request_id, &old);
+        assert_eq!(target, &a.fixes.list[fi].target);
+        assert!(matches!(a.fixes.list[fi].state, fix::State::Pending));
+        assert!(!a.fixes.list[fi].expired());
+        // The new request is in the tray and opens the same card.
+        let new_row = a
+            .tray
+            .list
+            .iter()
+            .find(|e| &e.request_id == request_id)
+            .unwrap();
+        assert_eq!(new_row.opens, tray::Opens::Card(fi));
+        assert!(matches!(&a.modal, Some(Modal::Ai(s)) if s.fix == Some(fi)));
+    }
+
+    #[test]
+    fn do_it_on_a_step_queues_do_it_and_shows_in_the_tray() {
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::DoIt(0, Some(1)));
+        let Some(fix::Outgoing::DoIt { matter, .. }) = a.agent_out.last() else {
+            panic!("no do_it queued: {:?}", a.agent_out)
+        };
+        assert_eq!(matter.step_id.as_deref(), Some("s2"));
+        assert_eq!(a.fixes.list[0].label, "DO IT FOR ME");
+        // A second press while pending sends nothing new.
+        let _ = a.update(Message::DoIt(0, Some(1)));
+        assert_eq!(a.agent_out.len(), 1);
+        // Closing the panel cancels nothing: the tray still has it.
+        a.close_modal();
+        assert_eq!(a.tray.list.len(), 1);
+        assert!(a.tray.list[0].title.starts_with("Do it for me: "));
     }
 
     #[test]

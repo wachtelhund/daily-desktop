@@ -1,0 +1,65 @@
+{
+  "schema": "v1",
+  "comment": "Fabricated activity for the demo and snapshots, in the activity model of brief v0.4.0. Times are relative to the fixture now (2026-12-08T08:00:00Z).",
+  "items": [
+    {
+      "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b01",
+      "title": "Adding note to Harbor Street depot",
+      "kind": "act",
+      "created_at": "2026-12-08T07:57:20Z",
+      "state": "running",
+      "matter_id": "m-harbor-depot-grid",
+      "item": { "type": "arc", "id": "site-harbor-street" }
+    },
+    {
+      "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b02",
+      "title": "Do it for me: Northwind pilot contract",
+      "kind": "do_it",
+      "created_at": "2026-12-08T07:51:00Z",
+      "state": "needs_you",
+      "summary": "Reply to Maya is ready. Approve the text before it is sent.",
+      "matter_id": "m-northwind-pilot-contract",
+      "has_proposal": true
+    },
+    {
+      "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b03",
+      "title": "Drafted reply to Contoso Hosting",
+      "kind": "draft_reply",
+      "created_at": "2026-12-08T07:32:00Z",
+      "finished_at": "2026-12-08T07:33:10Z",
+      "state": "done",
+      "summary": "Reminder with the three duplicate lines; asks for a credit note by Friday.",
+      "link": "https://mail.example.com/t/invoice-4471",
+      "matter_id": "m-invoice-4471-dispute",
+      "item": { "type": "mail", "id": "demo-mail-2" }
+    },
+    {
+      "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b04",
+      "title": "Resubmitting app 2.4 for review",
+      "kind": "do_it",
+      "created_at": "2026-12-08T07:10:00Z",
+      "finished_at": "2026-12-08T07:12:40Z",
+      "state": "failed",
+      "summary": "The release pipeline needs the account deletion PR merged first.",
+      "matter_id": "m-app-release-2-4"
+    },
+    {
+      "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b05",
+      "title": "Marking 3 mails read",
+      "kind": "mark_read",
+      "created_at": "2026-12-08T07:58:40Z",
+      "state": "queued"
+    },
+    {
+      "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b06",
+      "title": "Sent single-line diagram to Westbrook Grid",
+      "kind": "do_it",
+      "created_at": "2026-12-08T06:20:00Z",
+      "finished_at": "2026-12-08T06:24:30Z",
+      "state": "done",
+      "summary": "Sent rev C and asked for a decision date.",
+      "link": "https://mail.example.com/t/grid-app-1182",
+      "matter_id": "m-harbor-depot-grid"
+    }
+  ]
+}

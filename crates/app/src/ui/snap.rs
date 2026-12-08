@@ -218,6 +218,39 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             demo_app(first_run.clone()),
         ),
         (
+            "ongoing-home",
+            "Ongoing (home): agent matters with status, steps and Do it for me",
+            demo_app(demo::snapshot()),
+        ),
+        (
+            "matter-detail",
+            "A matter: full next steps, Do it preview, Sources collapsed",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.update(Message::OpenMatter(0));
+            }),
+        ),
+        (
+            "matter-detail-sources-open",
+            "A matter with the Sources chips shown",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.update(Message::OpenMatter(0));
+                let _ = a.update(Message::ToggleSources);
+            }),
+        ),
+        (
+            "settings",
+            "Settings: agent connection and source health",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Settings),
+        ),
+        (
+            "ongoing-empty",
+            "Ongoing before the agent has pushed any matters",
+            with(demo_app(demo::snapshot()), |a| {
+                a.snap.matters.clear();
+                a.rebuild();
+            }),
+        ),
+        (
             "first-run-clicked",
             "After the click: open-agent actions and the webhook hint",
             with(demo_app(first_run.clone()), |a| {
@@ -231,13 +264,48 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "home-do-next",
-            "Home: ranked Do next across all sources, agent activity rail",
-            demo_app(demo::snapshot()),
+            "Do next: ranked items across all sources, agent activity rail",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Overview),
         ),
         (
             "activity-feed",
             "Home with live agent activity: fix running, done with links, retrying, failed",
-            with(demo_app(demo::snapshot()), demo_activity),
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Overview;
+                demo_activity(a);
+            }),
+        ),
+        (
+            "evidence-mail",
+            "Evidence: a matter's mail thread opened from its Sources chips (read-only, back to the matter)",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                let _ = a.update(Message::OpenEvidence(0, 0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+            }),
+        ),
+        (
+            "evidence-unresolved",
+            "Evidence without a local copy (a chat thread): open the original",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                // Harbor Street grid matter, its Discord source.
+                let mi = a
+                    .snap
+                    .matters
+                    .iter()
+                    .position(|m| m.id == "m-harbor-depot-grid")
+                    .unwrap_or(0);
+                let si = a.snap.matters[mi]
+                    .sources
+                    .iter()
+                    .position(|s| s.kind == daily_core::matters::MatterSourceType::Discord)
+                    .unwrap_or(0);
+                let _ = a.update(Message::OpenEvidence(mi as u32, si as u32));
+            }),
         ),
         (
             "mail",
@@ -396,6 +464,33 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             with(demo_app(demo::snapshot()), |a| {
                 let _ = a.open_palette();
                 let _ = a.update(Message::PaletteQuery("roadmap".into()));
+            }),
+        ),
+        (
+            "activity-fixtures",
+            "Activity tray over Ongoing: running, needs you, queued, done and failed requests",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                // The tray measures age against the wall clock: keep the
+                // fixtures' ages (seconds to minutes) relative to now.
+                let by = chrono::Utc::now() - demo::now().with_timezone(&chrono::Utc);
+                let entries = demo::activity()
+                    .into_iter()
+                    .map(|mut e| {
+                        e.created_at += by;
+                        e.finished_at = e.finished_at.map(|t| t + by);
+                        e
+                    })
+                    .collect();
+                a.tray.load(entries, a.clock.now);
+                let _ = super::update(a, Message::Navigate(Page::Activity));
+            }),
+        ),
+        (
+            "palette-matters",
+            "Command palette, empty query: ongoing matters first",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.open_palette();
             }),
         ),
         (

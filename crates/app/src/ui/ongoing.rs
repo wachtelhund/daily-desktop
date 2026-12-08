@@ -1,0 +1,732 @@
+//! "Ongoing": the home. Daily is an abstraction layer over the user's agent:
+//! the agent pushes *matters* (`daily ingest matters`), each a thing in
+//! motion with a one-line status, a state, the next steps for the user and an
+//! optional "Do it for me". This page shows them in the agent's order; the
+//! detail view adds the full checklist, the Do-it preview and a collapsed
+//! list of source chips (labels only: never mail bodies or issue text).
+//!
+//! Nothing here is fabricated locally: without pushed matters the page says
+//! the agent fills it.
+
+use super::widgets::{clamp, faint, fit, label, mono, muted};
+use super::{App, Message};
+use crate::motion;
+use crate::theme::{self, color, layout, radius, size, space};
+use chrono::{DateTime, Local, Utc};
+use daily_core::Snapshot;
+use daily_core::matters::{Matter, MatterSource, MatterSourceType, MatterState};
+use iced::widget::{Column, Space, button, column, container, row, text};
+use iced::{Alignment, Color, Element, Length};
+
+/// Next steps shown on a home card.
+const CARD_STEPS: usize = 3;
+/// Two card columns from this content width.
+const TWO_COLUMNS: f32 = 1040.0;
+
+/// Matter indices in display order: agent priority (1 first), ties by most
+/// recently updated; done matters only for 24 h after their last update.
+pub fn order(snap: &Snapshot, now: DateTime<Utc>) -> Vec<u32> {
+    let mut v: Vec<u32> = snap
+        .matters
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.visible_at(now))
+        .map(|(i, _)| i as u32)
+        .collect();
+    v.sort_by(|&a, &b| {
+        let (a, b) = (&snap.matters[a as usize], &snap.matters[b as usize]);
+        (a.state == MatterState::Done)
+            .cmp(&(b.state == MatterState::Done))
+            .then(a.priority.cmp(&b.priority))
+            .then(b.updated_at.cmp(&a.updated_at))
+            .then(a.id.cmp(&b.id))
+    });
+    v
+}
+
+fn state_label(s: MatterState) -> &'static str {
+    match s {
+        MatterState::Active => "ACTIVE",
+        MatterState::Waiting => "WAITING",
+        MatterState::Blocked => "BLOCKED",
+        MatterState::Done => "DONE",
+    }
+}
+
+fn state_color(s: MatterState) -> Color {
+    match s {
+        MatterState::Active => color::CYAN,
+        MatterState::Waiting => color::VIOLET_LIGHT,
+        MatterState::Blocked => color::ORANGE,
+        MatterState::Done => color::MINT,
+    }
+}
+
+fn source_glyph(t: MatterSourceType) -> &'static str {
+    match t {
+        MatterSourceType::Mail | MatterSourceType::Thread => "✉",
+        MatterSourceType::Pr => "⑂",
+        MatterSourceType::Issue => "◎",
+        MatterSourceType::Arc => "◭",
+        MatterSourceType::Event => "▦",
+        MatterSourceType::Discord => "#",
+        MatterSourceType::Doc => "▤",
+        MatterSourceType::Other => "•",
+    }
+}
+
+/// "just now", "12m ago", "3h ago", "2d ago".
+pub fn ago(t: DateTime<Utc>, now: DateTime<Local>) -> String {
+    let m = (now.with_timezone(&Utc) - t).num_minutes().max(0);
+    match m {
+        0 => "just now".into(),
+        1..60 => format!("{m}m ago"),
+        60..1440 => format!("{}h ago", m / 60),
+        _ => format!("{}d ago", m / 1440),
+    }
+}
+
+/// "Due today", "Due tomorrow", "Due Fri 11 Dec", "Overdue 2 d".
+pub fn due_label(due: DateTime<Utc>, now: DateTime<Local>) -> String {
+    let d = due.with_timezone(&Local).date_naive();
+    let days = (d - now.date_naive()).num_days();
+    match days {
+        ..0 => format!("Overdue {} d", -days),
+        0 => "Due today".into(),
+        1 => "Due tomorrow".into(),
+        _ => format!("Due {}", d.format("%a %-d %b")),
+    }
+}
+
+/// A step's checkbox state: the user's local toggle wins over the agent's push.
+pub fn step_done(app: &App, m: &Matter, i: usize) -> bool {
+    let s = &m.next_steps[i];
+    app.step_overrides
+        .get(&(m.id.clone(), s.id.clone()))
+        .copied()
+        .unwrap_or(s.done)
+}
+
+/// Something for the user to do: an open step, a "Do it for me" offer, or an
+/// agent proposal waiting on the matter. Done and informational matters are
+/// not cards on home; they sit behind the "Nothing for you right now" footer.
+pub fn actionable(app: &App, m: &Matter) -> bool {
+    if m.state == MatterState::Done {
+        return false;
+    }
+    m.do_it.is_some()
+        || (0..m.next_steps.len()).any(|i| !step_done(app, m, i))
+        || app.fixes.list.iter().any(|f| {
+            f.target.kind == super::fix::Kind::Matter
+                && f.target.id == m.id
+                && matches!(f.state, super::fix::State::Proposal { .. })
+        })
+}
+
+/// Home split: (actionable, the rest), both in display order.
+pub fn split(app: &App) -> (Vec<u32>, Vec<u32>) {
+    // Indices can outlive a snapshot swap until the next rebuild: skip those.
+    app.derived
+        .ongoing
+        .iter()
+        .filter(|&&i| (i as usize) < app.snap.matters.len())
+        .partition(|&&i| actionable(app, &app.snap.matters[i as usize]))
+}
+
+fn state_chip<'a>(s: MatterState) -> Element<'a, Message> {
+    let c = state_color(s);
+    container(
+        text(state_label(s))
+            .size(size::LABEL)
+            .font(theme::MONO_BOLD)
+            .color(c),
+    )
+    .padding([space::XXS, space::SM])
+    .style(theme::pill(c))
+    .into()
+}
+
+/// Thin progress bar (gradient fill) with the phase label before it.
+fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Message>> {
+    if phase.is_none() && p.is_none() {
+        return None;
+    }
+    let mut r = row![].spacing(space::MD).align_y(Alignment::Center);
+    if let Some(ph) = phase {
+        r = r.push(
+            container(fit(
+                ph,
+                size::SMALL,
+                theme::SANS_SEMIBOLD,
+                color::TEXT_MUTED,
+            ))
+            .width(Length::FillPortion(2)),
+        );
+    }
+    if let Some(p) = p {
+        let p = p.clamp(0.0, 1.0);
+        let fill = (p * 1000.0).round() as u16;
+        let track = container(row![
+            container(Space::new())
+                .width(Length::FillPortion(fill.max(1)))
+                .height(Length::Fixed(layout::PROGRESS_H))
+                .style(theme::agent_segment),
+            Space::new().width(Length::FillPortion((1000 - fill).max(1))),
+        ])
+        .width(Length::FillPortion(3))
+        .height(Length::Fixed(layout::PROGRESS_H))
+        .style(theme::agent_track);
+        r = r.push(track).push(
+            mono(format!("{:>3}%", (p * 100.0).round() as u32))
+                .size(size::CAPTION)
+                .color(color::TEXT_FAINT),
+        );
+    }
+    Some(r.into())
+}
+
+/// "Blocked: …" (orange) or "Waiting on …" (violet), if any.
+fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
+    if let Some(b) = m.blocking.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Some(
+            row![
+                text("Blocked")
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::ORANGE),
+                fit(b, size::SMALL, theme::SANS, color::TEXT),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center)
+            .into(),
+        );
+    }
+    m.waiting_on
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|w| {
+            row![
+                text("Waiting on")
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::VIOLET_LIGHT),
+                fit(w, size::SMALL, theme::SANS, color::TEXT),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center)
+            .into()
+        })
+}
+
+fn checkbox<'a>(done: bool) -> Element<'a, Message> {
+    container(if done {
+        text("✓").size(size::CAPTION).color(color::TEXT_ON_ACCENT)
+    } else {
+        text("")
+    })
+    .center_x(Length::Fixed(layout::CHECK))
+    .center_y(Length::Fixed(layout::CHECK))
+    .style(theme::checkbox(done))
+    .into()
+}
+
+/// One next step: checkbox + text (+ its own "Do it" when the agent offers one).
+fn step_row<'a>(
+    app: &'a App,
+    mi: u32,
+    m: &'a Matter,
+    si: usize,
+    wide: bool,
+) -> Element<'a, Message> {
+    let s = &m.next_steps[si];
+    let done = step_done(app, m, si);
+    let txt: Element<'a, Message> = if wide {
+        text(s.text.as_str())
+            .size(size::BODY)
+            .color(if done { color::TEXT_FAINT } else { color::TEXT })
+            .width(Length::Fill)
+            .into()
+    } else {
+        container(fit(
+            &s.text,
+            size::SMALL,
+            theme::SANS,
+            if done { color::TEXT_FAINT } else { color::TEXT },
+        ))
+        .width(Length::Fill)
+        .into()
+    };
+    let mut r = row![
+        button(checkbox(done))
+            .padding(0)
+            .style(theme::button_link)
+            .on_press(Message::StepToggle(mi, si as u32)),
+        txt,
+    ]
+    .spacing(space::MD)
+    .align_y(Alignment::Center);
+    if wide && s.do_it && !done {
+        r = r.push(
+            button(text("Do it").size(size::SMALL).font(theme::SANS_SEMIBOLD))
+                .padding([space::XS, space::MD])
+                .style(theme::button_fix)
+                .on_press(Message::DoIt(mi, Some(si as u32))),
+        );
+    }
+    r.into()
+}
+
+/// The primary neon "Do it for me" (animated edge) and Act.
+fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
+    let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
+    if let Some(d) = &m.do_it {
+        let flow = motion::cycle(app.clock.boot, motion::dur::FLOW, app.clock.now);
+        let label_text = if d.label.trim().is_empty() {
+            "Do it for me"
+        } else {
+            d.label.as_str()
+        };
+        r = r.push(
+            container(
+                button(
+                    text(label_text)
+                        .size(size::SMALL)
+                        .font(theme::SANS_SEMIBOLD)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([space::SM, space::LG])
+                .style(theme::button_primary)
+                .on_press(Message::DoIt(mi, None)),
+            )
+            .padding(1.5)
+            .style(theme::edge_flow(flow, radius::MD + 1.5)),
+        );
+    }
+    r = r.push(super::fix::act_button(Message::ActFor(
+        super::FixSubject::Matter(mi),
+    )));
+    r.into()
+}
+
+fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
+    let mut r = row![].spacing(space::MD).align_y(Alignment::Center);
+    if let Some(d) = m.due {
+        let s = due_label(d, app.now);
+        let c = if s.starts_with("Overdue") || s == "Due today" {
+            color::MAGENTA
+        } else {
+            color::TEXT_MUTED
+        };
+        r = r.push(mono(s).size(size::CAPTION).color(c));
+    }
+    r.push(
+        mono(format!("updated {}", ago(m.updated_at, app.now)))
+            .size(size::CAPTION)
+            .color(color::TEXT_FAINT),
+    )
+    .into()
+}
+
+/// A home card.
+fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
+    let m = &app.snap.matters[mi as usize];
+    let done = m.state == MatterState::Done;
+    let mut head = row![state_chip(m.state)]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
+    for t in m.tags.iter().take(2) {
+        head = head.push(faint(format!("#{t}")).size(size::CAPTION));
+    }
+    head = head
+        .push(Space::new().width(Length::Fill))
+        .push(meta_line(app, m));
+    let mut c = column![
+        head,
+        column![
+            clamp(
+                &m.title,
+                size::SUBTITLE,
+                if done { color::TEXT_MUTED } else { color::TEXT },
+                2
+            ),
+            clamp(&m.status, size::BODY, color::TEXT_MUTED, 2),
+        ]
+        .spacing(space::XS),
+    ]
+    .spacing(space::MD);
+    if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
+        c = c.push(p);
+    }
+    if let Some(b) = blocker(m) {
+        c = c.push(b);
+    }
+    let open: Vec<usize> = (0..m.next_steps.len()).collect();
+    if !open.is_empty() {
+        let mut steps = Column::new().spacing(space::XS);
+        for &si in open.iter().take(CARD_STEPS) {
+            steps = steps.push(step_row(app, mi, m, si, false));
+        }
+        if open.len() > CARD_STEPS {
+            steps = steps.push(
+                faint(format!("+{} more steps", open.len() - CARD_STEPS)).size(size::CAPTION),
+            );
+        }
+        c = c.push(steps);
+    }
+    if !done {
+        c = c.push(
+            row![
+                actions(app, mi, m),
+                Space::new().width(Length::Fill),
+                button(text("Details →").size(size::SMALL).color(color::CYAN))
+                    .padding(0)
+                    .style(theme::button_link)
+                    .on_press(Message::OpenMatter(mi)),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    let body = container(c).padding(space::XL).width(Length::Fill).style(
+        if m.state == MatterState::Blocked {
+            theme::card_accent
+        } else {
+            theme::card
+        },
+    );
+    // Done matters read muted (title, no actions) and leave after 24 h.
+    let el: Element<'a, Message> = button(body)
+        .padding(0)
+        .width(Length::Fill)
+        .style(theme::button_link)
+        .on_press(Message::OpenMatter(mi))
+        .into();
+    el
+}
+
+fn empty_state<'a>() -> Element<'a, Message> {
+    container(
+        column![
+            text("◈").size(size::KPI).color(color::MAGENTA),
+            text("Nothing ongoing yet")
+                .size(size::TITLE)
+                .font(theme::SANS_SEMIBOLD),
+            muted(
+                "Your agent fills this page: the matters it is following across mail, sites, \
+                 code and chat, each with its status and the next steps for you.",
+            )
+            .center()
+            .width(Length::Fixed(layout::EMPTY_W)),
+            faint("It pushes them with daily ingest matters. Daily shows nothing it made up.")
+                .size(size::CAPTION),
+        ]
+        .spacing(space::MD)
+        .align_x(Alignment::Center),
+    )
+    .padding([space::XXXL, space::XL])
+    .width(Length::Fill)
+    .center_x(Length::Fill)
+    .style(theme::card)
+    .into()
+}
+
+pub fn header(app: &App) -> Option<super::page::Header<'_>> {
+    if let Some(mi) = app.open_matter() {
+        let m = &app.snap.matters[mi as usize];
+        let back = button(text("← Ongoing").size(size::SMALL).color(color::CYAN))
+            .padding([space::XS, space::MD])
+            .style(theme::chip(false))
+            .on_press(Message::CloseMatter);
+        return Some(super::page::Header {
+            title: m.title.as_str(),
+            subtitle: m.status.as_str().into(),
+            actions: Some(back.into()),
+        });
+    }
+    let mine = split(app).0;
+    let n = mine.len();
+    let needs = mine
+        .iter()
+        .filter(|&&i| app.snap.matters[i as usize].state == MatterState::Blocked)
+        .count();
+    let mut sub = super::overview::date_title(app.now);
+    if n > 0 {
+        sub.push_str(&format!(" · {n} need{} you", if n == 1 { "s" } else { "" }));
+    }
+    if needs > 0 {
+        sub.push_str(&format!(" · {needs} blocked"));
+    }
+    Some(super::page::Header {
+        title: "Ongoing",
+        subtitle: sub.into(),
+        actions: None,
+    })
+}
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    if let Some(mi) = app.open_matter() {
+        return detail(app, mi);
+    }
+    if app.derived.ongoing.is_empty() {
+        return empty_state();
+    }
+    let (list, quiet) = split(app);
+    let footer = quiet_footer(app, quiet);
+    if list.is_empty() {
+        return column![
+            container(
+                column![
+                    text("Nothing needs you right now")
+                        .size(size::TITLE)
+                        .font(theme::SANS_SEMIBOLD),
+                    muted("Your agent is on it. New decisions and steps for you land here."),
+                ]
+                .spacing(space::SM)
+                .align_x(Alignment::Center),
+            )
+            .padding(space::XXL)
+            .center_x(Length::Fill)
+            .style(theme::card),
+            footer,
+        ]
+        .spacing(space::LG)
+        .into();
+    }
+    let cards = iced::widget::responsive(move |area| {
+        let cards: Vec<Element<'_, Message>> = list
+            .iter()
+            .enumerate()
+            .map(|(n, &mi)| {
+                super::anim::enter(card(app, mi), app.card_progress(n.min(8)), color::BG)
+            })
+            .collect();
+        if area.width >= TWO_COLUMNS {
+            // Two columns, filled row by row so priority reads left to right.
+            let mut left = Column::new().spacing(space::LG).width(Length::Fill);
+            let mut right = Column::new().spacing(space::LG).width(Length::Fill);
+            for (i, c) in cards.into_iter().enumerate() {
+                if i % 2 == 0 {
+                    left = left.push(c);
+                } else {
+                    right = right.push(c);
+                }
+            }
+            row![left, right].spacing(space::LG).into()
+        } else {
+            Column::with_children(cards).spacing(space::LG).into()
+        }
+    })
+    .height(Length::Shrink);
+    column![cards, footer].spacing(space::LG).into()
+}
+
+/// "Nothing for you right now (N)": done and informational matters, collapsed.
+fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
+    if quiet.is_empty() {
+        return Space::new().into();
+    }
+    let open = app.quiet_open;
+    let toggle = button(
+        row![
+            text(if open { "▾" } else { "▸" })
+                .size(size::SMALL)
+                .color(color::TEXT_FAINT),
+            text(format!("Nothing for you right now ({})", quiet.len()))
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED),
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::SM, space::MD])
+    .style(theme::button_link)
+    .on_press(Message::ToggleQuiet);
+    let mut col = column![toggle].spacing(space::XS);
+    if open {
+        for mi in quiet {
+            let m = &app.snap.matters[mi as usize];
+            col = col.push(
+                button(
+                    row![
+                        state_chip(m.state),
+                        container(fit(
+                            &m.title,
+                            size::SMALL,
+                            theme::SANS_SEMIBOLD,
+                            color::TEXT
+                        ))
+                        .width(Length::FillPortion(2)),
+                        container(fit(&m.status, size::SMALL, theme::SANS, color::TEXT_MUTED))
+                            .width(Length::FillPortion(3)),
+                        mono(ago(m.updated_at, app.now))
+                            .size(size::CAPTION)
+                            .color(color::TEXT_FAINT)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(space::MD)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([space::SM, space::MD])
+                .style(theme::row_item(false))
+                .on_press(Message::OpenMatter(mi)),
+            );
+        }
+    }
+    col.into()
+}
+
+// --- Detail ------------------------------------------------------------------------
+
+/// A source chip: opens the item as read-only evidence (ui2's drill-down).
+fn source_chip<'a>(mi: u32, si: usize, s: &'a MatterSource) -> Element<'a, Message> {
+    let r = row![
+        text(source_glyph(s.kind))
+            .size(size::CAPTION)
+            .color(color::CYAN),
+        text(s.label.as_str())
+            .size(size::SMALL)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(space::XS)
+    .align_y(Alignment::Center);
+    button(r)
+        .padding([space::XS, space::MD])
+        .style(theme::chip(false))
+        .on_press(Message::OpenEvidence(mi, si as u32))
+        .into()
+}
+
+fn detail(app: &App, mi: u32) -> Element<'_, Message> {
+    let m = &app.snap.matters[mi as usize];
+    let mut head = row![state_chip(m.state)]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
+    for t in &m.tags {
+        head = head.push(faint(format!("#{t}")).size(size::CAPTION));
+    }
+    head = head
+        .push(Space::new().width(Length::Fill))
+        .push(meta_line(app, m));
+
+    // Title and status are the page header.
+    let mut top = column![head].spacing(space::MD);
+    if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
+        top = top.push(p);
+    }
+    if let Some(b) = blocker(m) {
+        top = top.push(b);
+    }
+    top = top.push(actions(app, mi, m));
+
+    let mut col = column![
+        container(top)
+            .padding(space::XL)
+            .width(Length::Fill)
+            .style(theme::card_accent)
+    ]
+    .spacing(space::LG);
+
+    // Do it for me: exactly what the agent will do.
+    if let Some(d) = &m.do_it {
+        col = col.push(
+            container(
+                column![
+                    label("DO IT FOR ME"),
+                    text(d.preview.as_str()).size(size::BODY),
+                    faint("Your agent does this only after you press the button.")
+                        .size(size::CAPTION),
+                ]
+                .spacing(space::SM),
+            )
+            .padding(space::LG)
+            .width(Length::Fill)
+            .style(theme::preview),
+        );
+    }
+
+    // Next steps, the full checklist.
+    let mut steps = Column::new().spacing(space::SM);
+    if m.next_steps.is_empty() {
+        steps = steps.push(muted("No steps for you right now."));
+    }
+    for si in 0..m.next_steps.len() {
+        steps = steps.push(step_row(app, mi, m, si, true));
+    }
+    let left_done = (0..m.next_steps.len())
+        .filter(|&i| step_done(app, m, i))
+        .count();
+    col = col.push(super::widgets::section(
+        "NEXT STEPS",
+        Some(faint(format!("{left_done}/{} done", m.next_steps.len())).into()),
+        steps,
+    ));
+
+    // Sources: collapsed by default; reference chips only.
+    if !m.sources.is_empty() {
+        let open = app.sources_open;
+        let toggle = button(
+            row![
+                text(if open { "▾" } else { "▸" })
+                    .size(size::SMALL)
+                    .color(color::TEXT_MUTED),
+                label("SOURCES"),
+                faint(format!("{}", m.sources.len())).size(size::CAPTION),
+                Space::new().width(Length::Fill),
+                faint(if open {
+                    "Hide"
+                } else {
+                    "What the agent looked at"
+                })
+                .size(size::CAPTION),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([space::MD, space::LG])
+        .style(theme::row_item(false))
+        .on_press(Message::ToggleSources);
+        let mut sc = column![toggle].spacing(space::SM);
+        if open {
+            sc = sc.push(
+                container(
+                    iced::widget::row(
+                        m.sources
+                            .iter()
+                            .enumerate()
+                            .map(|(si, s)| source_chip(mi, si, s)),
+                    )
+                    .spacing(space::SM)
+                    .wrap(),
+                )
+                .padding([0.0, space::LG]),
+            );
+        }
+        col = col.push(
+            container(sc)
+                .padding(space::SM)
+                .width(Length::Fill)
+                .style(theme::card),
+        );
+    }
+    col.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+
+    #[test]
+    fn ago_and_due_are_short() {
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 9, 41, 0).unwrap();
+        let u = now.with_timezone(&Utc);
+        assert_eq!(ago(u - Duration::seconds(20), now), "just now");
+        assert_eq!(ago(u - Duration::minutes(12), now), "12m ago");
+        assert_eq!(ago(u - Duration::hours(3), now), "3h ago");
+        assert_eq!(due_label(u, now), "Due today");
+        assert_eq!(due_label(u + Duration::days(1), now), "Due tomorrow");
+        assert_eq!(due_label(u - Duration::days(2), now), "Overdue 2 d");
+        assert_eq!(due_label(u + Duration::days(3), now), "Due Fri 11 Dec");
+    }
+}
