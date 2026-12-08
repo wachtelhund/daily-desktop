@@ -338,7 +338,16 @@ fn context_block(s: &Sheet) -> Element<'_, Message> {
         Some(f) => column![
             small_caps(f.kind),
             text(&f.title).size(size::BODY).font(theme::SANS_SEMIBOLD),
-            mono(&f.sub).size(size::SMALL).color(color::TEXT_MUTED),
+            // One line: sheet width minus the sheet and card padding.
+            mono(super::textfit::fit(
+                &f.sub,
+                overlay::SIDE_SHEET_W - 2.0 * (space::XL + space::LG),
+                size::SMALL,
+                super::textfit::MONO_EM,
+            ))
+            .size(size::SMALL)
+            .color(color::TEXT_MUTED)
+            .wrapping(text::Wrapping::None),
         ]
         .spacing(space::XS)
         .into(),
