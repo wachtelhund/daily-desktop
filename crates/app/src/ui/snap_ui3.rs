@@ -243,7 +243,8 @@ pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
     v
 }
 
-/// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / running / failed.
+/// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / sent /
+/// failed, 2 = running / sending / proposed.
 fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
     use daily_core::Recipient;
@@ -256,7 +257,15 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             s.to_owned()
         }
     };
-    let st = |done: S| if stage == 0 { S::Proposed } else { done };
+    let st = |done: S| match stage {
+        0 => S::Proposed,
+        1 => done,
+        _ => match done {
+            S::Done => S::Running,
+            S::Sent => S::Sending,
+            _ => S::Proposed,
+        },
+    };
     let mut a = vec![
         Action {
             action_id: "a1".into(),
@@ -267,11 +276,11 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             ),
             editable_text: None,
             to: vec![],
-            cc: Vec::new(),
+            cc: vec![],
             subject: None,
             target: None,
             status: st(S::Done),
-            link: (stage > 0).then(|| "https://example.invalid/pr/42/commits".into()),
+            link: (stage == 1).then(|| "https://example.invalid/pr/42/commits".into()),
             error: None,
         },
         Action {
@@ -286,11 +295,14 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
                 name: Some("Maya Chen".into()),
                 email: "maya@example.invalid".into(),
             }],
-            cc: Vec::new(),
-            subject: None,
+            cc: vec![Recipient {
+                name: Some("Jonas Berg".into()),
+                email: "jonas@example.invalid".into(),
+            }],
+            subject: Some("Re: Postgres bump".into()),
             target: None,
-            status: st(S::Running),
-            link: None,
+            status: st(S::Sent),
+            link: (stage == 1).then(|| "https://example.invalid/mail/thread/7".into()),
             error: None,
         },
         Action {
@@ -300,12 +312,12 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             preview: ext("Adds a note to the Arc project: database upgrade slips one day"),
             editable_text: None,
             to: vec![],
-            cc: Vec::new(),
+            cc: vec![],
             subject: None,
             target: None,
             status: st(S::Failed),
             link: None,
-            error: (stage > 0)
+            error: (stage == 1)
                 .then(|| "Arc returned 403: the agent has no write access to this project.".into()),
         },
     ];
@@ -401,8 +413,13 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "fix-running-done",
-            "Fix: done with link, running, failed",
+            "Fix: done with link, mail sent with thread link, failed",
             fix_app(false, Some(1)),
+        ),
+        (
+            "fix-sending",
+            "Fix: agent running, mail sending",
+            fix_app(false, Some(2)),
         ),
         (
             "arc",

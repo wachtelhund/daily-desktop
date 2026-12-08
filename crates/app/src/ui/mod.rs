@@ -51,6 +51,7 @@ use derived::{Derived, MailFilter, Target};
 use iced::widget::{container, mouse_area, opaque, stack};
 use iced::widget::{operation, text_editor};
 use iced::{Element, Length, Subscription, Task, keyboard};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Decode HTML entities that leak from providers (`&amp;`, `&#39;`,
@@ -244,8 +245,19 @@ pub struct App {
     /// Live agent requests and results (Home rail).
     activity: activity::Feed,
     mail_body: Option<(String, Result<String, String>)>,
+    /// The loaded body, rendered once (links, quotes, signature) for the reader.
+    mail_render: Option<(String, pages::mail_body::Rendered)>,
+    /// Quoted history expanded in the reader.
+    show_quoted: bool,
     draft: text_editor::Content,
     draft_for: Option<String>,
+    /// Where the editor's draft came from (label above the editor).
+    draft_source: DraftSource,
+    /// The latest `draft_reply` request to the user's agent, if any.
+    draft_req: Option<DraftReq>,
+    /// Local read state set by the user (optimistic), kept over stale
+    /// refreshes until it expires (the agent applies it in the meantime).
+    read_local: HashMap<String, (bool, Instant)>,
 
     // Calendar
     week_start: NaiveDate,
@@ -276,6 +288,29 @@ pub struct App {
     ai_seq: u64,
 }
 
+/// Where the reply draft in the editor came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftSource {
+    None,
+    /// The local AI's draft from the insight ("Offline draft").
+    Offline,
+    /// The user's agent answered a `draft_reply` request.
+    Agent,
+}
+
+/// An open `draft_reply` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftReq {
+    pub mail_id: String,
+    pub request_id: String,
+    pub since: Instant,
+    /// `Some` once the agent reported a failure.
+    pub error: Option<String>,
+}
+
+/// Optimistic read state wins over refreshes for this long.
+const READ_LOCAL_TTL: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Clone)]
 pub enum Message {
     // First run (owned by agentlink; see first_run.rs).
@@ -302,8 +337,6 @@ pub enum Message {
     Select(Sel),
     /// Click on a Do-next row (index into `derived.do_next`).
     DoOpen(usize),
-    /// Open an https link (agent results, actions).
-    OpenLink(String),
     /// Go to the item's page and select it.
     Show(Sel),
     Open(Sel),
@@ -318,6 +351,19 @@ pub enum Message {
     MailBody(String, Result<String, String>),
     DraftEdit(text_editor::Action),
     CopyDraft,
+    /// Show / hide quoted history in the reader.
+    ToggleQuoted,
+    /// `u` / button: mark the open mail unread (locally now, agent queued).
+    MarkUnread,
+    /// Ask the user's agent to draft a reply to the open mail.
+    AgentDraft,
+    /// The agent answered a `draft_reply` request (`daily ingest agent`).
+    AgentDrafted {
+        request_id: String,
+        result: Result<String, String>,
+    },
+    /// Open a link (mail body, agent results and actions); only https opens.
+    OpenLink(String),
 
     GhTab(github::Tab),
     /// Open an Arc item in the browser.
@@ -433,8 +479,13 @@ impl App {
             anim_bench: None,
             activity: activity::Feed::default(),
             mail_body: None,
+            mail_render: None,
+            show_quoted: false,
             draft: text_editor::Content::new(),
             draft_for: None,
+            draft_source: DraftSource::None,
+            draft_req: None,
+            read_local: HashMap::new(),
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
@@ -468,10 +519,11 @@ impl App {
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
         // Ambient motion: first-run grid drift and breathing dots, the agent
-        // "working" sweep while a fix is pending or running, and the pulse of
-        // agent requests still running on Home.
+        // "working" sweep while a fix is pending or running or a reply is being
+        // drafted, and the pulse of agent requests still running on Home.
         self.clock.continuous = self.first_run.is_first_run()
             || self.fixes.animating()
+            || self.draft_pending().is_some()
             || (self.page == Page::Overview && self.activity.live());
     }
 
@@ -488,7 +540,83 @@ impl App {
 
     fn rebuild(&mut self) {
         decode_snapshot(&mut self.snap);
+        self.apply_read_local();
         self.derived = Derived::build(&self.snap, self.now, self.week_start);
+    }
+
+    /// Re-apply the user's own read/unread choices over (possibly stale)
+    /// refreshed mail, dropping expired ones.
+    fn apply_read_local(&mut self) {
+        if self.read_local.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        self.read_local
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < READ_LOCAL_TTL);
+        for m in &mut self.snap.mail {
+            if let Some(&(read, _)) = self.read_local.get(&m.id) {
+                m.unread = !read;
+            }
+        }
+    }
+
+    /// Set a mail's read state now and queue the matching request for the agent.
+    fn set_read(&mut self, id: &str, read: bool) {
+        let Some(m) = self.snap.mail.iter_mut().find(|m| m.id == id) else {
+            return;
+        };
+        if m.unread != read {
+            return;
+        }
+        m.unread = !read;
+        self.read_local
+            .insert(id.to_owned(), (read, Instant::now()));
+        let ids = vec![id.to_owned()];
+        // A failed queue (store unavailable) keeps the local state; the
+        // next open/mark tries again.
+        let _ = crate::agent_req::request(if read {
+            crate::agent_req::Req::MarkRead(ids)
+        } else {
+            crate::agent_req::Req::MarkUnread(ids)
+        });
+        self.rebuild();
+    }
+
+    /// Ask the user's agent for a reply draft to the open mail.
+    fn request_draft(&mut self) {
+        let Some(m) = self
+            .sel_mail
+            .as_deref()
+            .and_then(|id| self.snap.mail.iter().find(|m| m.id == id))
+        else {
+            return;
+        };
+        let r = crate::agent_req::request(crate::agent_req::Req::DraftReply {
+            mail_id: m.id.clone(),
+            thread_id: m.thread_id.clone(),
+            instruction: None,
+        });
+        self.draft_req = Some(match r {
+            Ok(request_id) => DraftReq {
+                mail_id: m.id.clone(),
+                request_id,
+                since: Instant::now(),
+                error: None,
+            },
+            Err(e) => DraftReq {
+                mail_id: m.id.clone(),
+                request_id: String::new(),
+                since: Instant::now(),
+                error: Some(format!("Could not queue the request: {e}")),
+            },
+        });
+    }
+
+    /// A draft request for the open mail that is still waiting.
+    pub fn draft_pending(&self) -> Option<&DraftReq> {
+        self.draft_req
+            .as_ref()
+            .filter(|d| d.error.is_none() && self.sel_mail.as_deref() == Some(d.mail_id.as_str()))
     }
 
     fn item_ref(&self, s: Sel) -> Option<ItemRef> {
@@ -557,10 +685,19 @@ impl App {
                     .insight
                     .and_then(|x| self.snap.insights[x as usize].draft.as_deref())
                     .unwrap_or("");
+                self.draft_source = if draft.trim().is_empty() {
+                    DraftSource::None
+                } else {
+                    DraftSource::Offline
+                };
                 self.draft =
                     text_editor::Content::with_text(&daily_core::text::decode_entities(draft));
                 self.draft_for = Some(id.clone());
+                // Opening a mail reads it: instantly here, queued for the agent.
+                self.set_read(&id, true);
                 self.mail_body = None;
+                self.mail_render = None;
+                self.show_quoted = false;
                 let scroll = self.mail_scroll_offset_to_show(i);
                 let fetch = Task::perform(jobs::mail_body(id.clone()), move |r| {
                     Message::MailBody(id.clone(), r)
@@ -962,6 +1099,8 @@ impl App {
                 }))
             }
             A::PrevWeek | A::NextWeek => Task::none(),
+            A::MarkUnread if self.page == Page::Mail => self.update(Message::MarkUnread),
+            A::MarkUnread => Task::none(),
         }
     }
 
@@ -979,6 +1118,26 @@ impl App {
             Message::Navigate(p) => self.page = p,
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
+                if let SyncEvent::AgentResult(res) = &e
+                    && res.kind == daily_core::AgentKind::DraftReply
+                    && res.status.is_final()
+                {
+                    let result = if res.status.is_failure() {
+                        Err(res
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "The agent could not draft a reply.".into()))
+                    } else {
+                        res.draft
+                            .clone()
+                            .filter(|d| !d.trim().is_empty())
+                            .ok_or_else(|| "The agent sent no draft.".into())
+                    };
+                    let _ = self.update(Message::AgentDrafted {
+                        request_id: res.request_id.clone(),
+                        result,
+                    });
+                }
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
@@ -1087,7 +1246,6 @@ impl App {
             }
 
             Message::Select(s) => return self.select(s),
-            Message::OpenLink(u) => jobs::open_url(&u),
             Message::DoOpen(n) => {
                 let Some(r) = self.derived.do_next.get(n) else {
                     return Task::none();
@@ -1146,10 +1304,46 @@ impl App {
             Message::BenchFrame(t) => return bench::frame(self, t),
             Message::MailBody(id, r) => {
                 if self.sel_mail.as_deref() == Some(id.as_str()) {
+                    self.mail_render = match &r {
+                        Ok(b) if !b.trim().is_empty() => {
+                            Some((id.clone(), pages::mail_body::render(b)))
+                        }
+                        _ => None,
+                    };
                     self.mail_body = Some((id, r));
                 }
             }
             Message::DraftEdit(a) => self.draft.perform(a),
+            Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
+            Message::MarkUnread => {
+                if let Some(id) = self.sel_mail.clone() {
+                    self.set_read(&id, false);
+                }
+            }
+            Message::AgentDraft => self.request_draft(),
+            Message::AgentDrafted { request_id, result } => {
+                let Some(req) = self
+                    .draft_req
+                    .as_mut()
+                    .filter(|d| d.request_id == request_id)
+                else {
+                    // Not ours (or superseded by a newer request).
+                    return Task::none();
+                };
+                match result {
+                    Ok(text) => {
+                        if self.draft_for.as_deref() == Some(req.mail_id.as_str()) {
+                            self.draft = text_editor::Content::with_text(
+                                &daily_core::text::decode_entities(&text),
+                            );
+                            self.draft_source = DraftSource::Agent;
+                        }
+                        self.draft_req = None;
+                    }
+                    Err(e) => req.error = Some(e),
+                }
+            }
+            Message::OpenLink(u) => jobs::open_url(&u),
             Message::CopyDraft => {
                 let t = self.draft.text();
                 if !t.trim().is_empty() {
@@ -1663,6 +1857,69 @@ mod tests {
         assert!(a.draft.text().starts_with("Hi Anna"));
         let _ = a.update(Message::Select(Sel::Mail(1)));
         assert!(a.draft.text().trim().is_empty());
+    }
+
+    #[test]
+    fn opening_mail_reads_it_optimistically_and_u_marks_unread() {
+        let mut a = app();
+        let id = a.snap.mail[0].id.clone();
+        a.snap.mail[0].unread = true;
+        a.rebuild();
+        let _ = a.update(Message::Select(Sel::Mail(0)));
+        assert!(!a.snap.mail[0].unread);
+        assert!(
+            crate::agent_req::sent()
+                .iter()
+                .any(|(_, r)| *r == crate::agent_req::Req::MarkRead(vec![id.clone()]))
+        );
+        // A stale refresh (still unread at the source) does not flip it back.
+        let mut stale = a.snap.mail.clone();
+        stale[0].unread = true;
+        let _ = a.update(Message::MailLoaded(Ok(stale)));
+        assert!(!a.snap.mail[0].unread);
+        // `u` in the mail page marks it unread again and queues that.
+        a.page = Page::Mail;
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('u'))));
+        assert!(a.snap.mail[0].unread);
+        assert!(
+            crate::agent_req::sent()
+                .iter()
+                .any(|(_, r)| *r == crate::agent_req::Req::MarkUnread(vec![id.clone()]))
+        );
+    }
+
+    #[test]
+    fn agent_draft_pending_then_result_or_error() {
+        let mut a = app();
+        let _ = a.update(Message::Select(Sel::Mail(1)));
+        let _ = a.update(Message::AgentDraft);
+        let rid = a.draft_pending().expect("pending").request_id.clone();
+        // Somebody else's result is ignored.
+        let _ = a.update(Message::AgentDrafted {
+            request_id: "other".into(),
+            result: Ok("nope".into()),
+        });
+        assert!(a.draft_pending().is_some());
+        // Failure: error state, retry makes a new pending request.
+        let _ = a.update(Message::AgentDrafted {
+            request_id: rid.clone(),
+            result: Err("busy".into()),
+        });
+        assert!(a.draft_pending().is_none());
+        assert_eq!(
+            a.draft_req.as_ref().and_then(|d| d.error.as_deref()),
+            Some("busy")
+        );
+        let _ = a.update(Message::AgentDraft);
+        let rid2 = a.draft_pending().expect("pending again").request_id.clone();
+        assert_ne!(rid, rid2);
+        let _ = a.update(Message::AgentDrafted {
+            request_id: rid2,
+            result: Ok("Hej Anna,\n\nlåter bra.".into()), // english-check: allow-swedish-fixture
+        });
+        assert!(a.draft_req.is_none());
+        assert_eq!(a.draft_source, DraftSource::Agent);
+        assert!(a.draft.text().starts_with("Hej Anna"));
     }
 
     #[test]

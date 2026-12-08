@@ -797,3 +797,50 @@ pub fn long_snapshot() -> Snapshot {
     }
     s
 }
+
+/// A fabricated plain-text body for the mail reader screens: label + `<url>`
+/// tail, a bare URL, bold, bullets, a signature and quoted history. The long
+/// set adds entities, blank-line runs and a very long link.
+pub fn mail_body() -> String {
+    let mut b = String::from(
+        "Hi,\n\n\
+         Legal signed off on most of it, but clause 7.2 on data retention still needs *your call* \
+         before we send it back. The redlines are here: Open the contract draft <https://docs.example.com/d/acme-pilot-v7>\n\n\
+         Three things to confirm:\n\
+         * 90-day retention for raw telemetry\n\
+         * deletion on request within 30 days\n\
+         * the sub-processor list in annex B\n\n\
+         Background notes: https://wiki.example.com/pilots/northwind/retention-policy-2026?ref=mail\n\n\
+         Thanks!\nMaya\n\
+         -- \n\
+         Maya Chen\nHead of Partnerships, Northwind Traders\n+1 555 0100\n\n\
+         On Mon, 7 Dec 2026 at 09:14, Jonas Berg <jonas.berg@example.com> wrote:\n\
+         > Can we get the retention question answered before Friday?\n\
+         > The customer wants to countersign on Monday.\n",
+    );
+    if LONG.with(std::cell::Cell::get) {
+        b = b.replace(
+            "Thanks!",
+            "P.S. Finance asks whether the &lt;pilot&gt; pricing applies to region two &amp;amp; three \
+             &ndash; see the very long tracking link https://tracking.example.com/c/v2/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLXJlYWxseS1sb25nLXBhdGg/abcdefghijklmnopqrstuvwxyz0123456789\n\n\n\n\n\
+             Thanks!",
+        );
+        b.push_str(
+            "\n-----Original Message-----\nFrom: Priya Natarajan\nSent: Friday\n> > nested quote\n",
+        );
+    }
+    b
+}
+
+/// A fabricated reply draft "from the user's agent" for the draft-ready screen.
+pub fn agent_draft() -> String {
+    let mut d = String::from(
+        "Hi Maya,\n\nThanks for driving this. On 7.2: let's keep 90-day retention for raw telemetry \
+         and commit to deletion on request within 30 days. The annex B list is fine as is.\n\n\
+         Send it back to them today; I can countersign Monday.\n\nBest,\nHampus",
+    );
+    if LONG.with(std::cell::Cell::get) {
+        d.push_str("\n\nP.S. &lt;Region two &amp;amp; three&gt; pricing: yes, same as the pilot &ndash; for the first twelve months, then the standard list price applies unless we agree otherwise.");
+    }
+    d
+}
