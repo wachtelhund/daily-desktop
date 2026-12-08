@@ -10,6 +10,7 @@
 //!   `X-Daily-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(key, "<t>.<raw body>")>`, where the
 //!   key is the secret file's text (the 64 hex characters, trimmed).
 
+use daily_core::matters::MatterRef;
 use daily_core::{AgentItem, AgentKind, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -293,7 +294,16 @@ pub struct RequestBody {
     pub approve: Option<Approve>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismiss: Option<Dismiss>,
+    /// `do_it` / `step_done` / `step_undone`: the matter (and step).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<MatterRef>,
+    /// Human title, as the activity tray shows it ("Drafting reply to ...").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
+
+/// Longest request title.
+pub const MAX_TITLE: usize = 200;
 
 impl RequestBody {
     pub fn new(request_id: String, kind: AgentKind) -> Self {
@@ -309,6 +319,8 @@ impl RequestBody {
             instruction: None,
             approve: None,
             dismiss: None,
+            matter: None,
+            title: None,
         }
     }
 
@@ -329,7 +341,50 @@ impl RequestBody {
         let draft =
             self.mail_id.is_some() || self.thread_id.is_some() || self.instruction.is_some();
         let (approve, dismiss) = (self.approve.is_some(), self.dismiss.is_some());
+        if self
+            .title
+            .as_ref()
+            .is_some_and(|t| t.chars().count() > MAX_TITLE)
+        {
+            return bad("title too long");
+        }
+        let matter = self.matter.is_some();
+        let matter_ok = |step: bool| {
+            self.matter.as_ref().is_some_and(|m| {
+                !m.id.is_empty() && (!step || m.step_id.as_deref().is_some_and(|s| !s.is_empty()))
+            })
+        };
+        if matter
+            && !matches!(
+                self.kind,
+                AgentKind::DoIt | AgentKind::StepDone | AgentKind::StepUndone
+            )
+        {
+            return bad("matter is only for do_it, step_done and step_undone");
+        }
         match self.kind {
+            AgentKind::DoIt => {
+                if !matter_ok(false) {
+                    return bad("matter {id, step_id?} is required");
+                }
+                if marks || draft || approve || dismiss || self.item.is_some() {
+                    return bad("only matter and prompt");
+                }
+            }
+            AgentKind::StepDone | AgentKind::StepUndone => {
+                if !matter_ok(true) {
+                    return bad("matter {id, step_id} is required");
+                }
+                if marks
+                    || draft
+                    || approve
+                    || dismiss
+                    || self.item.is_some()
+                    || self.prompt.is_some()
+                {
+                    return bad("only matter");
+                }
+            }
             AgentKind::MarkRead | AgentKind::MarkUnread => {
                 if !marks || self.mail_ids.len() > MAX_MARK_IDS {
                     return bad("mail_ids must list 1 to 500 ids");
