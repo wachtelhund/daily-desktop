@@ -554,6 +554,7 @@ dependencies = [
  "iced_graphics",
  "iced_test",
  "log",
+ "png",
  "serde_json",
 ]
 
