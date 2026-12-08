@@ -1331,9 +1331,10 @@ impl App {
                 {
                     return Some((e.request_id.clone(), tray::State::Running));
                 }
-                let open = actions
-                    .iter()
-                    .any(|a| a.status == daily_core::ActionStatus::Proposed);
+                let open = actions.iter().enumerate().any(|(ai, a)| {
+                    a.status == daily_core::ActionStatus::Proposed
+                        && !self.fixes.already_replied(fi, ai)
+                });
                 Some((
                     e.request_id.clone(),
                     if open {
@@ -2616,6 +2617,26 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn a_reply_to_a_thread_you_answered_is_already_replied_and_not_approvable() {
+        let mut a = snap_ui3::replied_app();
+        let fix::State::Proposal { actions, .. } = &a.fixes.list[0].state else {
+            panic!("no proposal")
+        };
+        let reply = actions
+            .iter()
+            .position(|x| x.kind == daily_core::ProposalActionType::ReplyMail)
+            .unwrap();
+        assert!(a.fixes.already_replied(0, reply));
+        // Other actions stay approvable.
+        assert!(!a.fixes.already_replied(0, 0));
+        let before = a.agent_out.len();
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, reply)));
+        assert_eq!(a.agent_out.len(), before, "approve must not be sent");
+        // Forwards and other actions are never guarded.
+        assert!(!a.fixes.already_replied(0, 2));
     }
 
     #[test]

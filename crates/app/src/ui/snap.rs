@@ -168,6 +168,7 @@ fn demo_activity(a: &mut App) {
                 None,
             ),
         ],
+        proposed_at: None,
     });
     a.activity.on_request(
         "req-fix",

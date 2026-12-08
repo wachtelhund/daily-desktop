@@ -33,6 +33,10 @@ pub enum Request {
         /// Arc only: the allowed URL prefix of pushed Arc links (`https://<host>/`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_url: Option<String>,
+        /// Mail only: the user's own addresses (replaces the list; `[]` clears it). Kept on
+        /// this Mac; Daily uses them to never propose a reply the user already sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        me: Option<Vec<String>>,
     },
     /// Check that a source can work right now (tool signed in, permission granted, store present).
     /// Reads nothing but metadata and exit codes; never prints source content.
@@ -116,7 +120,9 @@ fn configure_params() -> Value {
             "provider": { "type": "string", "enum": ["agent-bridge", "macos-local"],
                           "description": "mail/calendar only; default agent-bridge" },
             "base_url": { "type": "string",
-                          "description": "arc only: the Arc base URL, https://<host>/" }
+                          "description": "arc only: the Arc base URL, https://<host>/" },
+            "me": { "type": "array", "items": { "type": "string" },
+                    "description": "mail only: the user's own addresses (replaces the list)" }
         },
         "required": ["source"],
         "additionalProperties": false
@@ -549,6 +555,7 @@ mod tests {
             enabled: true,
             provider: None,
             base_url: None,
+            me: None,
         })
         .unwrap();
         assert_eq!(
@@ -613,7 +620,8 @@ mod tests {
                 source: SourceKind::Github,
                 enabled: true,
                 provider: None,
-                base_url: None
+                base_url: None,
+                me: None
             }
         );
         let r = Request::from_rpc(

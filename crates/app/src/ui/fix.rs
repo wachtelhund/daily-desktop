@@ -307,6 +307,20 @@ impl Fix {
 }
 
 impl Fixes {
+    /// dd-link's dedupe guard blocks proposed action `ai` of card `fi`
+    /// (you already replied, or the thread moved on): "Already replied".
+    pub fn already_replied(&self, fi: usize, ai: usize) -> bool {
+        self.guard(fi, ai).is_some()
+    }
+
+    fn guard(&self, fi: usize, ai: usize) -> Option<daily_core::ReplyGuard> {
+        let State::Proposal { actions, .. } = &self.list.get(fi)?.state else {
+            return None;
+        };
+        let a = actions.get(ai)?;
+        a.reply_guard.filter(|_| a.status == ActionStatus::Proposed)
+    }
+
     /// Re-send card `fi`'s ORIGINAL request (same item, matter, step or
     /// prompt) under a new id; the card waits for the new proposal.
     pub fn rerun(&mut self, fi: usize, now: Instant) -> Option<Outgoing> {
@@ -537,6 +551,9 @@ impl Fixes {
                     .find(|(k, _)| *k == (fi, ai))
                     .map(|(_, t)| t.clone());
                 self.editing = None;
+                if self.already_replied(fi, ai) {
+                    return None;
+                }
                 let (rid, a) = self.action(fi, ai)?;
                 if !matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) {
                     return None;
@@ -780,6 +797,8 @@ fn action_card<'a>(
     now: Instant,
 ) -> Element<'a, Message> {
     let st = a.status;
+    let guard = fixes.guard(fi, ai);
+    let replied = guard.is_some();
     let mut top = row![
         chip(type_label(a.kind), color::VIOLET_LIGHT),
         text(a.title.as_str())
@@ -790,7 +809,12 @@ fn action_card<'a>(
     ]
     .spacing(space::SM)
     .align_y(Alignment::Center);
-    if st != ActionStatus::Proposed {
+    if replied {
+        top = top.push(chip(
+            guard.map_or("Already replied", |g| g.label()),
+            color::TEXT_MUTED,
+        ));
+    } else if st != ActionStatus::Proposed {
         top = top.push(chip(status_label(st), status_color(st)));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
@@ -887,6 +911,16 @@ fn action_card<'a>(
     }
     // Status line / buttons.
     let foot: Element<'a, Message> = match st {
+        ActionStatus::Proposed if replied => row![
+            muted(guard.map_or("", |g| g.reason()))
+                .size(size::SMALL)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            super::widgets::ghost("Dismiss", Some(Message::Fix(Msg::Dismiss(fi, Some(ai))))),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center)
+        .into(),
         ActionStatus::Proposed if editing.is_none() => {
             let mut r = row![
                 iced::widget::button(
@@ -971,7 +1005,11 @@ fn action_card<'a>(
     container(col)
         .padding(space::MD)
         .width(Length::Fill)
-        .style(theme::action_card)
+        .style(if replied {
+            theme::action_card_dim
+        } else {
+            theme::action_card
+        })
         .into()
 }
 
@@ -1146,7 +1184,10 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
         State::Proposal { summary, actions } => {
             let open = actions
                 .iter()
-                .filter(|a| a.status == ActionStatus::Proposed)
+                .enumerate()
+                .filter(|(ai, a)| {
+                    a.status == ActionStatus::Proposed && !fixes.already_replied(fi, *ai)
+                })
                 .count();
             let live = actions.iter().any(|a| {
                 matches!(
@@ -1271,6 +1312,7 @@ mod tests {
             error_code: None,
             exec: None,
             wire: None,
+            reply_guard: None,
         }
     }
 

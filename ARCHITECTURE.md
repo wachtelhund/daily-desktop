@@ -340,6 +340,15 @@ local `claude -p` path only keeps priority/insight badges.
   exactly as received (`ProposalAction.wire`, later updates merged key by key). Upsert by `request_id`, then `action_id` (absent fields keep
   their value; a new action needs type/title/preview, a new `send_mail` also `to` and `editable_text`; at
   most 3). Links https only. Unknown request ids: warning, ignored.
+- **Reply dedupe ("Already replied")**: the user's own addresses live in kv `mail.me` (`daily sources
+  configure mail --me <email>` repeatable, `--clear-me`; JSON-RPC `sources.configure {source: mail, me}`;
+  never in the repo). A proposed `reply_mail` / `send_mail` action is checked against its thread's newest
+  known message (`exec.thread_id`, else the thread of `target` / the request's mail;
+  `Store::latest_in_thread`): from a `me` address -> `ReplyGuard::RepliedByYou`, newer than
+  `Proposal.proposed_at` -> `NewerMessage`. Daily sets `ProposalAction.reply_guard` (`agent::
+  apply_reply_guards`) when a result arrives, after each mail push and when the list changes
+  (`refresh_reply_guards`, re-emitted as `AgentResult`); the views show "Already replied" (disabled,
+  `ReplyGuard::label/reason`), `approve` is refused, and a guarded action does not make an entry `needs_you`.
 - **Expired proposals**: a failed result or action with `error_code: "proposal_expired"` (or error text
   "Proposal expired") marks the activity entry `expired`; `agent::retry(request_id)` re-sends the original
   fix/act/do_it (same body, new request id, same title) and links them (`retried_as` / `retry_of`, kv
