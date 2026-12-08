@@ -28,6 +28,7 @@ mod shell;
 mod snap;
 #[cfg(test)]
 mod snap_ui3;
+mod textfit;
 mod update_pill;
 mod widgets;
 
@@ -48,6 +49,52 @@ use iced::widget::{container, mouse_area, opaque, stack};
 use iced::widget::{operation, text_editor};
 use iced::{Element, Length, Subscription, Task, keyboard};
 use std::time::{Duration, Instant};
+
+/// Decode HTML entities that leak from providers (`&amp;`, `&#39;`,
+/// `&amp;lt;` …) in every text the UI shows, once per data change. Borrowing
+/// fast path: strings without '&' are not touched.
+fn decode_snapshot(s: &mut Snapshot) {
+    fn fix(t: &mut String) {
+        if t.contains('&')
+            && let std::borrow::Cow::Owned(d) = daily_core::text::decode_entities(t)
+        {
+            *t = d;
+        }
+    }
+    fn fix_opt(t: &mut Option<String>) {
+        if let Some(t) = t {
+            fix(t);
+        }
+    }
+    for m in &mut s.mail {
+        fix(&mut m.from_name);
+        fix(&mut m.subject);
+        fix(&mut m.snippet);
+    }
+    for e in &mut s.events {
+        fix(&mut e.title);
+        fix(&mut e.calendar);
+        fix_opt(&mut e.location);
+    }
+    for p in &mut s.pull_requests {
+        fix(&mut p.title);
+        fix(&mut p.repo);
+    }
+    for i in &mut s.issues {
+        fix(&mut i.title);
+    }
+    for i in &mut s.insights {
+        fix(&mut i.why);
+        fix_opt(&mut i.draft);
+    }
+    if let Some(b) = &mut s.brief {
+        fix(&mut b.text);
+        for p in &mut b.priorities {
+            fix(&mut p.title);
+            fix_opt(&mut p.why);
+        }
+    }
+}
 
 /// Cards in the longest entrance cascade (keeps frames alive long enough).
 const CASCADE_MAX: usize = 8;
@@ -288,6 +335,8 @@ fn boot() -> (App, Task<Message>) {
 
 impl App {
     fn new(snap: Snapshot, load_error: Option<String>, handles: Handles) -> Self {
+        let mut snap = snap;
+        decode_snapshot(&mut snap);
         let now = Local::now();
         let week_start = derived::monday_of(now.date_naive());
         let derived = Derived::build(&snap, now, week_start);
@@ -361,6 +410,7 @@ impl App {
     }
 
     fn rebuild(&mut self) {
+        decode_snapshot(&mut self.snap);
         self.derived = Derived::build(&self.snap, self.now, self.week_start);
     }
 
@@ -428,7 +478,8 @@ impl App {
                     .insight
                     .and_then(|x| self.snap.insights[x as usize].draft.as_deref())
                     .unwrap_or("");
-                self.draft = text_editor::Content::with_text(draft);
+                self.draft =
+                    text_editor::Content::with_text(&daily_core::text::decode_entities(draft));
                 self.draft_for = Some(id.clone());
                 self.mail_body = None;
                 let scroll = self.mail_scroll_offset_to_show(i);

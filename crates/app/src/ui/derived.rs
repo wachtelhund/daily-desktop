@@ -174,6 +174,13 @@ pub struct Entry {
 
 impl Entry {
     fn new(target: Target, group: Group, title: String, sub: String, keys: &'static str) -> Self {
+        // Pushed data may carry raw HTML entities; the palette shows and
+        // matches the decoded text.
+        let dec = |s: String| match daily_core::text::decode_entities(&s) {
+            std::borrow::Cow::Borrowed(_) => s,
+            std::borrow::Cow::Owned(o) => o,
+        };
+        let (title, sub) = (dec(title), dec(sub));
         Self {
             target,
             group,

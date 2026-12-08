@@ -181,17 +181,24 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "empty",
-            "Overview with an empty cache (sources syncing)",
+            "First sync: nothing cached yet, skeletons (no spinners)",
             demo_app(Snapshot {
                 setup_complete: true,
-                sources: demo::sources(|_| SourceState::Syncing),
+                sources: demo::sources(|_| SourceState::Syncing)
+                    .into_iter()
+                    .map(|mut s| {
+                        s.last_sync = None;
+                        s.item_count = 0;
+                        s
+                    })
+                    .collect(),
                 ..Snapshot::default()
             }),
         ),
     ]
 }
 
-fn settings() -> iced::Settings {
+pub fn settings() -> iced::Settings {
     iced::Settings {
         fonts: theme::FONT_FILES
             .iter()
@@ -203,20 +210,28 @@ fn settings() -> iced::Settings {
     }
 }
 
-/// Render one app state to `<dir>/<name>.png`.
+/// Render one app state to `<dir>/<name>.png` at 1440x900 (@2x).
 pub fn render(app: &App, dir: &Path, name: &str) -> PathBuf {
-    let mut sim = iced_test::Simulator::with_size(settings(), SIZE, view(app));
+    render_at(app, dir, name, SIZE)
+}
+
+/// Render one app state at a logical window `size` (@2x).
+pub fn render_at(app: &App, dir: &Path, name: &str, size: (f32, f32)) -> PathBuf {
+    let mut sim = iced_test::Simulator::with_size(settings(), size, view(app));
     let shot = sim.snapshot(&theme::theme()).expect("snapshot");
     // iced_test names the file `<stem>-<renderer>.png` and only writes it when absent.
-    let stem = dir.join(name);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let f = entry.file_name();
-        let f = f.to_string_lossy();
-        if f.starts_with(&format!("{name}-")) && f.ends_with(".png") {
-            let _ = std::fs::remove_file(entry.path());
+    let tmp = format!("{name}_tmp");
+    let prefix = format!("{tmp}-");
+    let clean = || {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let f = entry.file_name();
+            if f.to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
-    }
-    shot.matches_image(stem.with_extension("png"))
+    };
+    clean();
+    shot.matches_image(dir.join(format!("{tmp}.png")))
         .expect("write png");
     let written = std::fs::read_dir(dir)
         .expect("snap dir")
@@ -224,12 +239,25 @@ pub fn render(app: &App, dir: &Path, name: &str) -> PathBuf {
         .map(|e| e.path())
         .find(|p| {
             p.file_name()
-                .is_some_and(|f| f.to_string_lossy().starts_with(&format!("{name}-")))
+                .is_some_and(|f| f.to_string_lossy().starts_with(&prefix))
         })
         .expect("png written");
     let out = dir.join(format!("{name}.png"));
     std::fs::rename(&written, &out).expect("rename png");
     out
+}
+
+/// `SNAP_SIZES=900x600,1440x900` -> logical sizes.
+fn sizes() -> Option<Vec<(f32, f32)>> {
+    let v = std::env::var("SNAP_SIZES").ok()?;
+    let parsed: Vec<_> = v
+        .split(',')
+        .filter_map(|s| {
+            let (w, h) = s.trim().split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .collect();
+    (!parsed.is_empty()).then_some(parsed)
 }
 
 #[test]
@@ -238,21 +266,57 @@ fn snap_all() {
     let dir = PathBuf::from(std::env::var("SNAP_DIR").unwrap_or_else(|_| "snap".into()));
     std::fs::create_dir_all(&dir).expect("snap dir");
     let only = std::env::var("SNAP_ONLY").ok();
+    // SNAP_SETS=demo,long (default demo).
+    let sets = std::env::var("SNAP_SETS").unwrap_or_else(|_| "demo".into());
+    let sizes = sizes();
     let mut index = String::from(
-        "# Screens\n\nRendered by `scripts/snap.sh` from demo data (1440x900 @2x).\n\n| Screen | Shows |\n| --- | --- |\n",
+        "# Screens\n\nRendered by `scripts/snap.sh` (@2x). `-long` = long-text / HTML-entity stress fixtures; `@WxH` = window size.\n\n| Screen | Shows |\n| --- | --- |\n",
     );
-    for (name, what, app) in screens() {
-        index.push_str(&format!("| [{name}]({name}.png) | {what} |\n"));
-        if only
-            .as_deref()
-            .is_some_and(|o| !o.split(',').any(|x| x == name))
-        {
-            continue;
+    for set in sets.split(',') {
+        let long = set.trim() == "long";
+        demo::set_long(long);
+        for (name, what, app) in screens() {
+            if only
+                .as_deref()
+                .is_some_and(|o| !o.split(',').any(|x| x == name))
+            {
+                continue;
+            }
+            let base = if long {
+                format!("{name}-long")
+            } else {
+                name.to_owned()
+            };
+            match &sizes {
+                None => {
+                    index.push_str(&format!("| [{base}]({base}.png) | {what} |\n"));
+                    let p = render(&app, &dir, &base);
+                    println!("snap: {}", p.display());
+                }
+                Some(list) => {
+                    let mut links = Vec::new();
+                    for &(w, h) in list {
+                        let file = format!("{base}@{w}x{h}");
+                        let p = render_at(&app, &dir, &file, (w, h));
+                        println!("snap: {}", p.display());
+                        links.push(format!("[{w}x{h}]({file}.png)"));
+                    }
+                    index.push_str(&format!("| {base} {} | {what} |\n", links.join(" ")));
+                }
+            }
         }
-        let p = render(&app, &dir, name);
-        println!("snap: {}", p.display());
     }
+    demo::set_long(false);
     std::fs::write(dir.join("INDEX.md"), index).expect("index");
+}
+
+#[test]
+fn every_long_screen_builds() {
+    demo::set_long(true);
+    for (_, _, app) in screens() {
+        let _ = view(&app);
+    }
+    demo::set_long(false);
 }
 
 // --- Animation frames (`scripts/snap.sh --frames`) ---------------------------------

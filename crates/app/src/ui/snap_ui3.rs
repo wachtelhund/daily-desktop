@@ -188,3 +188,135 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
         ),
     ]
 }
+
+// --- Layout sweep: long text at several window sizes --------------------------------
+
+/// Demo data with the longest realistic strings: repo names, titles, authors,
+/// labels. Fabricated.
+pub fn long_snapshot() -> Snapshot {
+    let mut s = demo::snapshot();
+    let repos = [
+        "northwind-platform-engineering/customer-data-ingestion-pipeline",
+        "acme-internal-tooling/infrastructure-as-code-terraform-modules",
+    ];
+    for (n, p) in s.pull_requests.iter_mut().enumerate() {
+        p.repo = repos[n % 2].to_owned();
+        p.id = format!("{}#{}", p.repo, p.number);
+        p.title = format!(
+            "{} &amp; make the retry/backoff policy configurable per &lt;tenant&gt; with sane defaults",
+            p.title
+        );
+        p.author = format!("{}-with-a-very-long-handle", p.author);
+    }
+    for (n, x) in s.issues.iter_mut().enumerate() {
+        x.repo = repos[n % 2].to_owned();
+        x.id = format!("{}#{}", x.repo, x.number);
+        x.title = format!(
+            "{}: it&#39;s reproducible on large mailboxes after the overnight sync window",
+            x.title
+        );
+        x.labels = vec![
+            "bug".into(),
+            "needs-investigation-from-platform-team".into(),
+            "p1".into(),
+        ];
+    }
+    s
+}
+
+fn long_screens() -> Vec<(&'static str, App)> {
+    let base = || demo_app(long_snapshot());
+    vec![
+        (
+            "github-review",
+            with(base(), |a| {
+                a.page = Page::Github;
+                let _ = a.select(Sel::Pr(0));
+            }),
+        ),
+        (
+            "github-mine",
+            with(base(), |a| {
+                a.page = Page::Github;
+                let _ = a.select(Sel::Pr(5));
+            }),
+        ),
+        (
+            "github-issues",
+            with(base(), |a| {
+                a.page = Page::Github;
+                let _ = a.select(Sel::Issue(0));
+            }),
+        ),
+        (
+            "ai-sheet-plan",
+            with(base(), |a| {
+                a.page = Page::Calendar;
+                let _ = a.open_ai(Some(Sel::Pr(0)));
+                let _ = a.update(Message::AiSubmit);
+                let seq = a.ai_seq;
+                let _ = a.update(Message::AiEvent(seq, AiEvent::Plan(plan())));
+            }),
+        ),
+        (
+            "update-rolled-back",
+            with(base(), |a| {
+                a.update = daily_updater::UpdateState::Failed {
+                    message: "signature check failed for Daily-0.2.1-macos-arm64.zip: \
+                              the detached signature does not match the release key"
+                        .into(),
+                };
+            }),
+        ),
+    ]
+}
+
+pub const SIZES: [(f32, f32); 4] = [
+    (900.0, 600.0),
+    (1100.0, 700.0),
+    (1440.0, 900.0),
+    (1920.0, 1080.0),
+];
+
+/// `SNAP_DIR/sizes/<W>x<H>/<screen>.png` for every long-text screen and size.
+#[test]
+#[ignore = "renders PNGs; run through scripts/snap.sh"]
+fn snap_ui3_sizes() {
+    use std::path::PathBuf;
+    // Relative to the workspace root (cargo runs tests in the crate dir).
+    let root = std::env::var("SNAP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../snap"))
+        .join("sizes");
+    let only = std::env::var("SNAP_ONLY").ok();
+    for (w, h) in SIZES {
+        let dir = root.join(format!("{w}x{h}"));
+        std::fs::create_dir_all(&dir).expect("dir");
+        for (name, app) in long_screens() {
+            if only
+                .as_deref()
+                .is_some_and(|o| !o.split(',').any(|x| x == name))
+            {
+                continue;
+            }
+            let mut sim =
+                iced_test::Simulator::with_size(super::snap::settings(), (w, h), view(&app));
+            let shot = sim.snapshot(&theme::theme()).expect("snapshot");
+            // iced_test writes `<stem>-<renderer>.png` only when absent: use a fresh temp dir.
+            let tmp = dir.join(format!(".tmp-{name}"));
+            let _ = std::fs::remove_dir_all(&tmp);
+            std::fs::create_dir_all(&tmp).expect("tmp");
+            shot.matches_image(tmp.join("shot.png")).expect("png");
+            let written = std::fs::read_dir(&tmp)
+                .expect("tmp")
+                .flatten()
+                .map(|e| e.path())
+                .next()
+                .expect("png written");
+            let out = dir.join(format!("{name}.png"));
+            std::fs::rename(&written, &out).expect("rename");
+            let _ = std::fs::remove_dir_all(&tmp);
+            println!("snap: {}", out.display());
+        }
+    }
+}

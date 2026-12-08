@@ -7,10 +7,10 @@
 //!
 //! Daily never sends mail; the draft is copied into the user's mail client.
 
-use super::{avatar, dot, empty_state, hline, label, priority_badge};
+use super::{avatar, dec, dot_soft, empty_state, fit, hline, label, priority_badge};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::derived::MailFilter;
-use crate::ui::widgets::{ai_button, ghost, keys, line, mono, muted};
+use crate::ui::widgets::{ai_button, ghost, keys, mono, muted};
 use crate::ui::{App, Message, Sel};
 use crate::vlist;
 use chrono::{Datelike, Local};
@@ -59,9 +59,38 @@ fn page(app: &App) -> Element<'_, Message> {
             Some("daily ingest mail --json <file>"),
         );
     }
-    row![list_pane(app), thread_pane(app), insight_pane(app)]
-        .height(Length::Fill)
-        .into()
+    iced::widget::responsive(move |avail| {
+        if avail.width >= layout::MAIL_LIST + layout::INSIGHT_W + layout::READ_MIN {
+            row![
+                list_pane(app, layout::MAIL_LIST),
+                thread_pane(app, true),
+                insight_pane(app)
+            ]
+            .height(Length::Fill)
+            .into()
+        } else {
+            // Narrow window: list + one scrolling reader with the insight below.
+            let list_w = (avail.width * 0.45).clamp(layout::MAIL_LIST_MIN, layout::MAIL_LIST);
+            let reader: Element<'_, Message> = if selected(app).is_some() {
+                scrollable(
+                    column![
+                        thread_pane(app, false),
+                        container(insight_column(app))
+                            .padding(Padding::from([0.0, space::XL]).bottom(space::XL))
+                    ]
+                    .width(Length::Fill),
+                )
+                .height(Length::Fill)
+                .into()
+            } else {
+                thread_pane(app, true)
+            };
+            row![list_pane(app, list_w), reader]
+                .height(Length::Fill)
+                .into()
+        }
+    })
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +149,7 @@ fn header(app: &App) -> Element<'_, Message> {
             .align_x(Alignment::End),
         ]
         .align_y(Alignment::Center),
-        filters,
+        filters.wrap().vertical_spacing(space::XS),
     ]
     .spacing(space::LG)
     .padding(Padding::from([space::XL, space::LG]).bottom(space::MD))
@@ -131,52 +160,54 @@ fn mail_row(app: &App, i: u32) -> Element<'_, Message> {
     let m = &app.snap.mail[i as usize];
     let r = &app.derived.mail[i as usize];
     let selected = app.sel_mail.as_deref() == Some(m.id.as_str());
-
-    let unread_mark: Element<'_, Message> = if m.unread {
-        dot(color::CYAN, 6.0)
+    let strong = if m.unread {
+        color::TEXT
     } else {
-        iced::widget::space().width(6.0).into()
+        color::TEXT_MUTED
     };
+
+    // Fixed-width unread slot: the dot's glow never reaches the name.
+    let unread_mark: Element<'_, Message> = container(if m.unread {
+        dot_soft(color::CYAN, 6.0)
+    } else {
+        iced::widget::space().into()
+    })
+    .center_x(Length::Fixed(layout::UNREAD_SLOT))
+    .into();
     let mut top = row![
         unread_mark,
-        container(
-            line(&m.from_name)
-                .size(size::BODY)
-                .font(if m.unread {
-                    theme::SANS_SEMIBOLD
-                } else {
-                    theme::SANS
-                })
-                .color(if m.unread {
-                    color::TEXT
-                } else {
-                    color::TEXT_MUTED
-                })
-        )
-        .width(Length::Fill)
-        .clip(true),
+        fit(
+            &m.from_name,
+            size::BODY,
+            if m.unread {
+                theme::SANS_SEMIBOLD
+            } else {
+                theme::SANS
+            },
+            strong,
+        ),
     ]
-    .spacing(space::SM)
+    .spacing(space::XS)
     .align_y(Alignment::Center);
     if m.flagged {
         top = top.push(text("★").size(size::SMALL).color(color::MAGENTA));
     }
-    top = top.push(mono(&r.time).size(size::CAPTION).color(if m.unread {
-        color::CYAN
-    } else {
-        color::TEXT_MUTED
-    }));
+    top = top.push(
+        mono(&r.time)
+            .size(size::CAPTION)
+            .color(if m.unread {
+                color::CYAN
+            } else {
+                color::TEXT_MUTED
+            })
+            .wrapping(text::Wrapping::None),
+    );
 
     let mut subject = row![
-        container(line(&m.subject).size(size::SMALL).color(if m.unread {
-            color::TEXT
-        } else {
-            color::TEXT_MUTED
-        }))
-        .width(Length::Fill)
-        .clip(true)
+        iced::widget::space().width(Length::Fixed(layout::UNREAD_SLOT)),
+        fit(&m.subject, size::SMALL, theme::SANS, strong)
     ]
-    .spacing(space::SM)
+    .spacing(space::XS)
     .align_y(Alignment::Center);
     if let Some(p) = r.priority.filter(|p| *p >= daily_core::Priority::High) {
         subject = subject.push(priority_badge(p));
@@ -188,15 +219,16 @@ fn mail_row(app: &App, i: u32) -> Element<'_, Message> {
             column![
                 top,
                 subject,
-                line(&m.snippet)
-                    .size(size::CAPTION)
-                    .color(color::TEXT_MUTED),
+                row![
+                    iced::widget::space().width(Length::Fixed(layout::UNREAD_SLOT)),
+                    fit(&m.snippet, size::CAPTION, theme::SANS, color::TEXT_MUTED)
+                ]
+                .spacing(space::XS),
             ]
             .spacing(space::XXS + 1.0)
-            .width(Length::Fill)
-            .clip(true),
+            .width(Length::Fill),
         ]
-        .spacing(space::MD)
+        .spacing(space::SM)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
@@ -244,9 +276,9 @@ fn list(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn list_pane(app: &App) -> Element<'_, Message> {
+fn list_pane(app: &App, width: f32) -> Element<'_, Message> {
     container(column![header(app), list(app)].height(Length::Fill))
-        .width(Length::Fixed(layout::MAIL_LIST))
+        .width(Length::Fixed(width))
         .height(Length::Fill)
         .style(theme::rail)
         .into()
@@ -297,15 +329,19 @@ fn thread_stub(app: &App, j: usize) -> Element<'_, Message> {
     button(
         row![
             avatar(&m.from_name, 24.0),
-            line(&m.from_name)
-                .size(size::SMALL)
-                .font(theme::SANS_SEMIBOLD),
-            container(line(&m.snippet).size(size::SMALL).color(color::TEXT_MUTED))
-                .width(Length::Fill)
-                .clip(true),
+            container(fit(
+                &m.from_name,
+                size::SMALL,
+                theme::SANS_SEMIBOLD,
+                color::TEXT
+            ))
+            .width(Length::FillPortion(1)),
+            container(fit(&m.snippet, size::SMALL, theme::SANS, color::TEXT_MUTED))
+                .width(Length::FillPortion(3)),
             mono(&app.derived.mail[j].time)
                 .size(size::CAPTION)
-                .color(color::TEXT_MUTED),
+                .color(color::TEXT_MUTED)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(space::MD)
         .align_y(Alignment::Center),
@@ -317,7 +353,9 @@ fn thread_stub(app: &App, j: usize) -> Element<'_, Message> {
     .into()
 }
 
-fn thread_pane(app: &App) -> Element<'_, Message> {
+/// The reader. `fill`: the message card takes the remaining height and its
+/// body scrolls (wide layout); otherwise everything flows in an outer scroll.
+fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
     let Some(i) = selected(app) else {
         return container(
             column![
@@ -357,12 +395,23 @@ fn thread_pane(app: &App) -> Element<'_, Message> {
     }
 
     let mut c = Column::new().spacing(space::LG).max_width(layout::READ_W);
+    if fill {
+        c = c.height(Length::Fill);
+    }
     c = c.push(tags);
     c = c.push(
-        text(&m.subject)
-            .size(size::HEADLINE)
-            .font(theme::SANS_BOLD)
-            .line_height(1.25),
+        text(
+            super::ellipsize(
+                &dec(&m.subject),
+                layout::READ_W * 1.5,
+                size::HEADLINE,
+                theme::SANS_BOLD,
+            )
+            .into_owned(),
+        )
+        .size(size::HEADLINE)
+        .font(theme::SANS_BOLD)
+        .line_height(1.25),
     );
 
     let earlier = thread_of(app, i);
@@ -379,59 +428,82 @@ fn thread_pane(app: &App) -> Element<'_, Message> {
         c = c.push(t);
     }
 
+    let para = |s: &str| {
+        text(dec(s).into_owned())
+            .size(size::BODY)
+            .line_height(1.6)
+            .width(Length::Fill)
+    };
     let body: Element<'_, Message> = match &app.mail_body {
-        Some((id, Ok(b))) if *id == m.id => text(b).size(size::BODY).line_height(1.6).into(),
+        Some((id, Ok(b))) if *id == m.id && !b.trim().is_empty() => para(b).into(),
         Some((id, Err(_))) if *id == m.id => column![
-            text(&m.snippet).size(size::BODY).line_height(1.6),
+            para(&m.snippet),
             muted("Showing the preview; the full message could not be read."),
         ]
         .spacing(space::SM)
         .into(),
-        // Body still loading: the snippet stands in (no spinner).
-        _ => text(&m.snippet).size(size::BODY).line_height(1.6).into(),
+        // Body still loading (or empty): the snippet stands in, no spinner.
+        _ => para(&m.snippet).into(),
     };
 
+    // Sender (flexible, ellipsis) | date (fixed width, right-aligned).
     let head = row![
         avatar(&m.from_name, layout::AVATAR_LG),
         column![
-            text(&m.from_name)
-                .size(size::BODY)
-                .font(theme::SANS_SEMIBOLD),
-            mono(&m.from_addr)
-                .size(size::CAPTION)
-                .color(color::TEXT_MUTED),
+            fit(&m.from_name, size::BODY, theme::SANS_SEMIBOLD, color::TEXT),
+            fit(&m.from_addr, size::CAPTION, theme::MONO, color::TEXT_MUTED),
         ]
         .spacing(space::XXS)
         .width(Length::Fill),
         column![
             mono(long_date(received))
                 .size(size::CAPTION)
-                .color(color::TEXT_MUTED),
+                .color(color::TEXT_MUTED)
+                .wrapping(text::Wrapping::None),
             mono(received.format("%H:%M").to_string())
                 .size(size::SMALL)
-                .color(color::CYAN),
+                .color(color::CYAN)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(space::XXS)
+        .width(Length::Fixed(layout::DATE_COL))
         .align_x(Alignment::End),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
 
-    c = c.push(
-        container(column![head, hline(), body].spacing(space::LG))
-            .padding(space::XL)
+    let body: Element<'_, Message> = if fill {
+        // The message card takes the remaining height; its body scrolls.
+        scrollable(body)
+            .height(Length::Fill)
             .width(Length::Fill)
-            .style(theme::card),
-    );
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(3.0)
+                    .scroller_width(3.0)
+                    .spacing(space::SM),
+            ))
+            .into()
+    } else {
+        body
+    };
+    let mut card = container(column![head, hline(), body].spacing(space::LG))
+        .padding(space::XL)
+        .width(Length::Fill)
+        .style(theme::card);
+    if fill {
+        card = card.height(Length::Fill);
+    }
+    c = c.push(card);
 
-    scrollable(
-        container(c)
-            .padding([space::XL, space::XXL])
-            .center_x(Length::Fill),
-    )
-    .height(Length::Fill)
-    .width(Length::Fill)
-    .into()
+    let outer = container(c)
+        .padding([space::XL, space::XL])
+        .center_x(Length::Fill);
+    if fill {
+        outer.height(Length::Fill).into()
+    } else {
+        outer.into()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +511,14 @@ fn thread_pane(app: &App) -> Element<'_, Message> {
 // ---------------------------------------------------------------------------
 
 fn insight_pane(app: &App) -> Element<'_, Message> {
+    container(scrollable(insight_column(app).padding(space::LG)).height(Length::Fill))
+        .width(Length::Fixed(layout::INSIGHT_W))
+        .height(Length::Fill)
+        .style(theme::side_panel)
+        .into()
+}
+
+fn insight_column(app: &App) -> Column<'_, Message> {
     let head = row![
         text("✦").size(size::TITLE).color(color::MAGENTA),
         text("AI insight")
@@ -474,7 +554,9 @@ fn insight_pane(app: &App) -> Element<'_, Message> {
                                 .align_y(Alignment::Center),
                                 hline(),
                                 label("WHY IT MATTERS"),
-                                text(&ins.why).size(size::BODY).line_height(1.5),
+                                text(dec(&ins.why).into_owned())
+                                    .size(size::BODY)
+                                    .line_height(1.5),
                             ]
                             .spacing(space::MD),
                         )
@@ -528,11 +610,7 @@ fn insight_pane(app: &App) -> Element<'_, Message> {
         }
     }
 
-    container(scrollable(c.padding(space::LG)).height(Length::Fill))
-        .width(Length::Fixed(layout::INSIGHT_W))
-        .height(Length::Fill)
-        .style(theme::side_panel)
-        .into()
+    c
 }
 
 #[cfg(test)]

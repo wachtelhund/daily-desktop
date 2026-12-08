@@ -42,6 +42,93 @@ pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
         .color(color::TEXT_FAINT)
 }
 
+// --- Fitting text (layout rules: single line = ellipsis, multi-line = clamp) -------
+
+/// Average glyph advance as a share of the font size (conservative, so an
+/// estimate errs toward an earlier ellipsis, never toward overflow).
+const ADVANCE_SANS: f32 = 0.56;
+const ADVANCE_MONO: f32 = 0.62;
+/// Line height as a share of the font size.
+pub const LINE: f32 = 1.35;
+
+/// Cut `s` to at most `max` chars, ending in "…" when cut (on a word
+/// boundary when one is near).
+pub fn ellipsize(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    let max = max.max(1);
+    if s.chars().count() <= max {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    let trimmed = match cut.rfind(' ') {
+        Some(i) if i + 12 >= cut.len() && i > 0 => &cut[..i],
+        _ => cut.as_str(),
+    };
+    std::borrow::Cow::Owned(format!(
+        "{}…",
+        trimmed.trim_end_matches([' ', ',', '.', ';', ':', '-'])
+    ))
+}
+
+pub fn chars_for(width: f32, size: f32, mono: bool) -> usize {
+    let adv = size * if mono { ADVANCE_MONO } else { ADVANCE_SANS };
+    ((width / adv).floor() as usize).max(1)
+}
+
+/// One line of text filling the available width; ends in "…" when it does
+/// not fit. Height is one line.
+pub fn fit<'a>(s: &'a str, size: f32, font: iced::Font, c: Color) -> Element<'a, Message> {
+    let mono = font == theme::MONO || font == theme::MONO_BOLD;
+    container(
+        iced::widget::responsive(move |area| {
+            text(ellipsize(s, chars_for(area.width, size, mono)).into_owned())
+                .size(size)
+                .font(font)
+                .color(c)
+                .wrapping(text::Wrapping::None)
+                .into()
+        })
+        .height(Length::Fixed((size * LINE).ceil())),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()
+}
+
+/// [`fit`] for an owned string (computed labels).
+pub fn fit_owned<'a>(s: String, size: f32, c: Color) -> Element<'a, Message> {
+    container(
+        iced::widget::responsive(move |area| {
+            text(ellipsize(&s, chars_for(area.width, size, false)).into_owned())
+                .size(size)
+                .color(c)
+                .wrapping(text::Wrapping::None)
+                .into()
+        })
+        .height(Length::Fixed((size * LINE).ceil())),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()
+}
+
+/// Up to `lines` lines of wrapped text, the last ending in "…" when cut.
+pub fn clamp<'a>(s: &'a str, size: f32, c: Color, lines: usize) -> Element<'a, Message> {
+    let h = (size * LINE * lines as f32).ceil();
+    container(
+        iced::widget::responsive(move |area| {
+            // Wrapping loses up to ~15 % per line to word breaks.
+            let per_line = (chars_for(area.width, size, false) as f32 * 0.85) as usize;
+            let t = ellipsize(s, per_line * lines).into_owned();
+            text(t).size(size).color(c).line_height(LINE).into()
+        })
+        .height(Length::Shrink),
+    )
+    .width(Length::Fill)
+    .max_height(h)
+    .clip(true)
+    .into()
+}
+
 /// One line, clipped instead of wrapped (fixed-height rows).
 pub fn line<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).wrapping(text::Wrapping::None)
@@ -139,7 +226,7 @@ pub fn stat<'a>(value: String, label_text: &'a str, accent: Color) -> Element<'a
             .width(Length::Fixed(layout::STAT_BAR_W))
             .height(Length::Fixed(layout::STAT_BAR_H))
             .style(theme::accent_bar(accent)),
-        muted(label_text),
+        fit(label_text, size::SMALL, theme::SANS, color::TEXT_MUTED),
     ]
     .spacing(space::SM)
     .into()

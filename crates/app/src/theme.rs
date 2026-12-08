@@ -99,6 +99,10 @@ pub mod layout {
     pub const MAIL_ROW: f32 = 84.0;
     /// Width of the mail list column.
     pub const MAIL_LIST: f32 = 384.0;
+    /// Narrowest the mail list gets in the two-pane (narrow window) layout.
+    pub const MAIL_LIST_MIN: f32 = 280.0;
+    /// Narrowest reader column before the mail page drops to two panes.
+    pub const READ_MIN: f32 = 440.0;
     /// Width of the AI insight panel (mail page, right).
     pub const INSIGHT_W: f32 = 340.0;
     /// Readable measure for the mail body.
@@ -110,6 +114,8 @@ pub mod layout {
     pub const HOUR: f32 = 56.0;
     /// Width of the hour labels left of the week grid.
     pub const HOUR_LABEL: f32 = 52.0;
+    /// Narrowest week grid (7 days) before the calendar shows one day.
+    pub const CAL_WEEK_MIN: f32 = 700.0;
     /// Right column of the calendar page (mini month, agenda, detail).
     pub const CAL_SIDE: f32 = 304.0;
     /// One day cell in the mini month.
@@ -118,6 +124,10 @@ pub mod layout {
     pub const NOW_LINE: f32 = 2.0;
     /// Width of the accent bar on event blocks / unread rows.
     pub const ACCENT_BAR: f32 = 3.0;
+    /// Fixed slot for the unread dot in mail rows (keeps its glow off the name).
+    pub const UNREAD_SLOT: f32 = 12.0;
+    /// Fixed date/time column in the mail reader header.
+    pub const DATE_COL: f32 = 132.0;
     /// Command palette / AI sheet / help widths.
     pub const PALETTE_W: f32 = 640.0;
     pub const SHEET_W: f32 = 480.0;
@@ -218,6 +228,8 @@ pub mod size_extra {
 }
 
 pub mod glow {
+    /// Tight glow for dots inside dense rows.
+    pub const BLUR_TIGHT: f32 = 5.0;
     /// Outer glow blur radius for focus/active/key accents.
     pub const BLUR: f32 = 16.0;
     /// Small elements (dots, bars) glow tighter.
@@ -1038,8 +1050,9 @@ pub fn priority_color(p: daily_core::Priority) -> Color {
 pub mod overlay {
     use super::*;
 
-    /// Glass panel fill: the raised surface at high alpha over the dimmed app.
-    pub const GLASS: Color = alpha(hex(0x170a2e), 0.94);
+    /// Panel fill for the palette and AI sheet: fully OPAQUE. iced has no
+    /// backdrop blur, so any alpha lets the page behind bleed through.
+    pub const GLASS: Color = hex(0x170a2e);
     /// Inner field of the palette input.
     pub const FIELD: Color = alpha(hex(0x0a0414), 0.85);
     /// Gradient edge stops (violet -> magenta -> cyan) at low alpha.
@@ -1351,6 +1364,20 @@ pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
         background: Some(Background::Color(c)),
         border: border(c, radius::PILL),
         shadow: glow(c, glow::ALPHA_STRONG),
+        ..Default::default()
+    }
+}
+
+/// Status dot for dense rows: small, tight glow that stays inside its slot.
+pub fn dot_soft(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        border: border(c, radius::PILL),
+        shadow: Shadow {
+            color: alpha(c, glow::ALPHA),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR_TIGHT,
+        },
         ..Default::default()
     }
 }

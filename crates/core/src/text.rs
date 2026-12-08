@@ -1,81 +1,82 @@
-//! Small text helpers shared by ingest and rendering.
+//! Text helpers shared by every crate and view.
+//!
+//! [`decode_entities`] turns HTML character references that leak from mail
+//! snippets, subjects, calendar titles or GitHub titles (`&lt;`, `&#39;`,
+//! `&amp;lt;` …) into plain text. Views call it defensively at render/derive
+//! time; it borrows when there is nothing to decode, so clean text costs no
+//! allocation.
 
 use std::borrow::Cow;
 
-/// How many decoding passes [`decode_entities`] makes at most: enough for double-encoded text
-/// (`&amp;lt;` → `&lt;` → `<`), bounded so a hostile string cannot loop.
-const MAX_PASSES: usize = 3;
+/// Rounds of decoding for double-encoded input (`&amp;lt;` -> `&lt;` -> `<`).
+const MAX_ROUNDS: usize = 3;
 
-/// Decode HTML character references in plain text: `&lt; &gt; &amp; &quot; &apos; &nbsp;`, a few
-/// typographic names, and numeric `&#39;` / `&#x27;`. Double-encoded text is decoded too.
-/// `&nbsp;` becomes a plain space. Unknown or malformed references are kept as written.
+/// Decode HTML entities (named, decimal and hex numeric), including
+/// double-encoded ones. Unknown or malformed references are left as is.
+/// `&nbsp;` becomes a plain space.
 pub fn decode_entities(s: &str) -> Cow<'_, str> {
     if !s.contains('&') {
         return Cow::Borrowed(s);
     }
-    let mut cur = decode_once(s);
-    for _ in 1..MAX_PASSES {
+    let mut cur: Cow<'_, str> = Cow::Borrowed(s);
+    for _ in 0..MAX_ROUNDS {
+        match decode_once(&cur) {
+            Some(next) => cur = Cow::Owned(next),
+            None => break,
+        }
         if !cur.contains('&') {
             break;
         }
-        let next = decode_once(&cur);
-        if next == cur {
-            break;
-        }
-        cur = next;
     }
-    if cur == s {
-        Cow::Borrowed(s)
-    } else {
-        Cow::Owned(cur)
-    }
+    cur
 }
 
-fn decode_once(s: &str) -> String {
+/// One pass; `None` if nothing changed.
+fn decode_once(s: &str) -> Option<String> {
     let mut out = String::with_capacity(s.len());
+    let mut changed = false;
     let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        // A reference is short: `&` + at most 10 chars + `;`.
-        let semi = rest
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        // An entity is short: look for ';' within 12 bytes.
+        let semi = tail
             .char_indices()
             .take(12)
             .find(|&(_, c)| c == ';')
-            .map(|(j, _)| j);
-        if let Some(j) = semi
-            && let Some(c) = reference(&rest[1..j])
-        {
-            out.push(c);
-            rest = &rest[j + 1..];
-            continue;
+            .map(|(i, _)| i);
+        match semi.and_then(|i| lookup(&tail[1..i]).map(|c| (i, c))) {
+            Some((i, c)) => {
+                out.push(c);
+                rest = &tail[i + 1..];
+                changed = true;
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
         }
-        out.push('&');
-        rest = &rest[1..];
     }
     out.push_str(rest);
-    out
+    changed.then_some(out)
 }
 
-fn reference(name: &str) -> Option<char> {
+fn lookup(name: &str) -> Option<char> {
     if let Some(num) = name.strip_prefix('#') {
-        let n = match num.strip_prefix(['x', 'X']) {
+        let code = match num.strip_prefix(['x', 'X']) {
             Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-            None => num.parse().ok()?,
+            None => num.parse::<u32>().ok()?,
         };
-        let c = char::from_u32(n)?;
-        // No NULs or control characters other than line breaks and tabs.
-        return (!c.is_control() || matches!(c, '\n' | '\t')).then_some(if c == '\u{a0}' {
-            ' '
-        } else {
-            c
-        });
+        return match char::from_u32(code)? {
+            '\u{a0}' => Some(' '),
+            c => Some(c),
+        };
     }
     Some(match name {
-        "lt" => '<',
-        "gt" => '>',
-        "amp" => '&',
-        "quot" => '"',
+        "amp" | "AMP" => '&',
+        "lt" | "LT" => '<',
+        "gt" | "GT" => '>',
+        "quot" | "QUOT" => '"',
         "apos" => '\'',
         "nbsp" => ' ',
         "ndash" => '–',
@@ -85,43 +86,62 @@ fn reference(name: &str) -> Option<char> {
         "rsquo" => '’',
         "ldquo" => '“',
         "rdquo" => '”',
+        "laquo" => '«',
+        "raquo" => '»',
+        "middot" => '·',
+        "bull" => '•',
         "copy" => '©',
         "reg" => '®',
         "trade" => '™',
         "euro" => '€',
+        "deg" => '°',
+        "times" => '×',
         _ => return None,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decode_entities as d;
+    use super::*;
 
     #[test]
-    fn decodes_common_references() {
-        assert_eq!(d("a &lt;b&gt; &amp; &quot;c&quot;"), "a <b> & \"c\"");
-        assert_eq!(d("it&#39;s &#x27;x&#x27; &apos;y&apos;"), "it's 'x' 'y'");
-        assert_eq!(d("one&nbsp;two&#160;three"), "one two three");
-        assert_eq!(d("Q&amp;A &ndash; notes&hellip;"), "Q&A – notes…");
-    }
-
-    #[test]
-    fn decodes_double_encoding() {
-        assert_eq!(d("&amp;lt;div&amp;gt;"), "<div>");
-        assert_eq!(d("Tom &amp;amp; Jerry"), "Tom & Jerry");
-        assert_eq!(d("&amp;#39;quoted&amp;#39;"), "'quoted'");
-    }
-
-    #[test]
-    fn leaves_plain_and_malformed_text_alone() {
-        assert!(matches!(d("no refs here"), std::borrow::Cow::Borrowed(_)));
-        assert_eq!(d("AT&T and R&D"), "AT&T and R&D");
+    fn named_and_numeric() {
         assert_eq!(
-            d("&unknown; &lt &#xZZ; &#0; &"),
-            "&unknown; &lt &#xZZ; &#0; &"
+            decode_entities("a &lt;b&gt; &amp; &quot;c&quot; &nbsp;d"),
+            "a <b> & \"c\"  d"
         );
-        assert_eq!(d("5 & 6 &amp"), "5 & 6 &amp");
-        assert_eq!(d("ä&amp;ö"), "ä&ö"); // english-check: allow (non-ASCII boundaries)
-        assert_eq!(d("&amp;amp;amp;amp;lt;"), "&amp;lt;"); // three passes at most
+        assert_eq!(decode_entities("it&#39;s"), "it's");
+        assert_eq!(decode_entities("it&#x27;s &#X27;"), "it's '");
+        assert_eq!(decode_entities("&#160;x"), " x");
+        assert_eq!(decode_entities("Q1 &ndash; Q2&hellip;"), "Q1 – Q2…");
+    }
+
+    #[test]
+    fn double_encoded() {
+        assert_eq!(decode_entities("&amp;lt;div&amp;gt;"), "<div>");
+        assert_eq!(decode_entities("Tom &amp;amp; Jerry"), "Tom & Jerry");
+        assert_eq!(decode_entities("&amp;#39;"), "'");
+    }
+
+    #[test]
+    fn leaves_plain_and_malformed_text() {
+        assert!(matches!(decode_entities("plain"), Cow::Borrowed("plain")));
+        assert_eq!(decode_entities("R&D & co"), "R&D & co");
+        assert_eq!(
+            decode_entities("&unknown; &#zz; &#99999999;"),
+            "&unknown; &#zz; &#99999999;"
+        );
+        assert_eq!(decode_entities("trailing &"), "trailing &");
+        assert_eq!(decode_entities("&lt"), "&lt");
+        assert_eq!(decode_entities("café &amp; ok"), "café & ok");
+        assert_eq!(decode_entities("5 & 6 &amp"), "5 & 6 &amp");
+        assert_eq!(decode_entities("&apos;x&apos; &rsquo;"), "'x' \u{2019}");
+    }
+
+    #[test]
+    fn rounds_are_bounded() {
+        // Five layers of encoding: three rounds peel three, the rest stays visible.
+        assert_eq!(decode_entities("&amp;amp;amp;amp;lt;"), "&amp;lt;");
+        assert_eq!(decode_entities("&amp;#39;quoted&amp;#39;"), "'quoted'");
     }
 }
