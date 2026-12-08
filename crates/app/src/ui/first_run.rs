@@ -9,10 +9,10 @@
 
 use super::Message;
 use super::widgets::{mono, muted};
-use crate::theme::{self, color, layout, size, space};
+use crate::theme::{self, color, layout, radius, size, space};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
 use daily_core::{Snapshot, SourceState};
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row, stack, text};
 use iced::{Alignment, Element, Length, Task};
 
 pub type HandshakeResult = Result<daily_agentlink::Handshake, String>;
@@ -213,21 +213,57 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
         .into()
 }
 
-pub fn view<'a>(state: &'a State, snap: &'a Snapshot) -> Element<'a, Message> {
+/// The first-run hero: logo, tagline and the ONE button over the horizon.
+/// `clock` drives the boot reveal, grid drift and the button's flowing edge.
+pub fn view<'a>(
+    state: &'a State,
+    snap: &'a Snapshot,
+    clock: &crate::motion::Clock,
+) -> Element<'a, Message> {
+    use super::anim;
+    use crate::motion::{self, dur};
+    let phase = motion::cycle(clock.boot, dur::DRIFT, clock.now);
+    let bg = super::horizon::view(phase);
     if state.phase == SetupPhase::AgentConnected {
-        return container(setup_checklist(snap)).center(Length::Fill).into();
+        let content = column![
+            Space::new().height(Length::FillPortion(30)),
+            container(setup_checklist(snap)).center_x(Length::Fill),
+            Space::new().height(Length::FillPortion(70)),
+        ];
+        return stack![bg, content].into();
     }
-    let mut col = column![
+    let reveal = |i: usize| motion::stagger(clock.boot, i + 2, clock.now);
+    let logo = container(text("◆").size(size::HEADLINE).color(color::TEXT_ON_ACCENT))
+        .center(Length::Fixed(layout::HERO_LOGO))
+        .style(theme::logo_hero);
+    let title = column![
+        text("daily").size(size::DISPLAY).font(theme::SANS_BOLD),
+        text("Mail, calendar and code, triaged by your own local AI.")
+            .size(size::SUBTITLE)
+            .color(color::TEXT_MUTED),
+    ]
+    .spacing(space::SM)
+    .align_x(Alignment::Center);
+    let flow = motion::cycle(clock.boot, dur::FLOW, clock.now);
+    let cta = container(
         button(
             text("Connect your local agent")
                 .size(size::TITLE)
-                .font(theme::SANS_SEMIBOLD)
+                .font(theme::SANS_SEMIBOLD),
         )
-        .padding([space::MD, space::XL])
+        .padding([space::MD, space::XXL])
         .style(theme::button_primary)
         .on_press(Message::ConnectAgent),
+    )
+    .padding(1.5)
+    .style(theme::edge_flow(flow, radius::MD + 1.5));
+    let mut col = column![
+        anim::rise(logo, reveal(0)),
+        Space::new().height(Length::Fixed(space::XL)),
+        anim::rise(title, reveal(1)),
+        Space::new().height(Length::Fixed(space::XXL)),
+        anim::rise(cta, reveal(2)),
     ]
-    .spacing(space::LG)
     .align_x(Alignment::Center);
 
     match state.phase {
@@ -242,17 +278,30 @@ pub fn view<'a>(state: &'a State, snap: &'a Snapshot) -> Element<'a, Message> {
                         .on_press(Message::OpenAgent(t)),
                 );
             }
+            col = col.push(Space::new().height(Length::Fixed(space::LG)));
             col = col.push(actions);
         }
         SetupPhase::AgentConnected => {}
     }
     // Feedback appears only after a click.
     match &state.note {
-        Some(Ok(line)) => col = col.push(muted(line.as_str())),
-        Some(Err(e)) => col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE)),
+        Some(Ok(line)) => {
+            col = col.push(Space::new().height(Length::Fixed(space::MD)));
+            col = col.push(muted(line.as_str()));
+        }
+        Some(Err(e)) => {
+            col = col.push(Space::new().height(Length::Fixed(space::MD)));
+            col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE));
+        }
         _ => {}
     }
-    container(col).center(Length::Fill).into()
+    // Content sits a little above centre so the horizon frames it.
+    let content = column![
+        Space::new().height(Length::FillPortion(38)),
+        container(col).center_x(Length::Fill),
+        Space::new().height(Length::FillPortion(62)),
+    ];
+    stack![bg, content].into()
 }
 
 #[cfg(test)]

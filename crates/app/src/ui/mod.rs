@@ -17,6 +17,7 @@ mod derived;
 mod first_run;
 mod fuzzy;
 mod github;
+mod horizon;
 mod keys;
 mod overview;
 mod page;
@@ -573,7 +574,7 @@ impl App {
 
     fn refresh(&mut self) -> Task<Message> {
         let _ = self.handles.sync.send(SyncRequest::All);
-        self.notice = Some("Synkar källorna …");
+        self.notice = Some("Syncing sources…");
         Task::none()
     }
 
@@ -1158,7 +1159,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
     let first = app.first_run.is_first_run();
     let body = if first {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
-        first_run::view(&app.first_run, &app.snap)
+        first_run::view(&app.first_run, &app.snap, &app.clock)
     } else {
         shell::view(app)
     };
@@ -1242,7 +1243,7 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::Select(Sel::Mail(0)));
         assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-1"));
-        assert!(a.draft.text().starts_with("Hej Anna"));
+        assert!(a.draft.text().starts_with("Hi Anna"));
         let _ = a.update(Message::Select(Sel::Mail(1)));
         assert!(a.draft.text().trim().is_empty());
     }

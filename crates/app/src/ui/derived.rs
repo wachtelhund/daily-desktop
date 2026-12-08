@@ -713,7 +713,7 @@ mod tests {
     fn ev(id: &str, s: DateTime<Local>, mins: i64, all_day: bool) -> CalendarEvent {
         CalendarEvent {
             id: id.to_owned(),
-            calendar: "Arbete".to_owned(),
+            calendar: "Work".to_owned(),
             title: id.to_owned(),
             start: s.with_timezone(&Utc),
             end: (s + Duration::minutes(mins)).with_timezone(&Utc),
@@ -805,7 +805,7 @@ mod tests {
         let d = Derived::build(&snap, now, monday_of(now.date_naive()));
         let empty = d.search("");
         assert!(empty.len() >= Page::ALL.len() + 2);
-        let hits = d.search("avtal");
+        let hits = d.search("contract");
         assert_eq!(d.palette[hits[0] as usize].target, Target::Mail(0));
         let hits = d.search("cal");
         assert_eq!(

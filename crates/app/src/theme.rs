@@ -150,6 +150,8 @@ pub mod layout {
     pub const STAT_BAR_H: f32 = 3.0;
     /// Gradient edge thickness of panels.
     pub const EDGE: f32 = 1.0;
+    /// First-run logo tile.
+    pub const HERO_LOGO: f32 = 64.0;
     /// Boot scanline thickness.
     pub const SCANLINE: f32 = 2.0;
     /// Dot ring: resting gap and burst growth.
@@ -346,6 +348,87 @@ pub fn panel_edge_flow(phase: f32) -> impl Fn(&Theme) -> container::Style {
             shadow: glow(color::MAGENTA, glow::ALPHA * 0.6),
             ..Default::default()
         }
+    }
+}
+
+/// Rotating gradient edge with radius `r` (the first-run button).
+pub fn edge_flow(phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let a = std::f32::consts::TAU * phase;
+        container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(a))
+                    .add_stop(0.0, color::VIOLET)
+                    .add_stop(0.5, color::MAGENTA)
+                    .add_stop(1.0, color::CYAN),
+            ))),
+            border: none(r),
+            shadow: glow(color::MAGENTA, glow::ALPHA_STRONG),
+            ..Default::default()
+        }
+    }
+}
+
+// --- First-run horizon ------------------------------------------------------------
+
+/// Top to bottom (gradient stops run from offset 0 at the top).
+const DOWN: Radians = Radians(std::f32::consts::PI);
+
+/// Sky above the horizon: base at the top, violet/magenta haze at the horizon.
+pub fn horizon_sky(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            Linear::new(DOWN)
+                .add_stop(0.0, color::BG)
+                .add_stop(0.55, hex(0x140828))
+                .add_stop(0.85, hex(0x2a0f4a))
+                .add_stop(1.0, hex(0x4a1260)),
+        ))),
+        ..Default::default()
+    }
+}
+
+/// Floor below the horizon: a magenta wash that fades into the base.
+pub fn horizon_floor(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            Linear::new(DOWN)
+                .add_stop(0.0, hex(0x24082e))
+                .add_stop(0.5, hex(0x12051f))
+                .add_stop(1.0, color::BG),
+        ))),
+        ..Default::default()
+    }
+}
+
+/// The horizon line: hot magenta with a wide glow.
+pub fn horizon_line(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::MAGENTA)),
+        shadow: Shadow {
+            color: alpha(color::MAGENTA, 0.8),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR * 2.0,
+        },
+        ..Default::default()
+    }
+}
+
+/// The large logo tile on the first-run screen.
+pub fn logo_hero(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(
+            Linear::new(Radians(std::f32::consts::FRAC_PI_4 * 3.0))
+                .add_stop(0.0, color::MAGENTA)
+                .add_stop(1.0, color::VIOLET),
+        ))),
+        border: none(radius::LG),
+        shadow: Shadow {
+            color: alpha(color::MAGENTA, glow::ALPHA_STRONG),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR * 2.0,
+        },
+        ..Default::default()
     }
 }
 

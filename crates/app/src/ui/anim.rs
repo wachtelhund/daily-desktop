@@ -46,6 +46,15 @@ pub fn enter<'a>(el: impl Into<Element<'a, Message>>, p: f32, bg: Color) -> Elem
     moved(faded, Vector::new(0.0, (1.0 - p) * dist::RISE), 1.0)
 }
 
+/// Rise only (no veil): for content over a non-uniform background.
+pub fn rise<'a>(el: impl Into<Element<'a, Message>>, p: f32) -> Element<'a, Message> {
+    let el = el.into();
+    if p >= DONE {
+        return el;
+    }
+    moved(el, Vector::new(0.0, (1.0 - p) * dist::RISE * 1.5), 1.0)
+}
+
 /// Shared-axis view transition: slide in from the right with a fade.
 pub fn slide<'a>(el: impl Into<Element<'a, Message>>, p: f32, bg: Color) -> Element<'a, Message> {
     let el = el.into();
