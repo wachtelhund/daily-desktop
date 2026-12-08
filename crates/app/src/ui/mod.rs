@@ -827,7 +827,9 @@ impl App {
                     .do_next
                     .iter()
                     .find(|r| r.item.kind == kind && r.item.id == id)
-                    .and_then(|r| r.sel);
+                    .and_then(|r| r.sel)
+                    // Rows outside Do-next (e.g. GitHub page): look up by id.
+                    .or_else(|| self.resolve(&github::fix_ref(kind, id)?));
                 return self.open_ai(sel);
             }
             Message::Show(s) => {

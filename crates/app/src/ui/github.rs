@@ -5,9 +5,10 @@
 
 use super::derived::Derived;
 use super::textfit;
-use super::widgets::{ai_button, ghost, mono, muted};
+use super::widgets::{ghost, mono, muted};
 use super::{App, Message, Sel};
 use crate::theme::{self, color, layout, overlay, size, space};
+use daily_core::rank::DoKind;
 use daily_core::text::decode_entities as decode;
 use daily_core::{CiState, ItemRef, PrRole, PullRequest, SourceKind};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
@@ -84,6 +85,72 @@ fn tab_items(app: &App, tab: Tab) -> Vec<Sel> {
 /// List order for `j` / `k`: the active tab only.
 pub fn order(app: &App) -> Vec<Sel> {
     tab_items(app, app.gh_tab)
+}
+
+/// "Fix" for a GitHub row: the same message Home's Do-next rows send, with
+/// the webhook item (`pr` / `issue`, id `<owner>/<repo>#<number>`).
+pub fn fix_msg(app: &App, s: Sel) -> Option<Message> {
+    match s {
+        Sel::Pr(i) => app
+            .snap
+            .pull_requests
+            .get(i as usize)
+            .map(|p| Message::Fix(DoKind::Pr, p.id.clone())),
+        Sel::Issue(i) => app
+            .snap
+            .issues
+            .get(i as usize)
+            .map(|x| Message::Fix(DoKind::Issue, x.id.clone())),
+        _ => None,
+    }
+}
+
+/// The stored reference behind a GitHub Fix (for rows not in Do-next).
+pub fn fix_ref(kind: DoKind, id: String) -> Option<ItemRef> {
+    match kind {
+        DoKind::Pr => Some(ItemRef::PullRequest(id)),
+        DoKind::Issue => Some(ItemRef::Issue(id)),
+        _ => None,
+    }
+}
+
+/// Compact Fix button at the end of a row (same style as Home's).
+fn fix_button<'a>(msg: Option<Message>) -> Element<'a, Message> {
+    let b = button(
+        row![
+            text("✦").size(size::CAPTION),
+            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XS, space::MD])
+    .style(theme::button_fix);
+    container(match msg {
+        Some(m) => b.on_press(m),
+        None => b,
+    })
+    .width(Length::Fixed(FIX_W))
+    .align_x(Alignment::End)
+    .into()
+}
+
+/// The detail panel's Fix: the primary action, neon like other primaries.
+fn fix_primary<'a>(msg: Option<Message>) -> Element<'a, Message> {
+    let b = button(
+        row![
+            text("✦").size(size::SMALL),
+            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XS + space::XXS, space::LG])
+    .style(theme::button_primary);
+    match msg {
+        Some(m) => b.on_press(m).into(),
+        None => b.into(),
+    }
 }
 
 /// Review-state chip for a PR (derived from role and draft flag).
@@ -164,7 +231,12 @@ struct Geo {
     title_w: f32,
     /// Room for the "Checks passed" text column.
     ci_text: bool,
+    /// Room for a Fix button on each row (the detail panel always has one).
+    fix: bool,
 }
+
+/// Narrower lists keep Fix in the detail panel only, so titles stay readable.
+const FIX_MIN_LIST_W: f32 = 600.0;
 
 /// Fixed columns of a row: dot, number, gaps, padding.
 const ROW_FIXED: f32 = layout::DOT
@@ -174,6 +246,8 @@ const ROW_FIXED: f32 = layout::DOT
     + 2.0 * space::MD
     + 2.0 * space::SM
     + space::MD;
+/// The Fix button column.
+const FIX_W: f32 = 72.0;
 /// The CI text column ("Checks running") and the draft chip.
 const CI_W: f32 = 116.0;
 const DRAFT_W: f32 = 56.0;
@@ -181,13 +255,18 @@ const DRAFT_W: f32 = 56.0;
 impl Geo {
     fn new(list_w: f32) -> Self {
         let ci_text = list_w >= 560.0;
+        let fix = list_w >= FIX_MIN_LIST_W;
         let mut title_w = list_w - ROW_FIXED;
         if ci_text {
             title_w -= CI_W + space::MD;
         }
+        if fix {
+            title_w -= FIX_W + space::MD;
+        }
         Self {
             title_w: title_w.max(80.0),
             ci_text,
+            fix,
         }
     }
 }
@@ -259,6 +338,9 @@ fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
                 .align_x(iced::alignment::Horizontal::Right),
         );
     }
+    if g.fix {
+        body = body.push(fix_button(fix_msg(app, Sel::Pr(i))));
+    }
     button(body)
         .width(Length::Fill)
         .padding([space::SM + space::XXS, space::MD])
@@ -325,6 +407,9 @@ fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
                 .align_x(Alignment::End)
                 .clip(true),
         );
+    }
+    if g.fix {
+        body = body.push(fix_button(fix_msg(app, Sel::Issue(i))));
     }
     button(body)
         .width(Length::Fill)
@@ -601,7 +686,8 @@ fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
             .spacing(space::SM)
             .wrap(),
         )
-        .push(ai_button(Message::AiFor(s)))
+        // Fix hands the item to the user's agent (it replaces "Let AI fix it").
+        .push(fix_primary(fix_msg(app, s)))
         .push(
             row![
                 super::widgets::keys("↵"),
@@ -742,5 +828,57 @@ mod tests {
         p.draft = false;
         p.role = PrRole::Authored;
         assert_eq!(review_chip(&p).0, "Awaiting review");
+    }
+
+    #[test]
+    fn fix_ref_round_trips_wire_kinds() {
+        assert_eq!(DoKind::Pr.wire(), "pr");
+        assert_eq!(DoKind::Issue.wire(), "issue");
+        assert_eq!(
+            fix_ref(DoKind::Pr, "example/daily#42".into()),
+            Some(ItemRef::PullRequest("example/daily#42".into()))
+        );
+        assert_eq!(
+            fix_ref(DoKind::Issue, "example/daily#40".into()),
+            Some(ItemRef::Issue("example/daily#40".into()))
+        );
+        assert_eq!(fix_ref(DoKind::Mail, "m".into()), None);
+    }
+
+    #[test]
+    fn fix_msg_targets_rows_outside_do_next() {
+        let app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        // A PR the ranking skips (own PR, CI not failing) still gets Fix.
+        let i = app
+            .snap
+            .pull_requests
+            .iter()
+            .position(|p| p.role == PrRole::Authored && p.ci != CiState::Failing)
+            .unwrap_or(0) as u32;
+        let id = app.snap.pull_requests[i as usize].id.clone();
+        let Some(Message::Fix(kind, got)) = fix_msg(&app, Sel::Pr(i)) else {
+            panic!("no Fix message for a PR row");
+        };
+        assert_eq!((kind, got.as_str()), (DoKind::Pr, id.as_str()));
+        assert_eq!(app.resolve(&fix_ref(kind, got).unwrap()), Some(Sel::Pr(i)));
+
+        let Some(Message::Fix(kind, got)) = fix_msg(&app, Sel::Issue(0)) else {
+            panic!("no Fix message for an issue row");
+        };
+        assert_eq!(kind, DoKind::Issue);
+        assert_eq!(got, app.snap.issues[0].id);
+        assert!(fix_msg(&app, Sel::Issue(99)).is_none());
+    }
+
+    #[test]
+    fn row_geometry_keeps_room_for_fix() {
+        // Narrowest list still leaves a usable title column next to Fix.
+        let narrow = Geo::new(520.0);
+        assert!(!narrow.fix, "narrow rows leave Fix to the detail panel");
+        assert!(narrow.title_w >= 300.0);
+        let wide = Geo::new(900.0);
+        assert!(wide.ci_text && wide.fix);
+        assert!(wide.title_w + ROW_FIXED + CI_W + FIX_W + 2.0 * space::MD <= 900.5);
+        assert!(wide.title_w >= 300.0);
     }
 }
