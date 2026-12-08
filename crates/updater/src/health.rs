@@ -67,6 +67,10 @@ pub struct Persisted {
     /// Consecutive transient failures (rate limit, 5xx, network).
     #[serde(default)]
     pub failures: u32,
+    /// The server asked us to wait until this unix time (`Retry-After`).
+    /// Even manual checks honour it; our own backoff does not stop them.
+    #[serde(default)]
+    pub server_wait_until: Option<u64>,
 }
 
 impl Persisted {

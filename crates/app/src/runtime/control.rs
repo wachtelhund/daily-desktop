@@ -34,6 +34,35 @@ struct Control {
 }
 
 impl Control {
+    /// `daily update check` with the app running: check right away on this
+    /// socket thread and answer with the result (not the last known state).
+    /// The pill updates at once; when a newer release exists the update
+    /// thread is asked to download and stage it.
+    fn check_now(&self) -> serde_json::Value {
+        let updater = daily_updater::Updater::from_env(daily_store::data_dir());
+        let result = super::update::check_update(&updater);
+        if let Ok(state) = serde_json::from_value::<UpdateState>(result.clone()) {
+            if matches!(state, UpdateState::Available { .. }) {
+                let _ = self
+                    .handles
+                    .update
+                    .send(daily_agentlink::UpdateAction::Check);
+            }
+            if let Ok(mut g) = self.update.lock() {
+                *g = state.clone();
+            }
+            if let Ok(b) = self.bus.lock() {
+                let _ = b.send(Bus::Update(state));
+            }
+        }
+        json!({
+            "app_running": true,
+            "action": "check",
+            "update": result,
+            "details": updater.status(),
+        })
+    }
+
     fn emit(&self, e: SyncEvent) {
         if let Ok(b) = self.bus.lock() {
             let _ = b.send(Bus::Sync(e));
@@ -50,6 +79,9 @@ impl Control {
     fn run(&self, req: Request) -> Result<serde_json::Value> {
         // Requests that probe or open things: do not hold the store lock while they run.
         match req {
+            Request::Update {
+                action: daily_agentlink::UpdateAction::Check,
+            } => return Ok(self.check_now()),
             Request::TestSource { source } => {
                 let sources = self.sources()?;
                 {

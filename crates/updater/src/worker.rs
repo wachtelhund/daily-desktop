@@ -7,8 +7,9 @@
 //! - transient failures (403/429/5xx/network) back off exponentially from
 //!   [`CHECK_INTERVAL`] up to [`MAX_BACKOFF`], with jitter, never below the
 //!   server's `Retry-After`; they are never shown to the user as a failure;
-//! - a manual check (`daily update check`, "install") runs at once unless a
-//!   backoff is active.
+//! - a manual check (`daily update check`, "install") runs at once, also
+//!   during our own backoff; only a server `Retry-After` still in force
+//!   defers it.
 
 use crate::health::{self, Persisted, now_secs};
 use crate::install::{self, Config, Staged};
@@ -95,18 +96,29 @@ impl Updater {
         st.failures = if ok { 0 } else { st.failures.saturating_add(1) };
         let d = next_delay(st.failures, retry_after, jitter_permille());
         st.next_check = Some(now + d.as_secs());
+        st.server_wait_until = if ok {
+            None
+        } else {
+            retry_after.map(|r| now + r.as_secs())
+        };
         let _ = st.save(&self.cfg.data_dir);
     }
 
     /// A newer release, unless it is the version that was rolled back.
     ///
-    /// `manual`: requested by the user/agent; runs now unless a failure
-    /// backoff is active. Automatic checks also respect the minimum interval.
+    /// `manual`: requested by the user/agent; runs now unless the server's
+    /// `Retry-After` is still in force. Automatic checks also respect the
+    /// minimum interval and the failure backoff.
     /// A skipped check is a [`UpdateError::Transient`] naming the wait.
     pub fn check(&self, manual: bool) -> Result<Option<Release>, UpdateError> {
         let st = Persisted::load(&self.cfg.data_dir);
-        let wait = self.secs_until_due();
-        if wait > 0 && (!manual || st.failures > 0) {
+        let wait = if manual {
+            st.server_wait_until
+                .map_or(0, |t| t.saturating_sub(now_secs()))
+        } else {
+            self.secs_until_due()
+        };
+        if wait > 0 {
             return Err(UpdateError::Transient {
                 message: format!("next check in {wait} s"),
                 retry_after: Some(Duration::from_secs(wait)),
@@ -456,6 +468,50 @@ mod tests {
             seen.into_inner().unwrap().last(),
             Some(UpdateState::UpToDate { .. })
         ));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Fails like a dropped connection (no `Retry-After`) and counts the calls.
+    struct Offline(std::sync::atomic::AtomicU32);
+
+    impl UpdateSource for Offline {
+        fn latest(&self) -> Result<Option<Release>, UpdateError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(UpdateError::Transient {
+                message: "network unreachable".into(),
+                retry_after: None,
+            })
+        }
+        fn download(
+            &self,
+            _: &Release,
+            _: &std::path::Path,
+        ) -> Result<crate::Downloaded, UpdateError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn manual_check_ignores_own_backoff_but_not_retry_after() {
+        let base = tmpdir("manual-backoff");
+        let offline = Updater {
+            cfg: config(&base),
+            source: Box::new(Offline(Default::default())),
+            current: v("0.0.1"),
+        };
+        // Two network failures: automatic checks now back off for a while.
+        assert!(offline.check(true).unwrap_err().is_transient());
+        assert!(offline.check(true).unwrap_err().is_transient());
+        assert!(offline.secs_until_due() > 0);
+        assert!(offline.check(false).unwrap_err().is_transient());
+        // The network is back and a release is out: a manual check runs at
+        // once despite the backoff and finds it.
+        make_release(&base.join("releases"), "0.0.2");
+        let online = updater(&base, "0.0.1");
+        assert!(online.check(false).is_err(), "automatic check still waits");
+        assert_eq!(online.check(true).unwrap().unwrap().version, v("0.0.2"));
+        let st = Persisted::load(&config(&base).data_dir);
+        assert_eq!((st.failures, st.server_wait_until), (0, None));
         let _ = std::fs::remove_dir_all(base);
     }
 

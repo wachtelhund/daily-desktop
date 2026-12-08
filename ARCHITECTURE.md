@@ -218,7 +218,7 @@ added, never renamed; agents should ignore unknown fields.
 
 ```jsonc
 {
-  "version": "0.1.0",              // build version (semver)
+  "version": "0.2.0",              // build version (semver)
   "app_running": true,             // false: the CLI answered from the store directly
   "setup_complete": false,         // first-run screen left?
   "ready": false,                  // every source enabled and ok
