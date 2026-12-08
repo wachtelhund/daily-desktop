@@ -9,7 +9,7 @@
 
 use super::Message;
 use super::widgets::{mono, muted};
-use crate::theme::{self, color, size, space};
+use crate::theme::{self, color, layout, size, space};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
 use daily_core::{Snapshot, SourceState};
 use iced::widget::{button, column, container, row, text};
@@ -131,6 +131,35 @@ pub fn state_mark(s: &SourceState) -> (&'static str, iced::Color) {
     }
 }
 
+/// How a source looks in the first-run checklist.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub color: iced::Color,
+    /// Filled dot (done / needs action / error) or ring (waiting).
+    pub filled: bool,
+    /// Syncing right now: the active row, its dot glows.
+    pub active: bool,
+}
+
+/// Checklist palette: cyan = ok/syncing, magenta = waiting or needs action,
+/// hot orange only for errors.
+pub fn checklist_mark(s: &SourceState) -> Mark {
+    let (color, filled, active) = match s {
+        SourceState::Ok => (color::CYAN, true, false),
+        SourceState::Syncing => (color::CYAN, true, true),
+        SourceState::Off => (color::MAGENTA, false, false),
+        SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => {
+            (color::MAGENTA, true, false)
+        }
+        SourceState::Error { .. } => (color::ORANGE, true, false),
+    };
+    Mark {
+        color,
+        filled,
+        active,
+    }
+}
+
 /// The live checklist while the agent configures Daily: one row per source, nothing to click.
 fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
     let (green, total) = daily_agentlink::state::progress(&snap.sources);
@@ -138,46 +167,56 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
         row![
             text("Your agent is setting up Daily")
                 .size(size::TITLE)
-                .font(theme::SANS_SEMIBOLD),
-            mono(format!("{green}/{total}"))
-                .size(size::TITLE)
-                .color(color::CYAN),
+                .font(theme::SANS_SEMIBOLD)
+                .width(Length::Fill),
+            container(
+                mono(format!("{green}/{total}"))
+                    .size(size::TITLE)
+                    .font(theme::MONO_BOLD)
+            )
+            .padding([space::XXS, space::MD])
+            .style(theme::counter),
         ]
         .spacing(space::MD)
         .align_y(Alignment::Center)
     ]
-    .spacing(space::SM)
-    .width(Length::Fixed(space::CHECKLIST));
+    .spacing(space::MD);
     for kind in daily_core::SourceKind::ALL {
         let status = snap.sources.iter().find(|s| s.kind == kind);
         let state = status
             .filter(|s| s.enabled)
             .map_or(SourceState::Off, |s| s.state.clone());
-        let (dot, c) = state_mark(&state);
+        let m = checklist_mark(&state);
         let detail = if state == SourceState::Off {
             "waiting".to_owned()
         } else {
             state.describe_en()
         };
+        let detail_color = match state {
+            SourceState::Error { .. } => color::ORANGE,
+            _ if state.needs_action() => color::MAGENTA,
+            _ => color::TEXT_MUTED,
+        };
         col = col.push(
             row![
-                mono(dot).size(size::SMALL).color(c),
+                container(iced::widget::space())
+                    .width(Length::Fixed(layout::DOT))
+                    .height(Length::Fixed(layout::DOT))
+                    .style(theme::status_dot(m.color, m.filled, m.active)),
                 text(kind.label_en())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
-                text(detail)
-                    .size(size::SMALL)
-                    .color(if state.needs_action() {
-                        color::ORANGE
-                    } else {
-                        color::TEXT_MUTED
-                    }),
+                text(detail).size(size::SMALL).color(detail_color),
             ]
             .spacing(space::MD)
             .align_y(Alignment::Center),
         );
     }
-    col.into()
+    container(col)
+        .padding(space::XL)
+        .width(Length::Fixed(space::CHECKLIST))
+        .style(theme::card)
+        .into()
 }
 
 pub fn view<'a>(state: &'a State, snap: &'a Snapshot) -> Element<'a, Message> {
@@ -220,4 +259,30 @@ pub fn view<'a>(state: &'a State, snap: &'a Snapshot) -> Element<'a, Message> {
         _ => {}
     }
     container(col).center(Length::Fill).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daily_core::Permission;
+
+    #[test]
+    fn checklist_palette() {
+        assert_eq!(checklist_mark(&SourceState::Ok).color, color::CYAN);
+        let syncing = checklist_mark(&SourceState::Syncing);
+        assert!(syncing.active && syncing.color == color::CYAN);
+        let waiting = checklist_mark(&SourceState::Off);
+        assert!(!waiting.filled && waiting.color == color::MAGENTA);
+        let perm = SourceState::PermissionNeeded {
+            permission: Permission::Calendar,
+            binary: String::new(),
+        };
+        assert_eq!(checklist_mark(&perm).color, color::MAGENTA);
+        let err = SourceState::Error {
+            message: "x".into(),
+        };
+        assert_eq!(checklist_mark(&err).color, color::ORANGE);
+        // Only the syncing dot glows.
+        assert!(!checklist_mark(&perm).active && !checklist_mark(&err).active);
+    }
 }

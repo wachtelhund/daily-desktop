@@ -94,6 +94,8 @@ pub mod layout {
     pub const LEAD: f32 = 56.0;
     /// Height of the reply-draft editor.
     pub const EDITOR_H: f32 = 160.0;
+    /// Diameter of a neon status dot (first-run checklist).
+    pub const DOT: f32 = 8.0;
     /// Height of the AI sheet's "anything to add" editor.
     pub const EXTRA_H: f32 = 96.0;
 }
@@ -470,6 +472,36 @@ pub fn inset(_: &Theme) -> container::Style {
         background: Some(Background::Color(color::BG_RAISED)),
         border: border(color::BORDER, radius::MD),
         text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// A neon status dot. `filled = false` draws a ring (waiting). `active` (a
+/// source syncing right now) is the one dot that glows.
+pub fn status_dot(c: Color, filled: bool, active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: filled.then_some(Background::Color(c)),
+        border: Border {
+            color: c,
+            width: glow::BORDER_WIDTH,
+            radius: radius::PILL.into(),
+        },
+        shadow: if active {
+            glow(c, glow::ALPHA)
+        } else {
+            Shadow::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// The setup progress counter ("0/4"): a key accent, so it carries a soft cyan glow.
+pub fn counter(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::CYAN, 0.10))),
+        border: border(color::CYAN, radius::PILL),
+        shadow: glow(color::CYAN, glow::ALPHA),
+        text_color: Some(color::CYAN),
         ..Default::default()
     }
 }
