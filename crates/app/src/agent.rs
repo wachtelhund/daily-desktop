@@ -360,12 +360,12 @@ pub fn title_for(store: &Store, req: &Request) -> String {
             }
         }
         Request::Ask { prompt, item } => match item {
-            Some(it) => format!("{} · {}", first_words(prompt, 6), of_item(it)),
+            Some(it) => format!("{} · {}", first_words(prompt, 8), of_item(it)),
             None => format!("Asking: {}", first_words(prompt, 8)),
         },
         Request::Fix { item, .. } => format!("Fixing: {}", of_item(item)),
         Request::Act { item, prompt } => {
-            format!("{} · {}", first_words(prompt, 6), of_item(item))
+            format!("{} · {}", first_words(prompt, 8), of_item(item))
         }
         Request::DoIt { matter, .. } => {
             let (title, step) = matter_and_step(store, matter);
@@ -550,6 +550,16 @@ pub fn tick_step(matter_id: &str, step_id: &str, done: bool) -> Result<()> {
     Ok(())
 }
 
+/// The matter a request was about: `matter.id` (do_it, steps) or a matter `item` (act).
+pub fn matter_of(e: &OutboxEntry) -> Option<String> {
+    let b: RequestBody = serde_json::from_str(&e.body).ok()?;
+    b.matter.map(|m| m.id).or_else(|| {
+        b.item
+            .filter(|i| i.kind == AgentItemType::Matter)
+            .map(|i| i.id)
+    })
+}
+
 /// A matter with the user's local step ticks applied (for detail views).
 pub fn matter(id: &str) -> Option<Matter> {
     let store = open().ok()?;
@@ -715,6 +725,7 @@ fn backoff(attempts: u32) -> i64 {
 pub struct Worker {
     send: Box<SendFn>,
     last_flush: i64,
+    last_step_flush: i64,
     /// Requests already reported as waiting for a config (reported once).
     told_unconfigured: HashSet<String>,
 }
@@ -724,11 +735,83 @@ impl Worker {
         Self {
             send,
             last_flush: 0,
+            last_step_flush: 0,
             told_unconfigured: HashSet::new(),
         }
     }
 
     /// Turn queued marks into mark_read / mark_unread requests (500 ids each).
+    /// Turn queued step ticks into `step_done` / `step_undone` requests, at most every
+    /// [`MARK_FLUSH_SECS`] (last tick per step wins).
+    fn flush_steps(&mut self, store: &mut Store, now: i64, emit: &dyn Fn(SyncEvent)) -> Result<()> {
+        let Some(since) = store.step_marks_since()? else {
+            return Ok(());
+        };
+        if now - self.last_step_flush < MARK_FLUSH_SECS || now - since < MARK_SETTLE_SECS {
+            return Ok(());
+        }
+        let titles: std::collections::HashMap<String, String> = store
+            .matters()?
+            .into_iter()
+            .flat_map(|m| {
+                m.next_steps
+                    .into_iter()
+                    .map(move |s| (format!("{}\u{0}{}", m.id, s.id), s.text))
+            })
+            .collect();
+        let entries = store.take_step_marks(|marks| {
+            let mut out = Vec::new();
+            for (matter, step, done) in marks {
+                let kind = if *done {
+                    AgentKind::StepDone
+                } else {
+                    AgentKind::StepUndone
+                };
+                let id = webhook::new_request_id()?;
+                let mut b = RequestBody::new(id.clone(), kind);
+                b.matter = Some(MatterRef {
+                    id: matter.clone(),
+                    step_id: Some(step.clone()),
+                });
+                let text = titles
+                    .get(&format!("{matter}\u{0}{step}"))
+                    .map(|t| first_words(t, 8))
+                    .unwrap_or_else(|| "a step".into());
+                let title = clip(
+                    &format!("{}: {text}", if *done { "Done" } else { "Not done" }),
+                    120,
+                );
+                b.title = Some(title.clone());
+                b.validate()?;
+                out.push(OutboxEntry {
+                    request_id: id,
+                    kind: kind.as_str().to_owned(),
+                    body: String::from_utf8(b.to_bytes()?)
+                        .map_err(|e| Error::Parse(e.to_string()))?,
+                    created_at: now,
+                    attempts: 0,
+                    next_attempt_at: now,
+                    delivered_at: None,
+                    last_error: None,
+                    title,
+                    seen_at: None,
+                });
+            }
+            Ok(out)
+        })?;
+        self.last_step_flush = now;
+        for e in entries {
+            if let Some(kind) = kind_of(&e) {
+                emit(SyncEvent::AgentRequest {
+                    request_id: e.request_id,
+                    kind,
+                    state: AgentDelivery::Queued,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn flush_marks(&mut self, store: &mut Store, now: i64, emit: &dyn Fn(SyncEvent)) -> Result<()> {
         let Some(since) = store.marks_since()? else {
             return Ok(());
@@ -797,6 +880,7 @@ impl Worker {
     ) -> Result<Duration> {
         let t = now.timestamp();
         self.flush_marks(store, t, emit)?;
+        self.flush_steps(store, t, emit)?;
         let due = store.outbox_due(t, 25)?;
         let Some(cfg) = cfg else {
             for e in &due {
@@ -855,6 +939,9 @@ impl Worker {
         }
         if store.marks_since()?.is_some() {
             wait = wait.min((self.last_flush + MARK_FLUSH_SECS - t).max(MARK_SETTLE_SECS));
+        }
+        if store.step_marks_since()?.is_some() {
+            wait = wait.min((self.last_step_flush + MARK_FLUSH_SECS - t).max(MARK_SETTLE_SECS));
         }
         Ok(Duration::from_millis((wait as u64 * 1000).max(200)))
     }
@@ -1287,6 +1374,224 @@ mod tests {
         assert_eq!(v["kind"], "act");
         assert_eq!(v["prompt"], "Move it to Friday");
         assert_eq!(v["item"], json!({"type": "event", "id": "ev-1"}));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn push_matters(store: &mut Store, v: Value) {
+        let b = daily_agentlink::ingest::parse_matters(&v).unwrap();
+        crate::ingest::apply_matters(store, b, Utc::now()).unwrap();
+    }
+
+    #[test]
+    fn step_ticks_survive_pushes_and_are_batched() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let t0 = Utc::now();
+        store
+            .tick_step("m-example-grid", "s1", true, t0.timestamp())
+            .unwrap();
+        store
+            .tick_step("m-example-grid", "s2", true, t0.timestamp())
+            .unwrap();
+        store
+            .tick_step("m-example-grid", "s2", false, t0.timestamp())
+            .unwrap(); // last wins
+        // The agent pushes again with s1 still open: the local tick is kept.
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let m = store.matters().unwrap().pop().unwrap();
+        assert!(m.next_steps[0].done);
+        assert!(!m.next_steps[1].done);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &str| {
+            s.lock()
+                .unwrap()
+                .push(serde_json::from_slice::<Value>(b).unwrap());
+            Ok(200)
+        }));
+        let c = cfg("https://example.invalid/hook");
+        w.step(&mut store, Some(&c), &d, t0, &|_| {}).unwrap();
+        assert!(sent.lock().unwrap().is_empty(), "settles first");
+        let t1 = t0 + chrono::Duration::seconds(MARK_FLUSH_SECS + 1);
+        w.step(&mut store, Some(&c), &d, t1, &|_| {}).unwrap();
+        let v = sent.lock().unwrap().clone();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0]["kind"], "step_done");
+        assert_eq!(
+            v[0]["matter"],
+            json!({"id": "m-example-grid", "step_id": "s1"})
+        );
+        assert_eq!(v[0]["title"], "Done: Send the signed single-line diagram");
+        assert_eq!(v[1]["kind"], "step_undone");
+        // Bookkeeping is not listed in the activity tray.
+        assert!(activity_in(&store, t1).unwrap().is_empty());
+        // A matter that disappears takes its ticks with it.
+        push_matters(
+            &mut store,
+            json!({"schema": "v1", "mode": "replace", "items": []}),
+        );
+        assert!(store.matters().unwrap().is_empty());
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        assert!(!store.matters().unwrap()[0].next_steps[0].done);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn titles_and_activity_states() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let t0 = Utc::now() - chrono::Duration::minutes(10);
+        let mref = |step: Option<&str>| MatterRef {
+            id: "m-example-grid".into(),
+            step_id: step.map(Into::into),
+        };
+        let a = request_in(
+            &store,
+            Request::DoIt {
+                matter: mref(None),
+                prompt: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let b = request_in(
+            &store,
+            Request::DoIt {
+                matter: mref(Some("s1")),
+                prompt: Some("  ".into()),
+            },
+            t0,
+        )
+        .unwrap();
+        let c = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Matter,
+                    id: "m-example-grid".into(),
+                },
+                prompt: "ask the installer for a new date please, before friday".into(),
+            },
+            t0,
+        )
+        .unwrap();
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "what is waiting on me".into(),
+                item: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let body = |id: &str| -> Value {
+            serde_json::from_str(&store.outbox_get(id).unwrap().unwrap().body).unwrap()
+        };
+        assert_eq!(
+            body(&a)["title"],
+            "Do it for me: Example Street depot: grid connection"
+        );
+        assert_eq!(body(&a)["matter"], json!({"id": "m-example-grid"}));
+        assert!(body(&b).get("prompt").is_none());
+        assert_eq!(
+            body(&b)["title"],
+            "Do it for me: Send the signed single-line diagram"
+        );
+        assert_eq!(
+            body(&c)["title"],
+            "Ask the installer for a new date please… · Example Street depot: grid connection"
+        );
+        assert_eq!(body(&ask)["title"], "Asking: What is waiting on me");
+
+        let state = |id: &str, now| {
+            activity_in(&store, now)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .map(|e| (e.state, e.seen))
+        };
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::Queued, true)));
+        store.outbox_delivered(&a, t0.timestamp()).unwrap();
+        store.outbox_delivered(&c, t0.timestamp()).unwrap();
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::Sent, true)));
+
+        let push = |id: &str, kind: &str, status: &str, extra: Value, at| {
+            let mut item = json!({"request_id": id, "kind": kind, "status": status});
+            for (k, v) in extra.as_object().unwrap() {
+                item[k] = v.clone();
+            }
+            let b = daily_agentlink::ingest::parse_agent(&json!({"schema": "v1", "items": [item]}))
+                .unwrap();
+            crate::ingest::apply_agent(&store, b, at).unwrap();
+        };
+        let t1 = t0 + chrono::Duration::minutes(1);
+        push(&a, "do_it", "running", json!({}), t1);
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::Running, true)));
+        push(
+            &a,
+            "do_it",
+            "needs_you",
+            json!({"summary": "Which date suits you?"}),
+            t1,
+        );
+        assert_eq!(
+            state(&a, Utc::now()),
+            Some((ActivityState::NeedsYou, false))
+        );
+        // A proposal waiting for approval needs the user too.
+        push(
+            &c,
+            "act",
+            "done",
+            json!({"proposal": {"summary": "Ask for a date", "actions": [{
+                "action_id": "a1", "type": "send_mail", "title": "Send", "preview": "Mail the installer",
+                "to": [{"email": "installer@example.invalid"}], "editable_text": "Hi"}]}}),
+            t1,
+        );
+        let all = activity_in(&store, Utc::now()).unwrap();
+        let ce = all.iter().find(|e| e.request_id == c).unwrap();
+        assert_eq!(ce.state, ActivityState::NeedsYou);
+        assert!(ce.has_proposal);
+        assert_eq!(ce.matter_id.as_deref(), Some("m-example-grid"));
+        let counts = ActivityCounts::of(&all);
+        assert_eq!((counts.needs_you, counts.queued, counts.unseen), (2, 2, 2));
+
+        // Seen in the tray; a later result makes it unseen again.
+        store
+            .outbox_mark_seen(Some(std::slice::from_ref(&a)), t1.timestamp() + 1)
+            .unwrap();
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::NeedsYou, true)));
+        let t2 = t1 + chrono::Duration::minutes(1);
+        push(
+            &a,
+            "do_it",
+            "done",
+            json!({"summary": "Sent", "link": "https://mail.example.invalid/t/1"}),
+            t2,
+        );
+        let ae = activity_in(&store, Utc::now())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.request_id == a)
+            .unwrap();
+        assert_eq!((ae.state, ae.seen), (ActivityState::Done, false));
+        assert_eq!(ae.matter_id.as_deref(), Some("m-example-grid"));
+        assert_eq!(ae.link.as_deref(), Some("https://mail.example.invalid/t/1"));
+        assert_eq!(ae.summary.as_deref(), Some("Sent"));
+        assert_eq!(ae.finished_at, Some(t2));
+        // Finished items leave the list after 24 h; in-flight ones stay.
+        let later = t2 + chrono::Duration::hours(25);
+        assert_eq!(state(&a, later), None);
+        assert_eq!(state(&b, later).map(|s| s.0), Some(ActivityState::Queued));
+        store
+            .outbox_mark_seen(None, Utc::now().timestamp() + 5)
+            .unwrap();
+        assert_eq!(
+            ActivityCounts::of(&activity_in(&store, Utc::now()).unwrap()).unseen,
+            0
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }

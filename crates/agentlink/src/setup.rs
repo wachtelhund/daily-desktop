@@ -122,6 +122,7 @@ pub fn setup_markdown(cli: &str, socket_display: &str) -> String {
     let arc = pretty(&ingest::sample_arc(ARC_EXAMPLE_BASE));
     let result = pretty(&ingest::sample_agent());
     let request = pretty(&sample_request());
+    let matters = pretty(&ingest::sample_matters());
     let stale = STALE_AFTER_HOURS;
     let max_items = ingest::MAX_ITEMS;
     let max_mib = ingest::MAX_PAYLOAD_BYTES / (1024 * 1024);
@@ -155,11 +156,14 @@ CLI: `{cli}`
    questions) and read/unread sync come to **you**. Write `~/.daily/agent.json`
    and answer requests as described in "Requests from Daily" below; check with
    `{cli} agent test`.
-7. **Arc** (optional, only if the user works with Arc): see "Arc" below.
-8. Repeat `{cli} status` until every source is `ok` (`ready: true`).
+7. **What is going on** (recommended): Daily's home shows *matters* you
+   abstract from your own research, not raw mails or issues. Push them as
+   described in "What is going on (matters)" below.
+8. **Arc** (optional, only if the user works with Arc): see "Arc" below.
+9. Repeat `{cli} status` until every source is `ok` (`ready: true`).
    Fix what `next_steps` says.
-9. `{cli} setup --complete`: Daily leaves the first-run screen.
-10. Tell the user which sources are connected and how mail and calendar will
+10. `{cli} setup --complete`: Daily leaves the first-run screen.
+11. Tell the user which sources are connected and how mail and calendar will
    stay fresh (see "Keeping it fresh").
 
 ## Feeding mail
@@ -284,6 +288,19 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
   report its status `running`, then `done` (with a `link`) or `failed`.
 - `dismiss`: `dismiss: {{request_id, action_id?}}`. Drop the proposal (or
   one action).
+- `do_it`: `matter: {{id, step_id?}}`, optional `prompt`. "Do it for me" on a
+  matter (or one of its next steps, when `step_id` is set). Answer like `fix`:
+  a proposal the user approves, or report `running` / `done` directly when the
+  matter's `do_it.preview` already said what you will do and nothing leaves on
+  the user's behalf without approval (mail still needs approve).
+- `step_done` / `step_undone`: `matter: {{id, step_id}}`. The user ticked or
+  unticked one of a matter's next steps (batched, at most every 5 s). Update
+  your notes; no answer needed. Daily keeps the tick locally across pushes.
+- `act` may also name a matter: `item: {{"type": "matter", "id": "m-..."}}`.
+
+Every request carries a human `title` (e.g. "Drafting reply to Example
+Energy", "Do it for me: Example depot grid connection"). Daily shows it in its
+activity tray; use it in your own logs if you like.
 
 Example request (fabricated):
 
@@ -292,8 +309,11 @@ Example request (fabricated):
 ```
 
 Answer with `{cli} ingest agent --json <file|->` (or JSON-RPC `ingest.agent`).
-Push as often as the state changes: `pending`, `running`, `done`, `failed`
-(`ok` / `error` also work). Results are upserted by `request_id`, actions by
+Push as often as the state changes: `pending`, `running`, `needs_you` (you
+need the user: a question in `summary`, or an approval), `done`, `failed`
+(`ok` / `error` also work). The user may have closed the dialog long ago:
+Daily's activity tray shows every request until it is done, so keep
+reporting. A result may name the matter it belongs to with `matter_id`. Results are upserted by `request_id`, actions by
 `action_id`, so an update may carry only what changed (a field you leave out
 keeps its value). Action types: `send_mail`, `reply_mail`, `forward_mail`,
 `start_agents`, `arc_note`, `calendar_reply`, `other`; each action has a
@@ -332,6 +352,33 @@ Every `url` must start with that base URL (other items are rejected).
 
 ```json
 {arc}
+```
+
+## What is going on (matters)
+
+Daily is an overview of what the user's work is waiting for, written by you.
+Do not mirror single mails, issues or Arc pages: group them into *matters*
+("Example depot: grid connection", "App release blocked on store review"),
+each with a one-line status, a state (`active`, `waiting`, `blocked`, `done`),
+your priority (1 = most important), what blocks it or who it waits on, and the
+concrete `next_steps` the user must take. Offer `do_it` (label + a preview of
+exactly what you will do) when you can do the work; a step with
+`"do_it": true` gets its own button. `sources` are small references only
+(type, ref, label, optional https url): never paste mail bodies or issue text.
+
+```sh
+{cli} ingest matters --json /path/to/matters.json
+```
+
+`mode` `replace` (recommended) makes the batch the whole set; `merge` upserts
+and removes `deleted`. Keep `id` and step `id`s stable across pushes: Daily
+keeps the user's ticks by them. Done matters fade out after 24 hours. Push
+whenever your picture changes, at least a few times a day. Limits: 200
+matters, title 200 and status 300 characters, 20 steps, 30 sources. Example
+(fabricated):
+
+```json
+{matters}
 ```
 
 ## The Mac's own Mail and Calendar apps (optional)
@@ -380,6 +427,7 @@ fn sample_request() -> Value {
     b.mail_id = Some("msg-18c2f0a1".into());
     b.thread_id = Some("thr-77".into());
     b.instruction = Some("Say yes, Thursday works".into());
+    b.title = Some("Drafting reply to Example Energy".into());
     serde_json::to_value(&b).unwrap_or(Value::Null)
 }
 
@@ -465,6 +513,13 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
             "test": format!("{cli} agent test"),
             "example_request": sample_request(),
             "example_result": ingest::sample_agent(),
+        },
+        "matters": {
+            "push": format!("{cli} ingest matters --json <file|->"),
+            "mode": "replace",
+            "states": ["active", "waiting", "blocked", "done"],
+            "source_types": ["mail", "thread", "pr", "issue", "arc", "event", "discord", "doc", "other"],
+            "example": ingest::sample_matters(),
         },
         "ingest": {
             "schema": ingest::SCHEMA,
@@ -682,7 +737,7 @@ mod tests {
             .skip(1)
             .map(|b| b.split("\n```").next().unwrap())
             .collect();
-        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks.len(), 6);
         let v: Vec<Value> = blocks
             .iter()
             .map(|b| serde_json::from_str(b).unwrap())
@@ -693,17 +748,21 @@ mod tests {
         req.validate().unwrap();
         assert!(crate::ingest::parse_agent(&v[3]).is_ok());
         assert!(crate::ingest::parse_arc(&v[4], Some(ARC_EXAMPLE_BASE)).is_ok());
+        assert!(crate::ingest::parse_matters(&v[5]).is_ok());
         for needle in [
             "X-Daily-Signature: t=<unix seconds>,v1=<hex>",
             "daily agent test",
             "daily ingest agent --json",
             "daily sources configure arc --base-url",
+            "daily ingest matters --json",
+            "`needs_you`",
             "A `fix` request only proposes",
         ] {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");
         }
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
-        assert_eq!(j["agent"]["kinds"].as_array().unwrap().len(), 8);
+        assert_eq!(j["agent"]["kinds"].as_array().unwrap().len(), 11);
+        assert!(crate::ingest::parse_matters(&j["matters"]["example"]).is_ok());
         assert!(crate::ingest::parse_agent(&j["agent"]["example_result"]).is_ok());
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
         assert_eq!(j["sources"][0]["provider"], "agent-bridge");
