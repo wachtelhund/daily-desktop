@@ -30,6 +30,8 @@ pub struct Header<'a> {
 /// The current page's header and body.
 pub fn parts(app: &App) -> (Option<Header<'_>>, Element<'_, Message>) {
     match app.page {
+        Page::Ongoing => (None, super::pages::ongoing::view(app)),
+        Page::Activity => (None, super::pages::activity::view(app)),
         Page::Overview => (overview::header(app), overview::view(app)),
         Page::Mail => (None, mail::view(app)),
         Page::Calendar => (None, calendar::view(app)),

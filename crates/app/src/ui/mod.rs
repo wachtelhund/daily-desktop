@@ -132,6 +132,11 @@ const CLOCK_TICK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
+    /// Home: what the agent is working on, as matters (dd-ui).
+    Ongoing,
+    /// Every request to the agent and where it stands (dd-ui3's tray, as a page).
+    Activity,
+    /// "Do next": the ranked list across sources (the v0.3.0 home).
     Overview,
     Mail,
     Calendar,
@@ -141,18 +146,37 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
-        Page::Overview,
+    const ALL: [Page; 8] = [
+        Page::Ongoing,
+        Page::Activity,
         Page::Mail,
         Page::Calendar,
         Page::Github,
         Page::Arc,
+        Page::Overview,
+        Page::Ai,
+    ];
+    /// The sidebar's primary items.
+    pub const PRIMARY: [Page; 2] = [Page::Ongoing, Page::Activity];
+    /// The collapsible "Sources" group: the raw views behind the matters.
+    pub const SOURCES: [Page; 6] = [
+        Page::Mail,
+        Page::Calendar,
+        Page::Github,
+        Page::Arc,
+        Page::Overview,
         Page::Ai,
     ];
 
+    pub fn is_source(self) -> bool {
+        Self::SOURCES.contains(&self)
+    }
+
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Home",
+            Page::Ongoing => "Ongoing",
+            Page::Activity => "Activity",
+            Page::Overview => "Do next",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
@@ -164,6 +188,8 @@ impl Page {
     /// Sidebar glyph.
     fn icon(self) -> &'static str {
         match self {
+            Page::Ongoing => "◉",
+            Page::Activity => "≋",
             Page::Overview => "◈",
             Page::Mail => "✉",
             Page::Calendar => "▦",
@@ -175,7 +201,9 @@ impl Page {
 
     fn shortcut(self) -> &'static str {
         match self {
-            Page::Overview => "g o",
+            Page::Ongoing => "g o",
+            Page::Activity => "g y",
+            Page::Overview => "g d",
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
@@ -258,6 +286,8 @@ pub struct App {
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
+    /// The sidebar's "Sources" group is expanded.
+    sources_open: bool,
 
     // Calendar
     week_start: NaiveDate,
@@ -353,6 +383,8 @@ pub enum Message {
     CopyDraft,
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
+    /// Expand / collapse the sidebar's "Sources" group.
+    ToggleSources,
     /// `u` / button: mark the open mail unread (locally now, agent queued).
     MarkUnread,
     /// Ask the user's agent to draft a reply to the open mail.
@@ -459,7 +491,7 @@ impl App {
             snap,
             derived,
             now,
-            page: Page::Overview,
+            page: Page::Ongoing,
             first_run,
             update: UpdateState::Idle,
             load_error,
@@ -486,6 +518,7 @@ impl App {
             draft_source: DraftSource::None,
             draft_req: None,
             read_local: HashMap::new(),
+            sources_open: false,
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
@@ -505,6 +538,10 @@ impl App {
 
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        // Arriving on a source view (palette, shortcut, link) shows its group.
+        if self.page != page_before && self.page.is_source() {
+            self.sources_open = true;
+        }
         if self.page != page_before && self.drawn {
             let t = Instant::now();
             self.page_since = t;
@@ -659,8 +696,9 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
-            // Arc items are not AI subjects (read-only, no Sel).
-            Page::Arc => None,
+            // Arc items are not AI subjects (read-only, no Sel); matters and
+            // activity have their own selection.
+            Page::Arc | Page::Ongoing | Page::Activity => None,
             Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
@@ -754,7 +792,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
-            Page::Arc => Vec::new(),
+            Page::Arc | Page::Ongoing | Page::Activity => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -1021,6 +1059,8 @@ impl App {
         match action {
             A::Go(g) => {
                 self.page = match g {
+                    Go::Ongoing => Page::Ongoing,
+                    Go::Activity => Page::Activity,
                     Go::Overview => Page::Overview,
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
@@ -1315,6 +1355,7 @@ impl App {
             }
             Message::DraftEdit(a) => self.draft.perform(a),
             Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
+            Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::MarkUnread => {
                 if let Some(id) = self.sel_mail.clone() {
                     self.set_read(&id, false);

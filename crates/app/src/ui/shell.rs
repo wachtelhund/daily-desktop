@@ -72,7 +72,7 @@ fn logo<'a>() -> Element<'a, Message> {
 fn nav_count(app: &App, p: Page) -> usize {
     let k = &app.derived.kpi;
     match p {
-        Page::Overview => 0,
+        Page::Ongoing | Page::Activity | Page::Overview => 0,
         Page::Mail => k.unread,
         Page::Calendar => k.meetings,
         Page::Github => k.reviews,
@@ -81,8 +81,9 @@ fn nav_count(app: &App, p: Page) -> usize {
     }
 }
 
-fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
+fn nav_item(app: &App, p: Page, minor: bool) -> Element<'_, Message> {
     let selected = app.page == p;
+    let fsize = if minor { size::SMALL } else { size::BODY };
     let bar: Element<'_, Message> = if selected {
         container(Space::new())
             .width(Length::Fixed(layout::ACCENT_BAR_W))
@@ -99,14 +100,20 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
     } else {
         color::TEXT_FAINT
     };
+    let label_color = match (selected, minor) {
+        (true, _) => color::TEXT,
+        (false, true) => color::TEXT_MUTED,
+        (false, false) => color::TEXT,
+    };
     let mut r = row![
         bar,
         text(p.icon())
-            .size(size::BODY)
+            .size(fsize)
             .color(icon_color)
             .width(Length::Fixed(18.0)),
         text(p.label())
-            .size(size::BODY)
+            .size(fsize)
+            .color(label_color)
             .font(if selected {
                 theme::SANS_SEMIBOLD
             } else {
@@ -124,11 +131,12 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
             color::TEXT_FAINT
         }));
     }
+    let pad = if minor { space::XS } else { space::SM };
     button(r)
         .width(Length::Fill)
         .padding(iced::Padding {
-            top: space::SM,
-            bottom: space::SM,
+            top: pad,
+            bottom: pad,
             left: 0.0,
             right: space::MD,
         })
@@ -174,7 +182,7 @@ fn source_state_text(app: &App, s: &daily_core::SourceStatus) -> String {
 }
 
 fn sources(app: &App) -> Element<'_, Message> {
-    let mut col = Column::new().spacing(space::SM).push(label("SOURCES"));
+    let mut col = Column::new().spacing(space::SM).push(label("SYNC"));
     for s in &app.snap.sources {
         let (c, lit) = source_mark(&s.state);
         col = col.push(
@@ -206,14 +214,36 @@ pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
 
 fn sidebar(app: &App) -> Element<'_, Message> {
     let mut nav = Column::new().spacing(space::XXS);
-    for p in Page::ALL {
-        nav = nav.push(nav_item(app, p));
+    for p in Page::PRIMARY {
+        nav = nav.push(nav_item(app, p, false));
+    }
+    // "Sources": the raw views behind the matters, collapsed by default.
+    let open = app.sources_open;
+    nav = nav.push(Space::new().height(Length::Fixed(space::MD)));
+    nav = nav.push(
+        button(
+            row![
+                label("SOURCES"),
+                Space::new().width(Length::Fill),
+                text(if open { "▾" } else { "▸" })
+                    .size(size::CAPTION)
+                    .color(color::TEXT_FAINT),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([space::XS, space::MD])
+        .style(theme::button_link)
+        .on_press(Message::ToggleSources),
+    );
+    if open {
+        for p in Page::SOURCES {
+            nav = nav.push(nav_item(app, p, true));
+        }
     }
     let mut col = column![
         container(logo()).padding([space::XS, space::MD]),
         Space::new().height(Length::Fixed(space::XL)),
-        container(label("WORKSPACE")).padding([0.0, space::MD]),
-        Space::new().height(Length::Fixed(space::SM)),
         nav,
         Space::new().height(Length::Fill),
         container(sources(app)).padding([0.0, space::MD]),

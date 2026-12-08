@@ -228,13 +228,24 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "home-do-next",
-            "Home: ranked Do next across all sources, agent activity rail",
-            demo_app(demo::snapshot()),
+            "Do next: ranked across all sources, agent activity rail",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Overview),
         ),
         (
             "activity-feed",
             "Home with live agent activity: fix running, done with links, retrying, failed",
-            with(demo_app(demo::snapshot()), demo_activity),
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Overview;
+                demo_activity(a);
+            }),
+        ),
+        (
+            "nav-sources-open",
+            "Sidebar: Ongoing + Activity, the Sources group expanded on Mail",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                a.sources_open = true;
+            }),
         ),
         (
             "mail",
