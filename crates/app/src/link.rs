@@ -22,6 +22,23 @@ pub fn configure_source(
     enabled: bool,
     provider: Option<ProviderId>,
 ) -> Result<(SourceStatus, bool)> {
+    configure_source_in(
+        store,
+        kind,
+        enabled,
+        provider,
+        crate::runtime::fixtures_mode(),
+    )
+}
+
+/// [`configure_source`] with demo mode passed in (tests must not depend on the environment).
+fn configure_source_in(
+    store: &mut Store,
+    kind: SourceKind,
+    enabled: bool,
+    provider: Option<ProviderId>,
+    fixtures: bool,
+) -> Result<(SourceStatus, bool)> {
     let switched = match provider {
         Some(p) => providers::set_provider(store, kind, p)?,
         None => false,
@@ -29,7 +46,7 @@ pub fn configure_source(
     let mut s = crate::runtime::set_source(store, kind, enabled)?;
     if enabled
         && providers::provider_for(store, kind)?.is_some_and(ProviderId::is_push)
-        && !crate::runtime::fixtures_mode()
+        && !fixtures
     {
         // Nothing to poll: the state says what the agent has to push.
         match providers::bridge_check(store, kind, chrono::Utc::now()) {
@@ -246,7 +263,8 @@ mod tests {
     #[test]
     fn enabling_a_pushed_source_says_what_to_push() {
         let mut store = Store::open_in_memory().unwrap();
-        let (s, switched) = configure_source(&mut store, SourceKind::Mail, true, None).unwrap();
+        let (s, switched) =
+            configure_source_in(&mut store, SourceKind::Mail, true, None, false).unwrap();
         assert!(!switched);
         match s.state {
             SourceState::SetupNeeded { tool, hint } => {
@@ -255,11 +273,12 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let (_, switched) = configure_source(
+        let (_, switched) = configure_source_in(
             &mut store,
             SourceKind::Mail,
             true,
             Some(ProviderId::MacosLocal),
+            false,
         )
         .unwrap();
         assert!(switched);
