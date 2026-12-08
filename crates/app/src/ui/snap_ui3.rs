@@ -70,9 +70,11 @@ pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
         status: Some(status.into()),
         phase: phase.map(Into::into),
         next_step: next.map(Into::into),
-        due: due.and_then(parse_due),
+        due: due.and_then(parse_due).map(|d| d.0),
+        due_all_day: true,
         owner: owner.map(Into::into),
         site: site.map(Into::into),
+        updated_at: None,
         url: format!("https://arc.example.invalid/items/{id}"),
     };
     let mut v = vec![
@@ -191,7 +193,8 @@ pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
 
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / running / failed.
 fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
-    use super::fix::{Action, ActionStatus as S, ActionType as T, Recipient, Update};
+    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use daily_core::Recipient;
     let ext = |s: &str| {
         if long {
             format!(
@@ -212,6 +215,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             ),
             editable_text: None,
             to: vec![],
+            target: None,
             status: st(S::Done),
             link: (stage > 0).then(|| "https://example.invalid/pr/42/commits".into()),
             error: None,
@@ -228,6 +232,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
                 name: Some("Maya Chen".into()),
                 email: "maya@example.invalid".into(),
             }],
+            target: None,
             status: st(S::Running),
             link: None,
             error: None,
@@ -239,6 +244,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             preview: ext("Adds a note to the Arc project: database upgrade slips one day"),
             editable_text: None,
             to: vec![],
+            target: None,
             status: st(S::Failed),
             link: None,
             error: (stage > 0)
@@ -312,7 +318,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "Arc: projects and sites grouped by kind and status",
             with(base(), |a| {
                 a.page = Page::Arc;
-                a.arc = arc_items(false);
+                a.snap.arc = arc_items(false);
             }),
         ),
         (
@@ -320,7 +326,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "Arc with very long names, steps and owners",
             with(base(), |a| {
                 a.page = Page::Arc;
-                a.arc = arc_items(true);
+                a.snap.arc = arc_items(true);
             }),
         ),
         (
@@ -505,7 +511,7 @@ fn long_screens() -> Vec<(&'static str, App)> {
             "arc-long",
             with(base(), |a| {
                 a.page = Page::Arc;
-                a.arc = arc_items(true);
+                a.snap.arc = arc_items(true);
             }),
         ),
         (
