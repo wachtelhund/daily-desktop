@@ -10,6 +10,7 @@ mod ingest;
 mod jobs;
 mod link;
 mod motion;
+mod notify;
 mod providers;
 mod runtime;
 mod startup;
