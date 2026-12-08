@@ -3,15 +3,18 @@
 //! actions. Daily never executes anything the AI proposes: every action is a
 //! button the user presses (show the item, copy a draft).
 //!
-//! The request runs on a job thread (`jobs::ai_stream`); deltas stream in as
-//! `Message::AiEvent`. Closing the sheet cancels the `claude` process.
+//! "Plan next steps" (and every free question) is an `ask` request to the
+//! user's agent through the signed webhook: the panel shows "<agent> is
+//! working on it…" until `ingest agent` delivers the summary and actions.
+//! Only "Offline draft" (mail) still runs locally on a job thread
+//! (`jobs::ai_stream`), streaming in as `Message::AiEvent`.
 
 use super::widgets::{keys, mono, muted};
 use super::{App, Message, Sel};
 use crate::jobs::{AiEvent, AiRequest};
 use crate::theme::{self, color, overlay, radius, size, space};
 use daily_ai::{ActionKind, ActionPlan, CancelToken};
-use daily_core::{ItemRef, MailItem, PrRole, Snapshot};
+use daily_core::{ItemRef, MailItem, PrRole};
 use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
 use iced::{Alignment, Color, Element, Length, keyboard};
 
@@ -21,9 +24,6 @@ pub const PROMPT_ID: &str = "ai-prompt";
 fn dec(s: &str) -> String {
     daily_core::text::decode_entities(s).into_owned()
 }
-
-/// Mail sent along as context for an unfocused request (newest first).
-const CONTEXT_MAIL: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -43,7 +43,6 @@ enum Status {
 
 #[derive(Debug)]
 struct Focus {
-    item: ItemRef,
     kind: &'static str,
     title: String,
     sub: String,
@@ -66,6 +65,16 @@ pub struct Sheet {
     counts: [usize; 4],
     /// The fix proposal shown at the top (index into `App::fixes`).
     pub fix: Option<usize>,
+    /// The item the panel is about (for the `ask` request's `item`).
+    pub sel: Option<Sel>,
+    /// The outstanding `ask` request: id and when it was sent.
+    ask: Option<(String, std::time::Instant)>,
+}
+
+/// What Run produced: a local offline draft, or an `ask` for the agent.
+pub enum Submit {
+    Local(AiRequest),
+    Ask { prompt: String },
 }
 
 const MAIL_SUGGEST: &[&str] = &[
@@ -100,11 +109,10 @@ impl Sheet {
             snap.issues.len(),
         ];
         let (focus, mail, suggestions) = match s.and_then(|s| Some((s, app.item_ref(s)?))) {
-            Some((Sel::Mail(i), item)) => {
+            Some((Sel::Mail(i), _)) => {
                 let m = &snap.mail[i as usize];
                 (
                     Some(Focus {
-                        item,
                         kind: "MAIL",
                         title: dec(m.subject.as_str()),
                         sub: format!("{} · {}", dec(&m.from_name), d.mail[i as usize].time),
@@ -113,12 +121,11 @@ impl Sheet {
                     MAIL_SUGGEST,
                 )
             }
-            Some((Sel::Event(i), item)) => {
+            Some((Sel::Event(i), _)) => {
                 let e = &snap.events[i as usize];
                 let r = &d.events[i as usize];
                 (
                     Some(Focus {
-                        item,
                         kind: "EVENT",
                         title: dec(e.title.as_str()),
                         sub: format!("{} · {}", r.day, r.span),
@@ -127,11 +134,10 @@ impl Sheet {
                     EVENT_SUGGEST,
                 )
             }
-            Some((Sel::Pr(i), item)) => {
+            Some((Sel::Pr(i), _)) => {
                 let p = &snap.pull_requests[i as usize];
                 (
                     Some(Focus {
-                        item,
                         kind: if p.role == PrRole::ReviewRequested {
                             "REVIEW REQUESTED"
                         } else {
@@ -144,11 +150,10 @@ impl Sheet {
                     PR_SUGGEST,
                 )
             }
-            Some((Sel::Issue(i), item)) => {
+            Some((Sel::Issue(i), _)) => {
                 let x = &snap.issues[i as usize];
                 (
                     Some(Focus {
-                        item,
                         kind: "ISSUE",
                         title: dec(x.title.as_str()),
                         sub: format!("{}#{}", x.repo, x.number),
@@ -177,6 +182,8 @@ impl Sheet {
             cancel: None,
             counts,
             fix: None,
+            sel: s,
+            ask: None,
         }
     }
 
@@ -198,40 +205,26 @@ impl Sheet {
     }
 
     /// The request to run, unless one is already running.
-    pub fn submit(&mut self, seq: u64, snap: &Snapshot) -> Option<AiRequest> {
+    pub fn submit(&mut self, seq: u64) -> Option<Submit> {
         if self.is_working() {
             return None;
         }
         let words = self.prompt.text().trim().to_owned();
         let req = match (self.mode, &self.mail) {
-            (Mode::Draft, Some(m)) => AiRequest::Draft {
+            (Mode::Draft, Some(m)) => Submit::Local(AiRequest::Draft {
                 mail: m.clone(),
                 instructions: (!words.is_empty()).then_some(words),
-            },
-            _ => {
-                let task = if words.is_empty() {
+            }),
+            _ => Submit::Ask {
+                prompt: if words.is_empty() {
                     match &self.focus {
                         Some(_) => "Propose the next steps for this item.".to_owned(),
                         None => "What should I do next today? Propose the next steps.".to_owned(),
                     }
                 } else {
                     words
-                };
-                let mut mail = snap.mail.clone();
-                mail.sort_by_key(|m| std::cmp::Reverse(m.received));
-                mail.truncate(CONTEXT_MAIL);
-                AiRequest::Fix {
-                    task,
-                    focus: self.focus.as_ref().map(|f| f.item.clone()),
-                    ctx: daily_ai::Context {
-                        mail: mail.iter().map(daily_ai::MailInput::from).collect(),
-                        events: snap.events.iter().map(daily_ai::EventInput::from).collect(),
-                        pull_requests: snap.pull_requests.clone(),
-                        issues: snap.issues.clone(),
-                        now: chrono::Utc::now(),
-                    },
-                }
-            }
+                },
+            },
         };
         self.cancel();
         self.status = Status::Working;
@@ -241,12 +234,57 @@ impl Sheet {
         Some(req)
     }
 
+    /// The `ask` went to the outbox as `request_id`.
+    pub fn asked(&mut self, request_id: String, now: std::time::Instant) {
+        self.ask = Some((request_id, now));
+    }
+
+    /// The agent's answer to our `ask` (ignored for other requests).
+    pub fn on_agent(&mut self, r: &daily_core::AgentResult) -> bool {
+        if self.ask.as_ref().is_none_or(|(id, _)| *id != r.request_id) || !self.is_working() {
+            return false;
+        }
+        if r.status.is_failure() {
+            self.status = Status::Failed(
+                r.error
+                    .clone()
+                    .unwrap_or_else(|| "The agent reported a failure.".into()),
+            );
+            self.ask = None;
+            return true;
+        }
+        if !r.status.is_final() && r.summary.is_none() && r.actions.is_empty() {
+            return true; // pending/running: keep waiting
+        }
+        let summary = r.summary.clone().unwrap_or_default();
+        self.stream = summary.clone();
+        self.plan = Some(ActionPlan {
+            summary,
+            actions: r
+                .actions
+                .iter()
+                .map(|a| daily_ai::ProposedAction {
+                    kind: tag_kind(&a.tag),
+                    title: a.title.clone(),
+                    detail: (!a.detail.is_empty()).then(|| a.detail.clone()),
+                    item: None,
+                    draft: None,
+                })
+                .collect(),
+        });
+        self.status = Status::Done;
+        self.ask = None;
+        true
+    }
+
     pub fn started(&mut self, cancel: CancelToken) {
         self.cancel = Some(cancel);
     }
 
-    /// Stop a running request (also called when the sheet closes).
+    /// Stop a running request (also called when the sheet closes). An `ask`
+    /// already in the outbox is not recalled; its late answer is ignored.
     pub fn cancel(&mut self) {
+        self.ask = None;
         if let Some(c) = self.cancel.take() {
             c.cancel();
         }
@@ -290,6 +328,24 @@ impl Sheet {
 
     pub fn action_item(&self, i: usize) -> Option<&ItemRef> {
         self.plan.as_ref()?.actions.get(i)?.item.as_ref()
+    }
+}
+
+/// Map the agent's free-form action tag onto a chip.
+fn tag_kind(tag: &str) -> ActionKind {
+    let t = tag.to_ascii_lowercase();
+    if t.contains("reply") || t.contains("mail") {
+        ActionKind::Reply
+    } else if t.contains("schedul") || t.contains("calendar") || t.contains("meet") {
+        ActionKind::Schedule
+    } else if t.contains("review") || t.contains("pr") {
+        ActionKind::Review
+    } else if t.contains("follow") {
+        ActionKind::FollowUp
+    } else if t.contains("read") {
+        ActionKind::Read
+    } else {
+        ActionKind::Other
     }
 }
 
@@ -390,8 +446,8 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     if s.mail.is_some() {
         let mut modes = row![].spacing(space::SM);
         for (m, label) in [
-            (Mode::Draft, "Draft a reply"),
-            (Mode::Plan, "Plan next steps"),
+            (Mode::Plan, "Ask your agent"),
+            (Mode::Draft, "Offline draft"),
         ] {
             modes = modes.push(
                 button(text(label).size(size::SMALL))
@@ -440,9 +496,9 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     let (label, msg) = match s.status {
         Status::Idle => (
             if s.mode == Mode::Draft {
-                "Write draft"
+                "Write offline draft"
             } else {
-                "Propose actions"
+                "Ask your agent"
             },
             Some(Message::AiSubmit),
         ),
@@ -471,10 +527,31 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     c.push(run).into()
 }
 
-fn result_block(s: &Sheet) -> Option<Element<'_, Message>> {
+fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> {
     let streaming = s.is_working();
     let body: Element<'_, Message> = match &s.status {
         Status::Idle => return None,
+        Status::Working if s.ask.is_some() => {
+            let since = s.ask.as_ref().map_or(app.clock.now, |a| a.1);
+            let secs = app.clock.now.saturating_duration_since(since).as_secs();
+            column![
+                row![
+                    text(format!("{} is working on it…", super::fix::agent_name(app)))
+                        .size(size::BODY)
+                        .color(color::MAGENTA)
+                        .width(Length::Fill),
+                    mono(format!("{secs}s"))
+                        .size(size::SMALL)
+                        .color(color::TEXT_MUTED),
+                ]
+                .align_y(Alignment::Center),
+                super::fix::sweep(since, app.clock.now),
+                muted("Sent to your agent. The answer appears here as soon as it lands.")
+                    .size(size::SMALL),
+            ]
+            .spacing(space::MD)
+            .into()
+        }
         Status::Working if s.stream.is_empty() => column![
             row![
                 container(iced::widget::space())
@@ -517,15 +594,21 @@ fn result_block(s: &Sheet) -> Option<Element<'_, Message>> {
             }
             let mut c = column![head, text_row].spacing(space::MD);
             if !streaming && s.mode == Mode::Draft {
-                c = c.push(muted("Saved as this mail's draft. Nothing was sent."));
+                c = c.push(muted(
+                    "Offline draft, saved as this mail's draft in the thread's language. Nothing was sent.",
+                ));
             }
             c.into()
         }
         Status::Failed(e) => column![
-            text("The AI could not finish this time.")
-                .size(size::SMALL)
-                .font(theme::SANS_SEMIBOLD)
-                .color(color::ORANGE),
+            text(if s.mode == Mode::Draft {
+                "The offline draft could not be written."
+            } else {
+                "Your agent could not answer this time."
+            })
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::ORANGE),
             muted(e.as_str()),
         ]
         .spacing(space::XS)
@@ -633,7 +716,7 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
         c = c.push(context_block(s));
     }
     c = c.push(prompt_block(s));
-    if let Some(r) = result_block(s) {
+    if let Some(r) = result_block(app, s) {
         c = c.push(r);
     }
     if let Some(a) = actions_block(s) {

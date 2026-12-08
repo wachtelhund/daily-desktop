@@ -871,10 +871,18 @@ impl App {
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
-                if let SyncEvent::AgentResult(r) = &e
-                    && r.kind == daily_core::AgentKind::Fix
-                {
-                    self.fixes.apply(fix::Update::from(r));
+                if let SyncEvent::AgentResult(r) = &e {
+                    match r.kind {
+                        daily_core::AgentKind::Fix => {
+                            self.fixes.apply(fix::Update::from(r));
+                        }
+                        daily_core::AgentKind::Ask => {
+                            if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                                sheet.on_agent(r);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 self.snap.apply(e);
                 self.rebuild();
@@ -1087,12 +1095,29 @@ impl App {
             Message::AiSubmit => {
                 self.ai_seq += 1;
                 let seq = self.ai_seq;
-                if let Some(Modal::Ai(sheet)) = &mut self.modal
-                    && let Some(req) = sheet.submit(seq, &self.snap)
-                {
-                    let (cancel, stream) = jobs::ai_stream(req);
-                    sheet.started(cancel);
-                    return Task::run(stream, move |e| Message::AiEvent(seq, e));
+                let Some(Modal::Ai(sheet)) = &mut self.modal else {
+                    return Task::none();
+                };
+                match sheet.submit(seq) {
+                    Some(ai_sheet::Submit::Local(req)) => {
+                        let (cancel, stream) = jobs::ai_stream(req);
+                        sheet.started(cancel);
+                        return Task::run(stream, move |e| Message::AiEvent(seq, e));
+                    }
+                    Some(ai_sheet::Submit::Ask { prompt }) => {
+                        let sel = sheet.sel;
+                        let item = sel.and_then(|s| self.fix_target(FixSubject::Item(s)));
+                        let request_id = self.fixes.next_id();
+                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                            sheet.asked(request_id.clone(), Instant::now());
+                        }
+                        self.agent_out.push(fix::Outgoing::Ask {
+                            request_id,
+                            prompt,
+                            item: item.map(|t| t.0),
+                        });
+                    }
+                    None => {}
                 }
             }
             Message::AiStop => {
@@ -1564,36 +1589,76 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::AiFor(Sel::Pr(0)));
         let _ = a.update(Message::AiSubmit);
-        let seq = a.ai_seq;
+        // The question went to the agent as `ask`, about this PR.
+        let Some(fix::Outgoing::Ask {
+            item: Some(item), ..
+        }) = a.agent_out.last()
+        else {
+            panic!("no ask queued: {:?}", a.agent_out)
+        };
+        assert_eq!(item.kind, daily_core::AgentItemType::Pr);
+        let page = a.page;
         let plan = daily_ai::ActionPlan {
             summary: "Review first.".into(),
             actions: vec![daily_ai::ProposedAction {
                 kind: daily_ai::ActionKind::Review,
                 title: "Review the PR".into(),
                 detail: None,
-                item: a.item_ref(Sel::Pr(0)),
-                draft: Some("LGTM".into()),
+                item: None,
+                draft: None,
             }],
         };
-        let page = a.page;
-        let _ = a.update(Message::AiEvent(seq, jobs::AiEvent::Plan(plan)));
+        snap_ui3::answer_ask(&mut a, &plan);
         // Nothing happened on its own: same page, sheet still open.
         assert_eq!(a.page, page);
         assert!(matches!(a.modal, Some(Modal::Ai(_))));
-        // A stale event from an older run is ignored.
-        let _ = a.update(Message::AiEvent(
-            seq - 1,
-            jobs::AiEvent::Failed("old".into()),
-        ));
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!()
         };
         assert_eq!(sheet.result_text(), Some("Review first."));
-        assert_eq!(sheet.action_draft(0), Some("LGTM"));
-        // The user picks "Show item": now it navigates.
-        let _ = a.update(Message::AiShow(0));
-        assert_eq!(a.page, Page::Github);
-        assert!(a.modal.is_none());
+        assert!(!sheet.is_working());
+    }
+
+    #[test]
+    fn ask_answer_for_another_request_is_ignored() {
+        let mut a = app();
+        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.update(Message::AiSubmit);
+        a.agent_out.clear();
+        a.agent_out.push(fix::Outgoing::Ask {
+            request_id: "someone-else".into(),
+            prompt: "x".into(),
+            item: None,
+        });
+        snap_ui3::answer_ask(
+            &mut a,
+            &daily_ai::ActionPlan {
+                summary: "no".into(),
+                actions: vec![],
+            },
+        );
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn fix_button_queues_a_fix_and_shows_the_card() {
+        let mut a = app();
+        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::Fix { .. })
+        ));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.fix, Some(0));
+        // A second press reuses the live fix.
+        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        assert_eq!(a.agent_out.len(), 1);
+        assert!(a.clock.continuous || a.fixes.animating());
     }
 
     #[test]

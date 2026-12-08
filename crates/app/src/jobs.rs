@@ -36,19 +36,14 @@ pub async fn mail_body(id: String) -> Result<String, String> {
     .await
 }
 
-/// What the "Let AI fix it" sheet asks for.
+/// What the AI panel runs locally: only the labeled "Offline draft"
+/// (plans and questions go to the user's agent as `ask`).
 #[derive(Debug, Clone)]
 pub enum AiRequest {
     /// A reply draft for one mail, streamed as it is written.
     Draft {
         mail: MailItem,
         instructions: Option<String>,
-    },
-    /// A free-text task -> summary + proposed actions. Never executes anything.
-    Fix {
-        task: String,
-        focus: Option<ItemRef>,
-        ctx: daily_ai::Context,
     },
 }
 
@@ -117,7 +112,6 @@ fn run_request(req: AiRequest, cancel: daily_ai::CancelToken, send: &dyn Fn(AiEv
                 instructions,
             }
         }
-        AiRequest::Fix { task, focus, ctx } => daily_ai::Job::Fix { task, focus, ctx },
     };
     let out = if fixtures_mode() {
         fixture_run(&job, &cancel, send)

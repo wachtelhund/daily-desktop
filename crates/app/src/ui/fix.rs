@@ -108,6 +108,79 @@ pub enum Outgoing {
         request_id: String,
         action_id: Option<String>,
     },
+    /// A free question from the AI panel, optionally about an item.
+    Ask {
+        request_id: String,
+        prompt: String,
+        item: Option<Target>,
+    },
+}
+
+// Drained into dd-link's outbox by its app API (`agent::request`); until
+// that lands the queue (`App::agent_out`) is read by tests.
+#[allow(dead_code)]
+impl Outgoing {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Outgoing::Fix { request_id, .. }
+            | Outgoing::Approve { request_id, .. }
+            | Outgoing::Dismiss { request_id, .. }
+            | Outgoing::Ask { request_id, .. } => request_id,
+        }
+    }
+
+    /// The v1 webhook body (dd-link signs and delivers it via the outbox).
+    /// Approve/dismiss get their own request id; the body names the fix.
+    pub fn body(&self, own_id: String) -> daily_agentlink::webhook::RequestBody {
+        use daily_agentlink::webhook::{Approve, Dismiss, RequestBody};
+        use daily_core::AgentKind;
+        match self {
+            Outgoing::Fix {
+                request_id,
+                target,
+                prompt,
+            } => {
+                let mut b = RequestBody::new(request_id.clone(), AgentKind::Fix);
+                b.item = Some(target.clone());
+                b.prompt = prompt.clone();
+                b
+            }
+            Outgoing::Ask {
+                request_id,
+                prompt,
+                item,
+            } => {
+                let mut b = RequestBody::new(request_id.clone(), AgentKind::Ask);
+                b.prompt = Some(prompt.clone());
+                b.item = item.clone();
+                b
+            }
+            Outgoing::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            } => {
+                let mut b = RequestBody::new(own_id, AgentKind::Approve);
+                b.approve = Some(Approve {
+                    request_id: request_id.clone(),
+                    action_id: action_id.clone(),
+                    edited_text: edited_text.clone(),
+                });
+                b
+            }
+            Outgoing::Dismiss {
+                request_id,
+                action_id,
+            } => {
+                let mut b = RequestBody::new(own_id, AgentKind::Dismiss);
+                b.dismiss = Some(Dismiss {
+                    request_id: request_id.clone(),
+                    action_id: action_id.clone(),
+                });
+                b
+            }
+        }
+    }
 }
 
 /// An agent result for a fix (mirrors one `ingest agent` item).
@@ -179,9 +252,7 @@ impl Fixes {
             let _ = f;
             return None;
         }
-        self.seq += 1;
-        // dd-link assigns uuids; locally a monotonic id keeps tests stable.
-        let request_id = format!("fix-{}", self.seq);
+        let request_id = self.next_id();
         self.list.push(Fix {
             request_id: request_id.clone(),
             target: target.clone(),
@@ -194,6 +265,13 @@ impl Fixes {
             target,
             prompt: None,
         })
+    }
+
+    /// A fresh request id: a uuid v4 from dd-link, or a local sequence id
+    /// when no randomness is available (tests stay deterministic either way).
+    pub fn next_id(&mut self) -> String {
+        self.seq += 1;
+        daily_agentlink::webhook::new_request_id().unwrap_or_else(|_| format!("local-{}", self.seq))
     }
 
     /// The newest fix for `target`, if any.
@@ -800,6 +878,35 @@ mod tests {
             ],
         }));
         request_id
+    }
+
+    #[test]
+    fn bodies_validate_against_the_v1_contract() {
+        let fix = Outgoing::Fix {
+            request_id: "r1".into(),
+            target: target(),
+            prompt: None,
+        };
+        let ask = Outgoing::Ask {
+            request_id: "r2".into(),
+            prompt: "What can wait?".into(),
+            item: None,
+        };
+        let ok = Outgoing::Approve {
+            request_id: "r1".into(),
+            action_id: "a1".into(),
+            edited_text: Some("Hi".into()),
+        };
+        let no = Outgoing::Dismiss {
+            request_id: "r1".into(),
+            action_id: None,
+        };
+        for o in [fix, ask, ok, no] {
+            let b = o.body("own".into());
+            b.validate().expect("valid body");
+            let j = serde_json::to_value(&b).unwrap();
+            assert_eq!(j["schema"], "v1");
+        }
     }
 
     #[test]
