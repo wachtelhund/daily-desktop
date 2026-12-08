@@ -550,6 +550,16 @@ pub fn tick_step(matter_id: &str, step_id: &str, done: bool) -> Result<()> {
     Ok(())
 }
 
+/// The matter a request was about: `matter.id` (do_it, steps) or a matter `item` (act).
+pub fn matter_of(e: &OutboxEntry) -> Option<String> {
+    let b: RequestBody = serde_json::from_str(&e.body).ok()?;
+    b.matter.map(|m| m.id).or_else(|| {
+        b.item
+            .filter(|i| i.kind == AgentItemType::Matter)
+            .map(|i| i.id)
+    })
+}
+
 /// A matter with the user's local step ticks applied (for detail views).
 pub fn matter(id: &str) -> Option<Matter> {
     let store = open().ok()?;

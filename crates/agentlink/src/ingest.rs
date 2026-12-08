@@ -20,6 +20,9 @@
 //! remove (tombstones). Unknown fields are rejected so typos surface at once.
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use daily_core::matters::{
+    DoIt, Matter, MatterSource, MatterSourceType, MatterState, NextStep, sort_matters,
+};
 use daily_core::text::decode_entities;
 use daily_core::{
     ActionStatus, AgentAction, AgentItem, AgentKind, AgentResult, ArcItem, ArcKind, Attendance,
@@ -920,6 +923,348 @@ pub fn sample_arc(base: &str) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Matters (`daily ingest matters`): what is going on, abstracted by the agent
+// ---------------------------------------------------------------------------
+
+pub const MAX_MATTERS: usize = 200;
+pub const MAX_MATTER_TITLE: usize = 200;
+pub const MAX_MATTER_STATUS: usize = 300;
+pub const MAX_MATTER_STEPS: usize = 20;
+pub const MAX_MATTER_SOURCES: usize = 30;
+const MAX_MATTER_TAGS: usize = 20;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MattersEnvelope {
+    schema: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default)]
+    generated_at: Option<String>,
+    #[serde(default)]
+    items: Vec<Value>,
+    #[serde(default)]
+    deleted: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepV1 {
+    id: String,
+    text: String,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    do_it: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoItV1 {
+    label: String,
+    preview: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatterSourceV1 {
+    #[serde(rename = "type")]
+    kind: MatterSourceType,
+    #[serde(rename = "ref")]
+    reference: String,
+    label: String,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatterV1 {
+    id: String,
+    title: String,
+    status: String,
+    state: MatterState,
+    priority: u32,
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    progress: Option<f64>,
+    #[serde(default)]
+    blocking: Option<String>,
+    #[serde(default)]
+    waiting_on: Option<String>,
+    #[serde(default)]
+    next_steps: Vec<StepV1>,
+    #[serde(default)]
+    do_it: Option<DoItV1>,
+    #[serde(default)]
+    due: Option<String>,
+    updated_at: String,
+    #[serde(default)]
+    sources: Vec<MatterSourceV1>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+/// A validated matters payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MattersBatch {
+    pub source: Option<String>,
+    pub mode: Mode,
+    pub generated_at: Option<DateTime<Utc>>,
+    pub items: Vec<Matter>,
+    pub deleted: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// One-line text: entities decoded, whitespace collapsed; error when longer than `max` chars
+/// (titles and statuses are the agent's own abstraction: too long is a mistake, not cut).
+fn line(e: &mut Errs, path: &str, s: &str, max: usize, required: bool) -> String {
+    let t = one_line(&decode_entities(s));
+    if required && t.is_empty() {
+        e.push(path, "must not be empty");
+    } else if t.chars().count() > max {
+        e.push(path, format!("longer than {max} characters"));
+    }
+    t
+}
+
+fn opt_line(e: &mut Errs, path: &str, s: Option<String>, max: usize) -> Option<String> {
+    s.map(|s| line(e, path, &s, max, false))
+        .filter(|s| !s.is_empty())
+}
+
+/// Validate a `daily ingest matters` payload. `replace` replaces the whole set.
+pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
+    let mut e = Errs(Vec::new());
+    let Value::Object(_) = v else {
+        e.push("$", "expected a JSON object");
+        return Err(IngestError { errors: e.0 });
+    };
+    let env: MattersEnvelope = match serde_json::from_value(v.clone()) {
+        Ok(env) => env,
+        Err(err) => {
+            e.push("$", err);
+            return Err(IngestError { errors: e.0 });
+        }
+    };
+    match env.schema.as_deref() {
+        Some(SCHEMA) => {}
+        Some(other) => e.push(
+            "schema",
+            format!("unsupported version {other:?}; this Daily speaks \"{SCHEMA}\""),
+        ),
+        None => e.push("schema", format!("missing; set \"schema\": \"{SCHEMA}\"")),
+    }
+    check_source(&mut e, &env.source);
+    if env.items.len() > MAX_MATTERS {
+        e.push(
+            "items",
+            format!("{} matters; at most {MAX_MATTERS}", env.items.len()),
+        );
+    }
+    if env.deleted.len() > MAX_DELETED {
+        e.push("deleted", format!("at most {MAX_DELETED} ids per batch"));
+    }
+    let generated_at =
+        env.generated_at
+            .as_deref()
+            .and_then(|g| match DateTime::parse_from_rfc3339(g) {
+                Ok(t) => Some(t.with_timezone(&Utc)),
+                Err(_) => {
+                    e.push(
+                        "generated_at",
+                        format!("{g:?} is not an RFC 3339 timestamp"),
+                    );
+                    None
+                }
+            });
+    let mut ids = HashSet::new();
+    let mut items = Vec::with_capacity(env.items.len().min(MAX_MATTERS));
+    for (i, raw) in env.items.into_iter().enumerate().take(MAX_MATTERS) {
+        let m: MatterV1 = match serde_json::from_value(raw) {
+            Ok(m) => m,
+            Err(err) => {
+                item_err(&mut e, i, err);
+                continue;
+            }
+        };
+        let p = |f: &str| format!("items[{i}].{f}");
+        check_id(&mut e, &p("id"), &m.id, &mut ids);
+        let title = line(&mut e, &p("title"), &m.title, MAX_MATTER_TITLE, true);
+        let status = line(&mut e, &p("status"), &m.status, MAX_MATTER_STATUS, true);
+        let progress_permille = match m.progress {
+            None => None,
+            Some(x) if (0.0..=1.0).contains(&x) => Some((x * 1000.0).round() as u16),
+            Some(_) => {
+                e.push(p("progress"), "must be between 0.0 and 1.0");
+                None
+            }
+        };
+        let (due, due_all_day) = match m.due.as_deref() {
+            None => (None, false),
+            Some(d) => match parse_time(d) {
+                Ok(t) => (Some(t), NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()),
+                Err(msg) => {
+                    e.push(p("due"), msg);
+                    (None, false)
+                }
+            },
+        };
+        let updated_at = match DateTime::parse_from_rfc3339(&m.updated_at) {
+            Ok(t) => t.with_timezone(&Utc),
+            Err(_) => {
+                e.push(
+                    p("updated_at"),
+                    format!("{:?} is not an RFC 3339 timestamp", m.updated_at),
+                );
+                Utc::now()
+            }
+        };
+        if m.next_steps.len() > MAX_MATTER_STEPS {
+            e.push(p("next_steps"), format!("at most {MAX_MATTER_STEPS} steps"));
+        }
+        let mut step_ids = HashSet::new();
+        let next_steps = m
+            .next_steps
+            .into_iter()
+            .take(MAX_MATTER_STEPS)
+            .enumerate()
+            .map(|(j, s)| {
+                check_id(
+                    &mut e,
+                    &p(&format!("next_steps[{j}].id")),
+                    &s.id,
+                    &mut step_ids,
+                );
+                NextStep {
+                    text: line(
+                        &mut e,
+                        &p(&format!("next_steps[{j}].text")),
+                        &s.text,
+                        MAX_MATTER_STATUS,
+                        true,
+                    ),
+                    id: s.id,
+                    done: s.done,
+                    do_it: s.do_it,
+                }
+            })
+            .collect();
+        let do_it = m.do_it.map(|d| DoIt {
+            label: line(&mut e, &p("do_it.label"), &d.label, 60, true),
+            preview: line(
+                &mut e,
+                &p("do_it.preview"),
+                &d.preview,
+                MAX_TEXT_CHARS,
+                true,
+            ),
+        });
+        if m.sources.len() > MAX_MATTER_SOURCES {
+            e.push(
+                p("sources"),
+                format!("at most {MAX_MATTER_SOURCES} sources"),
+            );
+        }
+        let sources = m
+            .sources
+            .into_iter()
+            .take(MAX_MATTER_SOURCES)
+            .enumerate()
+            .map(|(j, s)| {
+                let q = |f: &str| p(&format!("sources[{j}].{f}"));
+                check_link(&mut e, &q("url"), &s.url);
+                if s.reference.trim().is_empty() || s.reference.len() > MAX_ID_LEN {
+                    e.push(q("ref"), "must be a short, non-empty reference");
+                }
+                MatterSource {
+                    kind: s.kind,
+                    label: line(&mut e, &q("label"), &s.label, MAX_MATTER_TITLE, true),
+                    reference: s.reference,
+                    url: s.url,
+                }
+            })
+            .collect();
+        if m.tags.len() > MAX_MATTER_TAGS {
+            e.push(p("tags"), format!("at most {MAX_MATTER_TAGS} tags"));
+        }
+        let tags = m
+            .tags
+            .iter()
+            .take(MAX_MATTER_TAGS)
+            .map(|t| one_line(t))
+            .filter(|t| !t.is_empty() && t.chars().count() <= 40)
+            .collect();
+        items.push(Matter {
+            title,
+            status,
+            state: m.state,
+            priority: m.priority,
+            phase: opt_line(&mut e, &p("phase"), m.phase, 80),
+            progress_permille,
+            blocking: opt_line(&mut e, &p("blocking"), m.blocking, MAX_MATTER_STATUS),
+            waiting_on: opt_line(&mut e, &p("waiting_on"), m.waiting_on, MAX_MATTER_TITLE),
+            next_steps,
+            do_it,
+            due,
+            due_all_day,
+            updated_at,
+            sources,
+            tags,
+            id: m.id,
+        });
+    }
+    let deleted = tombstones(&mut e, env.deleted, &ids);
+    e.finish()?;
+    sort_matters(&mut items);
+    Ok(MattersBatch {
+        source: env.source,
+        mode: env.mode,
+        generated_at,
+        items,
+        deleted,
+        warnings: Vec::new(),
+    })
+}
+
+/// Fabricated example payload.
+pub fn sample_matters() -> Value {
+    serde_json::json!({
+        "schema": "v1",
+        "source": "agent",
+        "mode": "replace",
+        "generated_at": "2026-12-08T09:00:00Z",
+        "items": [
+            {
+                "id": "m-example-grid",
+                "title": "Example Street depot: grid connection",
+                "status": "Waiting for the grid operator to confirm the connection date",
+                "state": "waiting",
+                "priority": 1,
+                "phase": "Grid application",
+                "progress": 0.4,
+                "waiting_on": "Example Grid Co",
+                "next_steps": [
+                    {"id": "s1", "text": "Send the signed single-line diagram", "done": false, "do_it": true},
+                    {"id": "s2", "text": "Call the site owner about access on Friday", "done": false}
+                ],
+                "do_it": {"label": "Do it for me", "preview": "Reply to the grid operator with the signed diagram and ask for a date"},
+                "due": "2026-12-15",
+                "updated_at": "2026-12-08T08:30:00Z",
+                "sources": [
+                    {"type": "thread", "ref": "thread-123", "label": "Grid operator thread", "url": "https://mail.example.invalid/thread/123"},
+                    {"type": "arc", "ref": "site-77", "label": "Site 77"}
+                ],
+                "tags": ["bess"]
+            }
+        ]
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Agent results (`daily ingest agent`)
 // ---------------------------------------------------------------------------
 
@@ -1013,6 +1358,8 @@ struct AgentV1 {
     actions: Option<Vec<HintV1>>,
     #[serde(default)]
     proposal: Option<ProposalV1>,
+    #[serde(default)]
+    matter_id: Option<String>,
 }
 
 /// One action update: fields the agent sent (absent = keep what Daily has).
@@ -1045,6 +1392,7 @@ pub struct AgentUpdate {
     pub actions: Option<Vec<AgentAction>>,
     pub proposal_summary: Option<String>,
     pub proposal_actions: Option<Vec<ActionUpdate>>,
+    pub matter_id: Option<String>,
 }
 
 /// A validated `daily ingest agent` payload.
@@ -1198,6 +1546,9 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             actions,
             proposal_summary,
             proposal_actions,
+            matter_id: a
+                .matter_id
+                .filter(|m| !m.trim().is_empty() && m.len() <= MAX_ID_LEN),
         });
     }
     e.finish()?;
@@ -1253,6 +1604,9 @@ pub fn merge_result(
     }
     if let Some(a) = u.actions {
         r.actions = a;
+    }
+    if u.matter_id.is_some() {
+        r.matter_id = u.matter_id;
     }
     if u.proposal_summary.is_some() || u.proposal_actions.is_some() {
         let mut p = r.proposal.take().unwrap_or(Proposal {
