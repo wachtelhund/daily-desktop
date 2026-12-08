@@ -101,7 +101,7 @@ pub mod layout {
     /// Detail panel beside the week grid and the GitHub lists.
     pub const DETAIL_W: f32 = 340.0;
     /// Rows shown in the palette at most.
-    pub const PALETTE_ROWS: usize = 12;
+    pub const PALETTE_ROWS: usize = 9;
     /// Width of the leading time/number column in item rows.
     pub const LEAD: f32 = 56.0;
     /// Height of the reply-draft editor.

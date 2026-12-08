@@ -601,6 +601,9 @@ impl Derived {
                 .collect();
         }
         // Fuzzy: the title counts most; the subtitle can still find an item.
+        // Scattered single-letter matches are noise: demand ~2 points of
+        // quality per query letter (a word-start run easily clears it).
+        let min = 20 * q.chars().filter(|c| !c.is_whitespace()).count() as i32;
         let mut hits: Vec<(u32, i32)> = self
             .palette
             .iter()
@@ -608,7 +611,7 @@ impl Derived {
             .filter_map(|(i, e)| {
                 let t = super::fuzzy::score(&q, &e.title).map(|s| s + 30);
                 let sub = super::fuzzy::score(&q, &e.sub);
-                t.max(sub).map(|s| (i as u32, s))
+                t.max(sub).filter(|&s| s >= min).map(|s| (i as u32, s))
             })
             .collect();
         hits.sort_by_key(|&(i, s)| (std::cmp::Reverse(s), i));
