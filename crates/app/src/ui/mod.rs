@@ -34,8 +34,8 @@ mod shell;
 mod snap;
 #[cfg(test)]
 mod snap_ui3;
-mod textfit;
 mod sync_now;
+mod textfit;
 mod tray;
 mod update_pill;
 mod widgets;
@@ -1528,7 +1528,12 @@ impl App {
                     self.reload_tray();
                 }
                 // dd-link knows better (e.g. another window synced): adopt it.
-                Err(R::InFlight { request_id, since } | R::TooSoon { request_id, since, .. }) => {
+                Err(
+                    R::InFlight { request_id, since }
+                    | R::TooSoon {
+                        request_id, since, ..
+                    },
+                ) => {
                     let ago = (chrono::Utc::now() - since).to_std().unwrap_or_default();
                     self.sync_now.started = Some(now.checked_sub(ago).unwrap_or(now));
                     self.sync_now.request_id = Some(request_id);
@@ -1543,8 +1548,8 @@ impl App {
             }
         }
         let _ = self.handles.sync.send(SyncRequest::All);
+        // The top-bar button itself now reads "Syncing…".
         self.sync_now.started = Some(now);
-        self.notice = Some("Syncing everything…");
         Task::none()
     }
 

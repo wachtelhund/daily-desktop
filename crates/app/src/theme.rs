@@ -1743,7 +1743,7 @@ pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Sty
 /// A small tooltip bubble.
 pub fn tooltip(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_HI)),
+        background: Some(Background::Color(color::SURFACE_2)),
         border: border(color::BORDER, radius::SM),
         text_color: Some(color::TEXT),
         ..Default::default()
