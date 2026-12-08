@@ -125,7 +125,7 @@ impl JobKind {
         match self {
             Self::Prioritize => "Prioritising mail",
             Self::MailInsight => "Summarising",
-            Self::DraftReply => "Drafting reply",
+            Self::DraftReply => "Offline draft",
             Self::DayOverview => "Today in brief",
             Self::Fix => "Let AI fix it",
             Self::Assist => "AI assist",
@@ -388,12 +388,48 @@ pub fn clean_draft(text: &str) -> AiResult<String> {
     Ok(s.to_owned())
 }
 
-/// [`clean_draft`] plus the English check, unless the user asked for something
-/// else (any instructions disable the check: they may name a language).
-pub fn parse_text(text: &str, user_instructions: Option<&str>) -> AiResult<String> {
+/// Language of a mail thread, as far as the offline draft cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadLanguage {
+    Swedish,
+    /// English or anything the heuristic does not recognise.
+    English,
+}
+
+impl ThreadLanguage {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Swedish => "Swedish",
+            Self::English => "English",
+        }
+    }
+}
+
+/// The thread's language from its subject and text (body or snippet).
+pub fn thread_language(mail: &MailInput) -> ThreadLanguage {
+    let text = format!("{}\n{}", mail.subject, mail.text());
+    if looks_non_english(&text) {
+        ThreadLanguage::Swedish
+    } else {
+        ThreadLanguage::English
+    }
+}
+
+/// [`clean_draft`] plus a check that the offline draft is in the thread's
+/// language. Any user instructions disable the check (they may name a language).
+pub fn parse_draft(
+    text: &str,
+    thread: ThreadLanguage,
+    user_instructions: Option<&str>,
+) -> AiResult<String> {
     let s = clean_draft(text)?;
-    if user_instructions.is_none_or(|i| i.trim().is_empty()) {
-        ensure_english([s.as_str()])?;
+    if user_instructions.is_none_or(|i| i.trim().is_empty())
+        && looks_non_english(&s) != (thread == ThreadLanguage::Swedish)
+    {
+        return Err(AiError::Parse(format!(
+            "draft is not in the thread's language ({})",
+            thread.name()
+        )));
     }
     Ok(s)
 }
@@ -451,17 +487,6 @@ pub enum ActionKind {
 }
 
 impl ActionKind {
-    fn parse(s: &str) -> Self {
-        match s.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
-            "reply" | "respond" => Self::Reply,
-            "schedule" | "book" => Self::Schedule,
-            "review" => Self::Review,
-            "follow_up" | "followup" | "remind" => Self::FollowUp,
-            "read" => Self::Read,
-            _ => Self::Other,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Reply => "Reply",
@@ -494,43 +519,6 @@ pub struct ActionPlan {
 }
 
 pub const MAX_ACTIONS: usize = 8;
-
-pub fn parse_plan(text: &str, ctx: &Context) -> AiResult<ActionPlan> {
-    let v = extract_json_value(text)?;
-    let actions: Vec<ProposedAction> = v
-        .get("actions")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| {
-                    let title = str_field(x, &["title"])?;
-                    Some(ProposedAction {
-                        kind: str_field(x, &["kind"])
-                            .map(ActionKind::parse)
-                            .unwrap_or(ActionKind::Other),
-                        title: truncate_chars(title, MAX_WHY).to_owned(),
-                        detail: opt_text(x, "detail", MAX_TEXT),
-                        item: str_field(x, &["ref", "item_ref"]).and_then(|r| ctx.resolve(r)),
-                        draft: opt_text(x, "draft", MAX_TEXT),
-                    })
-                })
-                .take(MAX_ACTIONS)
-                .collect()
-        })
-        .unwrap_or_default();
-    let summary = str_field(&v, &["summary"]).unwrap_or("");
-    if summary.is_empty() && actions.is_empty() {
-        return Err(AiError::Parse("empty plan".into()));
-    }
-    // Drafts are excluded: the user's task may ask for another language.
-    ensure_english(std::iter::once(summary).chain(actions.iter().flat_map(
-        |a: &ProposedAction| std::iter::once(a.title.as_str()).chain(a.detail.as_deref()),
-    )))?;
-    Ok(ActionPlan {
-        summary: truncate_chars(summary, MAX_TEXT).to_owned(),
-        actions,
-    })
-}
 
 #[cfg(test)]
 mod tests {
@@ -605,16 +593,25 @@ mod tests {
         assert!(parse_mail_insight(&insight).is_err());
         let brief = format!(r#"{{"text":"{SV_SUMMARY}","priorities":[]}}"#);
         assert!(parse_overview(&brief, &ctx()).is_err());
-        let plan = format!(r#"{{"summary":"{SV_SUMMARY}","actions":[]}}"#);
-        assert!(parse_plan(&plan, &ctx()).is_err());
-        assert!(parse_text(SV_SUMMARY, None).is_err());
+    }
+
+    #[test]
+    fn offline_draft_must_match_the_thread_language() {
+        use ThreadLanguage::{English, Swedish};
+        assert!(parse_draft(SV_SUMMARY, Swedish, None).is_ok());
+        assert!(parse_draft("Hi Anna, I'll review it by Friday.", Swedish, None).is_err());
+        assert!(parse_draft("Hi Anna, I'll review it by Friday.", English, None).is_ok());
+        assert!(parse_draft(SV_SUMMARY, English, None).is_err());
         // The user asked for something specific: their call.
-        assert!(parse_text(SV_SUMMARY, Some("reply in Swedish")).is_ok());
-        // Plan drafts may be in the language the task asked for.
-        let plan = format!(
-            r#"{{"summary":"Reply to Anna.","actions":[{{"kind":"reply","title":"Reply to Anna","draft":"{SV_SUMMARY}"}}]}}"#
+        assert!(parse_draft(SV_SUMMARY, English, Some("reply in Swedish")).is_ok());
+
+        let mut m = ctx().mail.remove(0);
+        m.subject = "Contract".into();
+        assert_eq!(
+            thread_language(&m.clone().with_body("Can you review it?")),
+            English
         );
-        assert!(parse_plan(&plan, &ctx()).is_ok());
+        assert_eq!(thread_language(&m.with_body(SV_SUMMARY)), Swedish);
     }
 
     #[test]
@@ -662,29 +659,6 @@ mod tests {
         assert_eq!(b.priorities[0].item, Some(ItemRef::Mail(mail_id.clone())));
         assert_eq!(b.priorities[1].item, None);
         assert!(parse_overview(r#"{"priorities":[]}"#, &c).is_err());
-    }
-
-    #[test]
-    fn plan_parses_and_caps() {
-        let c = ctx();
-        let pr = &c.pull_requests[0].id;
-        let mut actions = vec![format!(
-            r#"{{"kind":"review","title":"Review the PR","detail":null,"ref":"pr:{pr}","draft":null}}"#
-        )];
-        actions.push(r#"{"kind":"respond","title":"Reply","draft":"Hi!","ref":"mail:no"}"#.into());
-        actions.push(r#"{"kind":"teleport","title":"Unknown"}"#.into());
-        for _ in 0..10 {
-            actions.push(r#"{"kind":"read","title":"Read"}"#.into());
-        }
-        let text = format!(r#"{{"summary":"Plan.","actions":[{}]}}"#, actions.join(","));
-        let p = parse_plan(&text, &c).unwrap();
-        assert_eq!(p.actions.len(), MAX_ACTIONS);
-        assert_eq!(p.actions[0].item, Some(ItemRef::PullRequest(pr.clone())));
-        assert_eq!(p.actions[1].kind, ActionKind::Reply);
-        assert_eq!(p.actions[1].item, None);
-        assert_eq!(p.actions[2].kind, ActionKind::Other);
-        assert_eq!(p.actions[0].kind.label(), "Review");
-        assert!(parse_plan(r#"{"summary":"","actions":[]}"#, &c).is_err());
     }
 
     #[test]

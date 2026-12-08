@@ -5,7 +5,8 @@
 //! - Thread: subject, earlier messages in the thread (collapsed), the message.
 //! - AI insight: priority badge, why it matters, the reply-draft editor.
 //!
-//! Mail is sent only when the user approves it (through the agent).
+//! Mail is sent only when the user approves it (through their agent); a draft can also be
+//! copied into the mail client.
 
 use super::mail_body::{Rendered, Seg};
 use super::{avatar, dec, dot_soft, empty_state, fit, hline, label, priority_badge};
