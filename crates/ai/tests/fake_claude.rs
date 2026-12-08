@@ -5,7 +5,7 @@ use daily_ai::{
     ActionKind, AiError, AiRunner, ClaudeCli, Context, Job, JobEvent, JobOutput, MemoryCache,
     RunCtl,
 };
-use daily_core::{AiEngine, ItemRef, Priority, SourceKind, fixtures};
+use daily_core::{AiEngine, ItemRef, Priority, fixtures};
 use serde_json::json;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
@@ -324,11 +324,11 @@ exit 1
         .run(&Job::DayOverview { ctx: ctx() }, &mut RunCtl::default())
         .unwrap_err();
     assert_eq!(e, AiError::SetupNeeded { tool: "claude" });
-    // Through the shared trait it is "AI not configured".
+    // Through the shared trait it is "setup needed" for the claude tool.
     let mail = fixtures::mail();
     assert!(matches!(
         f.cli().prioritize(&mail),
-        Err(daily_core::Error::NotConfigured(SourceKind::Ai))
+        Err(daily_core::Error::SetupNeeded { ref tool, .. }) if tool == "claude"
     ));
 }
 

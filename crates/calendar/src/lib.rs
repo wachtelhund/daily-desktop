@@ -5,6 +5,8 @@
 //! `requestFullAccessToEventsWithCompletion`, `predicateForEventsWithStartDate`).
 //! Needs the **Calendar** permission, requested by the `daily` binary itself
 //! (the app bundle needs `NSCalendarsFullAccessUsageDescription`). Read-only.
+//! Denied or restricted access must return `Error::PermissionDenied { permission:
+//! Permission::Calendar, binary }` (the runtime shows it as `PermissionNeeded`).
 //!
 //! [`FixtureCalendar`] serves `daily_core::fixtures::events()`.
 

@@ -12,7 +12,7 @@
 //! - [`prompts`]: every template and JSON schema. [`parse`]: envelope, stream
 //!   and JSON repair.
 //! - A missing or logged-out CLI is [`AiError::SetupNeeded`] `{ tool: "claude" }`,
-//!   reported to the shared trait as `Error::NotConfigured(SourceKind::Ai)`.
+//!   reported to the shared trait as `Error::SetupNeeded { tool: "claude", .. }`.
 //!
 //! Everything here blocks; call it from worker threads only.
 

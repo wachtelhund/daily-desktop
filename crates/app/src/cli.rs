@@ -8,7 +8,7 @@
 use crate::{link, runtime};
 use clap::{Parser, Subcommand, ValueEnum};
 use daily_agentlink::{Request, Response, UpdateAction};
-use daily_core::{Permission, SourceKind};
+use daily_core::{Permission, SourceKind, SourceState};
 use daily_store::Store;
 use serde_json::{Value, json};
 use std::process::ExitCode;
@@ -356,21 +356,24 @@ fn s(v: &Value) -> &str {
 }
 
 fn source_line(v: &Value) -> String {
-    let state = s(&v["state"]["state"]);
-    let mark = match (v["enabled"].as_bool().unwrap_or(false), state) {
-        (true, "ok") => "✓",
-        (true, "syncing") => "…",
-        (false, _) | (_, "off") => "○",
+    let enabled = v["enabled"].as_bool().unwrap_or(false);
+    let state: SourceState = serde_json::from_value(v["state"].clone()).unwrap_or(SourceState::Off);
+    let mark = match (&state, enabled) {
+        (_, false) | (SourceState::Off, _) => "○",
+        (SourceState::Ok, _) => "✓",
+        (SourceState::Syncing, _) => "…",
         _ => "✗",
     };
-    let detail = match state {
-        "needs_permission" => format!("needs {}", s(&v["state"]["permission"]).replace('_', " ")),
-        "error" => format!("error: {}", s(&v["state"]["message"])),
-        "ok" => format!("ok · {} items", v["item_count"]),
-        _ if !v["enabled"].as_bool().unwrap_or(false) => "off".to_owned(),
-        other => other.to_owned(),
+    let detail = match &state {
+        _ if !enabled => "off".to_owned(),
+        SourceState::Ok => format!("ok · {} items", v["item_count"]),
+        other => other.describe_en(),
     };
-    format!("  {mark} {:<9} {detail}\n", s(&v["kind"]))
+    let mut line = format!("  {mark} {:<9} {detail}\n", s(&v["kind"]));
+    if enabled && state.needs_action() {
+        line.push_str(&format!("              sv: {}\n", state.describe_sv()));
+    }
+    line
 }
 
 fn perm_line(v: &Value) -> String {
@@ -499,6 +502,17 @@ mod tests {
         assert!(t.contains("github"));
         assert!(t.contains("Next steps:"));
         assert!(t.contains("setup --complete"));
+        let line = source_line(&json!({
+            "kind": "mail", "enabled": true, "item_count": 0,
+            "state": {"state": "setup_needed", "tool": "mail", "hint": "Mail has no account: open Mail and add an account"}
+        }));
+        assert!(line.contains("✗ mail      setup needed: Mail has no account"));
+        assert!(line.contains("sv: Mail har inget konto"));
+        let line = source_line(&json!({
+            "kind": "calendar", "enabled": true, "item_count": 0,
+            "state": {"state": "permission_needed", "permission": "calendar", "binary": "Daily.app"}
+        }));
+        assert!(line.contains("needs Calendar for Daily.app"));
         let t = render(
             Kind::Test,
             &json!({"source": "ai", "ok": false, "detail": "missing"}),

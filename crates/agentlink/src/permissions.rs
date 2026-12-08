@@ -130,7 +130,7 @@ fn grant_from_sources(p: Permission, sources: &[SourceStatus]) -> Grant {
     let mut any_ok = false;
     for s in sources.iter().filter(|s| users.contains(&s.kind)) {
         match &s.state {
-            SourceState::NeedsPermission { permission } if *permission == p => {
+            SourceState::PermissionNeeded { permission, .. } if *permission == p => {
                 return Grant::Denied;
             }
             SourceState::Ok => any_ok = true,
@@ -343,8 +343,9 @@ mod tests {
         let srcs = [
             st(
                 SourceKind::Calendar,
-                SourceState::NeedsPermission {
+                SourceState::PermissionNeeded {
                     permission: Permission::Calendar,
+                    binary: "Daily.app".into(),
                 },
             ),
             st(SourceKind::Mail, SourceState::Ok),

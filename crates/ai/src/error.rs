@@ -1,6 +1,5 @@
 //! Typed errors for the AI layer.
 
-use daily_core::SourceKind;
 use std::time::Duration;
 
 /// Everything an AI job can fail with. `Clone` so it can travel in job events.
@@ -55,7 +54,11 @@ impl From<AiError> for daily_core::Error {
     fn from(e: AiError) -> Self {
         use daily_core::Error as E;
         match e {
-            AiError::SetupNeeded { .. } => E::NotConfigured(SourceKind::Ai),
+            AiError::SetupNeeded { tool } => E::SetupNeeded {
+                tool: tool.into(),
+                hint: "the claude CLI is missing or signed out: install Claude Code and sign in"
+                    .into(),
+            },
             AiError::Timeout(d) => E::Timeout(d),
             AiError::Cancelled => E::Command("cancelled".into()),
             AiError::Command(m) | AiError::Invalid(m) => E::Command(m),

@@ -90,6 +90,10 @@ pub mod space {
     pub const XXL: f32 = 32.0;
     /// Width of the navigation rail.
     pub const RAIL: f32 = 200.0;
+    /// Width of the first-run setup checklist.
+    pub const CHECKLIST: f32 = 460.0;
+    /// Source-name column in that checklist.
+    pub const CHECKLIST_LABEL: f32 = 90.0;
 }
 
 #[allow(dead_code)]

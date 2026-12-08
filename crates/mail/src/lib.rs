@@ -25,7 +25,7 @@ pub mod emlx;
 pub mod envelope;
 pub mod text;
 
-use daily_core::{Error, MailItem, MailSource, Permission, Result, SourceKind, fixtures};
+use daily_core::{Error, MailItem, MailSource, Permission, Result, fixtures};
 use envelope::Envelope;
 use std::path::{Path, PathBuf};
 
@@ -137,7 +137,10 @@ impl LocalMail {
         if let Some(p) = &self.envelope_index {
             return Ok(p.clone());
         }
-        locate_envelope_index(&self.home)?.ok_or(Error::NotConfigured(SourceKind::Mail))
+        locate_envelope_index(&self.home)?.ok_or_else(|| Error::SetupNeeded {
+            tool: "mail".into(),
+            hint: "Mail has no account: open Mail and add an account".into(),
+        })
     }
 
     /// The `V*` directory holding the `.emlx` tree.

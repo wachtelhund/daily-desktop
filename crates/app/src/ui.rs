@@ -269,6 +269,9 @@ fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 /// First launch: ONE button and nothing else. After the click, one line of feedback and the
 /// open-agent actions; once the agent talks to the socket, its progress.
 fn first_run(app: &App) -> Element<'_, Message> {
+    if app.phase == SetupPhase::AgentConnected {
+        return container(setup_checklist(app)).center(Length::Fill).into();
+    }
     let mut col = column![
         button(
             text("Connect your local agent")
@@ -296,30 +299,76 @@ fn first_run(app: &App) -> Element<'_, Message> {
             }
             col = col.push(actions);
         }
-        SetupPhase::AgentConnected => {
-            let (green, total) = daily_agentlink::state::progress(&app.snap.sources);
-            col = col.push(
-                row![
-                    text("Agent connected").size(size::SMALL).color(color::CYAN),
-                    mono(format!("{green}/{total}"))
-                        .size(size::SMALL)
-                        .color(color::CYAN),
-                    muted("sources ready"),
-                ]
-                .spacing(space::SM)
-                .align_y(Alignment::Center),
-            );
-        }
+        SetupPhase::AgentConnected => {}
     }
     // Feedback appears only after a click.
     match &app.link_note {
-        Some(Ok(line)) if app.phase != SetupPhase::AgentConnected => {
-            col = col.push(muted(line.as_str()))
-        }
+        Some(Ok(line)) => col = col.push(muted(line.as_str())),
         Some(Err(e)) => col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE)),
         _ => {}
     }
     container(col).center(Length::Fill).into()
+}
+
+/// Dot and colour for a source state (rail footer, first-run checklist).
+fn state_mark(s: &SourceState) -> (&'static str, iced::Color) {
+    match s {
+        SourceState::Ok => ("●", color::CYAN),
+        SourceState::Syncing => ("◌", color::VIOLET),
+        SourceState::Off => ("○", color::TEXT_MUTED),
+        SourceState::PermissionNeeded { .. }
+        | SourceState::SetupNeeded { .. }
+        | SourceState::Error { .. } => ("●", color::ORANGE),
+    }
+}
+
+/// The live checklist while the agent configures Daily: one row per source, nothing to click.
+fn setup_checklist(app: &App) -> Element<'_, Message> {
+    let (green, total) = daily_agentlink::state::progress(&app.snap.sources);
+    let mut col = column![
+        row![
+            text("Your agent is setting up Daily")
+                .size(size::TITLE)
+                .font(theme::SANS_SEMIBOLD),
+            mono(format!("{green}/{total}"))
+                .size(size::TITLE)
+                .color(color::CYAN),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(space::SM)
+    .width(Length::Fixed(space::CHECKLIST));
+    for kind in daily_core::SourceKind::ALL {
+        let status = app.snap.sources.iter().find(|s| s.kind == kind);
+        let state = status
+            .filter(|s| s.enabled)
+            .map_or(SourceState::Off, |s| s.state.clone());
+        let (dot, c) = state_mark(&state);
+        let detail = if state == SourceState::Off {
+            "waiting".to_owned()
+        } else {
+            state.describe_en()
+        };
+        col = col.push(
+            row![
+                mono(dot).size(size::SMALL).color(c),
+                text(kind.label_en())
+                    .size(size::BODY)
+                    .width(Length::Fixed(space::CHECKLIST_LABEL)),
+                text(detail)
+                    .size(size::SMALL)
+                    .color(if state.needs_action() {
+                        color::ORANGE
+                    } else {
+                        color::TEXT_MUTED
+                    }),
+            ]
+            .spacing(space::MD)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
 }
 
 fn shell(app: &App) -> Element<'_, Message> {
@@ -377,12 +426,7 @@ fn sources_footer(app: &App) -> Element<'_, Message> {
         col = col.push(text(e.clone()).size(size::CAPTION).color(color::ORANGE));
     }
     for s in &app.snap.sources {
-        let (dot, c) = match &s.state {
-            SourceState::Ok => ("●", color::CYAN),
-            SourceState::Syncing => ("◌", color::VIOLET),
-            SourceState::Off => ("○", color::TEXT_MUTED),
-            SourceState::NeedsPermission { .. } | SourceState::Error { .. } => ("●", color::ORANGE),
-        };
+        let (dot, c) = state_mark(&s.state);
         col = col.push(
             row![
                 mono(dot).size(size::CAPTION).color(c),
