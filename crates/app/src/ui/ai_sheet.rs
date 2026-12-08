@@ -234,6 +234,11 @@ impl Sheet {
         Some(req)
     }
 
+    /// The focused item's title (for the activity tray's title).
+    pub fn focus_title(&self) -> Option<String> {
+        self.focus.as_ref().map(|f| f.title.clone())
+    }
+
     /// The `ask` went to the outbox as `request_id`.
     pub fn asked(&mut self, request_id: String, now: std::time::Instant) {
         self.ask = Some((request_id, now));

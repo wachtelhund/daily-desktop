@@ -92,8 +92,13 @@ pub struct Fix {
     pub target: Target,
     /// The item's title, for the card header.
     pub title: String,
-    /// For "Act": what the user asked the agent to do.
+    /// For "Act": what the user asked the agent to do; for "Do it for me"
+    /// on a step, the step.
     pub prompt: Option<String>,
+    /// Card label: FIX, ACT or DO IT FOR ME.
+    pub label: &'static str,
+    /// For "Do it for me" on one step: its id (to re-send it).
+    pub step_id: Option<String>,
     pub since: Instant,
     pub state: State,
 }
@@ -131,6 +136,11 @@ pub enum Outgoing {
         target: Target,
         prompt: String,
     },
+    /// "Do it for me" on a matter or one of its steps.
+    DoIt {
+        request_id: String,
+        matter: daily_core::matters::MatterRef,
+    },
     /// A free question from the AI panel, optionally about an item.
     Ask {
         request_id: String,
@@ -146,7 +156,8 @@ impl Outgoing {
             | Outgoing::Approve { request_id, .. }
             | Outgoing::Dismiss { request_id, .. }
             | Outgoing::Ask { request_id, .. }
-            | Outgoing::Act { request_id, .. } => request_id,
+            | Outgoing::Act { request_id, .. }
+            | Outgoing::DoIt { request_id, .. } => request_id,
         }
     }
 
@@ -160,6 +171,10 @@ impl Outgoing {
                 prompt,
             },
             Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
+            Outgoing::DoIt { matter, .. } => Request::DoIt {
+                matter,
+                prompt: None,
+            },
             Outgoing::Act { target, prompt, .. } => Request::Act {
                 item: target,
                 prompt,
@@ -188,6 +203,8 @@ impl Outgoing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     pub request_id: String,
+    /// The agent is still on it (pending/running).
+    pub working: bool,
     pub failed: Option<String>,
     pub summary: Option<String>,
     pub actions: Vec<Action>,
@@ -196,9 +213,18 @@ pub struct Update {
 impl From<&daily_core::AgentResult> for Update {
     fn from(r: &daily_core::AgentResult) -> Self {
         let failed = r.status.is_failure().then(|| {
-            r.error
+            let e = r
+                .error
                 .clone()
-                .unwrap_or_else(|| "The agent reported a failure.".into())
+                .unwrap_or_else(|| "The agent reported a failure.".into());
+            // Keep "expired" visible on the card when only the code says it.
+            if daily_core::is_expired_error(r.error_code.as_deref(), None)
+                && !is_expired(None, Some(&e))
+            {
+                format!("Proposal expired. {e}")
+            } else {
+                e
+            }
         });
         let (summary, actions) = match &r.proposal {
             Some(p) => (Some(p.summary.clone()), p.actions.clone()),
@@ -206,6 +232,7 @@ impl From<&daily_core::AgentResult> for Update {
         };
         Update {
             request_id: r.request_id.clone(),
+            working: !r.status.is_final(),
             failed,
             summary,
             actions,
@@ -249,7 +276,105 @@ pub struct Fixes {
     pub compose: Option<Compose>,
 }
 
+/// The agent no longer has the proposal an approve refers to (its runs are
+/// isolated): `error_code` "proposal_expired", or the error text says so.
+pub fn is_expired(error_code: Option<&str>, error: Option<&str>) -> bool {
+    daily_core::is_expired_error(error_code, error)
+}
+
+impl Fix {
+    /// An approve failed because the proposal expired: only running the
+    /// original request again helps.
+    pub fn expired(&self) -> bool {
+        match &self.state {
+            State::Failed { error } => is_expired(None, Some(error)),
+            State::Proposal { actions, .. } => actions.iter().any(|a| {
+                a.status == ActionStatus::Failed
+                    && is_expired(a.error_code.as_deref(), a.error.as_deref())
+            }),
+            _ => false,
+        }
+    }
+
+    /// "Run Fix again" / "Run Act again" / "Run it again".
+    pub fn rerun_label(&self) -> &'static str {
+        match self.label {
+            "FIX" => "Run Fix again",
+            "ACT" => "Run Act again",
+            _ => "Run it again",
+        }
+    }
+}
+
 impl Fixes {
+    /// dd-link's dedupe guard blocks proposed action `ai` of card `fi`
+    /// (you already replied, or the thread moved on): "Already replied".
+    pub fn already_replied(&self, fi: usize, ai: usize) -> bool {
+        self.guard(fi, ai).is_some()
+    }
+
+    fn guard(&self, fi: usize, ai: usize) -> Option<daily_core::ReplyGuard> {
+        let State::Proposal { actions, .. } = &self.list.get(fi)?.state else {
+            return None;
+        };
+        let a = actions.get(ai)?;
+        a.reply_guard.filter(|_| a.status == ActionStatus::Proposed)
+    }
+
+    /// Re-send card `fi`'s ORIGINAL request (same item, matter, step or
+    /// prompt) under a new id; the card waits for the new proposal.
+    pub fn rerun(&mut self, fi: usize, now: Instant) -> Option<Outgoing> {
+        let request_id = self.next_id();
+        let f = self.list.get_mut(fi)?;
+        f.request_id = request_id.clone();
+        f.since = now;
+        f.state = State::Pending;
+        self.edited.retain(|((i, _), _)| *i != fi);
+        if self.editing.as_ref().is_some_and(|e| e.fix == fi) {
+            self.editing = None;
+        }
+        Some(match (f.label, &f.prompt) {
+            ("DO IT FOR ME", _) => Outgoing::DoIt {
+                request_id,
+                matter: daily_core::matters::MatterRef {
+                    id: f.target.id.clone(),
+                    step_id: f.step_id.clone(),
+                },
+            },
+            ("ACT", Some(p)) => Outgoing::Act {
+                request_id,
+                target: f.target.clone(),
+                prompt: p.clone(),
+            },
+            _ => Outgoing::Fix {
+                request_id,
+                target: f.target.clone(),
+                prompt: None,
+            },
+        })
+    }
+
+    /// An approve for card `fi` failed with `error`: mark the card's
+    /// approved actions failed so the card offers a retry.
+    pub fn approve_failed(&mut self, fi: usize, error: &str, code: Option<&str>) {
+        if let Some(Fix {
+            state: State::Proposal { actions, .. },
+            ..
+        }) = self.list.get_mut(fi)
+        {
+            for a in actions.iter_mut().filter(|a| {
+                matches!(
+                    a.status,
+                    ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                )
+            }) {
+                a.status = ActionStatus::Failed;
+                a.error = Some(error.to_owned());
+                a.error_code = code.map(str::to_owned);
+            }
+        }
+    }
+
     /// Start a fix for `target` (or return the live one for it).
     pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
         if let Some(f) = self.list.iter().find(|f| {
@@ -264,6 +389,8 @@ impl Fixes {
             target: target.clone(),
             title,
             prompt: None,
+            label: "FIX",
+            step_id: None,
             since: now,
             state: State::Pending,
         });
@@ -271,6 +398,45 @@ impl Fixes {
             request_id,
             target,
             prompt: None,
+        })
+    }
+
+    /// "Do it for me" on a matter (or one step): a card, pending until the
+    /// agent answers (with a proposal, or straight to done).
+    pub fn do_it(
+        &mut self,
+        target: Target,
+        title: String,
+        step: Option<(String, String)>,
+        now: Instant,
+    ) -> Option<Outgoing> {
+        let step_id = step.as_ref().map(|s| s.0.clone());
+        let step_text = step.map(|s| s.1);
+        if self.list.iter().any(|f| {
+            f.target == target
+                && f.label == "DO IT FOR ME"
+                && f.prompt == step_text
+                && matches!(f.state, State::Pending)
+        }) {
+            return None;
+        }
+        let request_id = self.next_id();
+        self.list.push(Fix {
+            request_id: request_id.clone(),
+            target: target.clone(),
+            title,
+            prompt: step_text,
+            label: "DO IT FOR ME",
+            step_id: step_id.clone(),
+            since: now,
+            state: State::Pending,
+        });
+        Some(Outgoing::DoIt {
+            request_id,
+            matter: daily_core::matters::MatterRef {
+                id: target.id,
+                step_id,
+            },
         })
     }
 
@@ -298,6 +464,8 @@ impl Fixes {
             target: c.target.clone(),
             title: c.title,
             prompt: Some(prompt.clone()),
+            label: "ACT",
+            step_id: None,
             since: now,
             state: State::Pending,
         });
@@ -352,8 +520,9 @@ impl Fixes {
                 }
             }
             State::Dismissed => {}
-            // Still working (pending/running without a proposal yet).
-            _ if u.actions.is_empty() && u.summary.is_none() => {}
+            // Still working (pending/running without a proposal yet; a
+            // progress line alone does not make a proposal).
+            _ if u.actions.is_empty() && (u.summary.is_none() || u.working) => {}
             _ => {
                 f.state = State::Proposal {
                     summary: u.summary.unwrap_or_default(),
@@ -382,6 +551,9 @@ impl Fixes {
                     .find(|(k, _)| *k == (fi, ai))
                     .map(|(_, t)| t.clone());
                 self.editing = None;
+                if self.already_replied(fi, ai) {
+                    return None;
+                }
                 let (rid, a) = self.action(fi, ai)?;
                 if !matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) {
                     return None;
@@ -447,20 +619,7 @@ impl Fixes {
                     action_id: None,
                 })
             }
-            Msg::Retry(fi) => {
-                let f = self.list.get(fi)?;
-                let (target, title, prompt) = (f.target.clone(), f.title.clone(), f.prompt.clone());
-                match prompt {
-                    Some(p) => {
-                        self.compose(target, title);
-                        if let Some(c) = &mut self.compose {
-                            c.content = text_editor::Content::with_text(&p);
-                        }
-                        self.act(now)
-                    }
-                    None => self.start(target, title, now),
-                }
-            }
+            Msg::Retry(fi) => self.rerun(fi, now),
             Msg::ComposeAction(a) => {
                 if let Some(c) = &mut self.compose {
                     c.content.perform(a);
@@ -593,7 +752,7 @@ fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
         .style(theme::empty_ring(color::MAGENTA)),
         {
             let mut c = column![
-                text(if f.prompt.is_some() { "ACT" } else { "FIX" })
+                text(f.label)
                     .size(size::CAPTION)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::TEXT_MUTED),
@@ -638,6 +797,8 @@ fn action_card<'a>(
     now: Instant,
 ) -> Element<'a, Message> {
     let st = a.status;
+    let guard = fixes.guard(fi, ai);
+    let replied = guard.is_some();
     let mut top = row![
         chip(type_label(a.kind), color::VIOLET_LIGHT),
         text(a.title.as_str())
@@ -648,7 +809,12 @@ fn action_card<'a>(
     ]
     .spacing(space::SM)
     .align_y(Alignment::Center);
-    if st != ActionStatus::Proposed {
+    if replied {
+        top = top.push(chip(
+            guard.map_or("Already replied", |g| g.label()),
+            color::TEXT_MUTED,
+        ));
+    } else if st != ActionStatus::Proposed {
         top = top.push(chip(status_label(st), status_color(st)));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
@@ -745,6 +911,16 @@ fn action_card<'a>(
     }
     // Status line / buttons.
     let foot: Element<'a, Message> = match st {
+        ActionStatus::Proposed if replied => row![
+            muted(guard.map_or("", |g| g.reason()))
+                .size(size::SMALL)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            super::widgets::ghost("Dismiss", Some(Message::Fix(Msg::Dismiss(fi, Some(ai))))),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center)
+        .into(),
         ActionStatus::Proposed if editing.is_none() => {
             let mut r = row![
                 iced::widget::button(
@@ -814,7 +990,11 @@ fn action_card<'a>(
                 .color(color::ORANGE)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph),
-            super::widgets::ghost("Retry", Some(Message::Fix(Msg::Approve(fi, ai)))),
+            if is_expired(a.error_code.as_deref(), a.error.as_deref()) {
+                Space::new().into()
+            } else {
+                super::widgets::ghost("Retry", Some(Message::Fix(Msg::Approve(fi, ai))))
+            },
         ]
         .spacing(space::MD)
         .align_y(Alignment::Center)
@@ -825,7 +1005,11 @@ fn action_card<'a>(
     container(col)
         .padding(space::MD)
         .width(Length::Fill)
-        .style(theme::action_card)
+        .style(if replied {
+            theme::action_card_dim
+        } else {
+            theme::action_card
+        })
         .into()
 }
 
@@ -905,6 +1089,23 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
     )
 }
 
+/// The primary neon "Do it for me" button (matters, steps).
+#[allow(dead_code, reason = "used by the Ongoing matter cards (dd-ui)")]
+pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Message> {
+    iced::widget::button(
+        row![
+            text("▶").size(size::CAPTION),
+            text(label).size(size::SMALL).font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XS + space::XXS, space::LG])
+    .style(theme::button_primary)
+    .on_press(on_press)
+    .into()
+}
+
 /// The "Act" button for a row or a reader.
 pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
     iced::widget::button(
@@ -937,9 +1138,13 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                         .into()
                 ),
                 sweep(f.since, now),
-                text(format!("{agent} is looking into it…"))
-                    .size(size::BODY)
-                    .color(color::MAGENTA),
+                text(if f.label == "DO IT FOR ME" {
+                    format!("{agent} is on it…")
+                } else {
+                    format!("{agent} is looking into it…")
+                })
+                .size(size::BODY)
+                .color(color::MAGENTA),
                 muted("You will get a proposal here. Nothing happens until you approve it.")
                     .size(size::SMALL),
             ]
@@ -955,10 +1160,11 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                     .size(size::BODY)
                     .color(color::ORANGE),
                 muted(error.as_str()).size(size::SMALL),
-                row![super::widgets::ghost(
-                    "Try again",
-                    Some(Message::Fix(Msg::Retry(fi)))
-                )],
+                row![if f.expired() {
+                    super::widgets::primary(f.rerun_label(), Some(Message::Fix(Msg::Retry(fi))))
+                } else {
+                    super::widgets::ghost("Try again", Some(Message::Fix(Msg::Retry(fi))))
+                }],
             ]
             .spacing(space::MD)
             .into(),
@@ -978,7 +1184,10 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
         State::Proposal { summary, actions } => {
             let open = actions
                 .iter()
-                .filter(|a| a.status == ActionStatus::Proposed)
+                .enumerate()
+                .filter(|(ai, a)| {
+                    a.status == ActionStatus::Proposed && !fixes.already_replied(fi, *ai)
+                })
                 .count();
             let live = actions.iter().any(|a| {
                 matches!(
@@ -1005,9 +1214,36 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                         .wrapping(text::Wrapping::WordOrGlyph),
                 );
             }
+            if f.expired() {
+                col = col.push(
+                    container(
+                        column![
+                            text("This proposal expired")
+                                .size(size::BODY)
+                                .font(theme::SANS_SEMIBOLD)
+                                .color(color::ORANGE),
+                            muted(
+                                "Your agent no longer has it, so approving cannot work. \
+                                 Run the request again for a fresh proposal.",
+                            )
+                            .size(size::SMALL)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                            row![super::widgets::primary(
+                                f.rerun_label(),
+                                Some(Message::Fix(Msg::Retry(fi)))
+                            )],
+                        ]
+                        .spacing(space::SM),
+                    )
+                    .padding(space::MD)
+                    .width(Length::Fill)
+                    .style(theme::action_card),
+                );
+            }
             for (ai, a) in actions.iter().enumerate() {
                 col = col.push(action_card(fixes, fi, ai, a, f.since, now));
             }
+
             let note = if open > 0 && actions.iter().any(sends_mail) {
                 "Proposals only. Sends only when you approve."
             } else if open > 0 {
@@ -1087,6 +1323,7 @@ mod tests {
         };
         assert!(fx.apply(Update {
             request_id: request_id.clone(),
+            working: false,
             failed: None,
             summary: Some("Two things".into()),
             actions: vec![
@@ -1175,6 +1412,7 @@ mod tests {
         done.link = Some("https://example.invalid/pr/1".into());
         fx.apply(Update {
             request_id: rid,
+            working: false,
             failed: None,
             summary: None,
             actions: vec![done, act("a2", ActionStatus::Proposed)],
@@ -1193,6 +1431,7 @@ mod tests {
         let mut fx = Fixes::default();
         assert!(!fx.apply(Update {
             request_id: "nope".into(),
+            working: false,
             failed: None,
             summary: None,
             actions: vec![],
@@ -1203,6 +1442,7 @@ mod tests {
         };
         fx.apply(Update {
             request_id,
+            working: false,
             failed: Some("timeout".into()),
             summary: None,
             actions: vec![],
@@ -1211,5 +1451,66 @@ mod tests {
             fx.update(Msg::Retry(0), now),
             Some(Outgoing::Fix { .. })
         ));
+    }
+
+    #[test]
+    fn expired_proposal_reruns_the_original_kind_with_the_same_subject() {
+        assert!(is_expired(Some("proposal_expired"), None));
+        assert!(is_expired(None, Some("Proposal expired: run fix again")));
+        assert!(!is_expired(None, Some("timeout")));
+        let now = Instant::now();
+        let mut fx = Fixes::default();
+        // An Act, approved, then the approve fails as expired.
+        fx.compose(target(), "PR".into());
+        if let Some(c) = &mut fx.compose {
+            c.content = text_editor::Content::with_text("Close it with a note");
+        }
+        let Some(Outgoing::Act { request_id, .. }) = fx.update(Msg::ComposeSend, now) else {
+            panic!()
+        };
+        fx.apply(Update {
+            request_id: request_id.clone(),
+            working: false,
+            failed: None,
+            summary: Some("One step".into()),
+            actions: vec![act("a1", ActionStatus::Proposed)],
+        });
+        assert!(fx.update(Msg::Approve(0, 0), now).is_some());
+        fx.approve_failed(0, "The run ended", Some("proposal_expired"));
+        assert!(fx.list[0].expired());
+        assert_eq!(fx.list[0].rerun_label(), "Run Act again");
+        let Some(Outgoing::Act {
+            request_id: again,
+            target: t,
+            prompt,
+        }) = fx.update(Msg::Retry(0), now)
+        else {
+            panic!()
+        };
+        assert_ne!(again, request_id);
+        assert_eq!(t, target());
+        assert_eq!(prompt, "Close it with a note");
+        assert!(matches!(fx.list[0].state, State::Pending));
+        // A Do it for me on a step re-sends the same matter and step.
+        let m = Target {
+            kind: Kind::Matter,
+            id: "m1".into(),
+        };
+        fx.do_it(
+            m,
+            "Matter".into(),
+            Some(("s2".into(), "Send it".into())),
+            now,
+        );
+        fx.list[1].state = State::Failed {
+            error: "Proposal expired".into(),
+        };
+        let Some(Outgoing::DoIt { matter, .. }) = fx.update(Msg::Retry(1), now) else {
+            panic!()
+        };
+        assert_eq!(
+            (matter.id.as_str(), matter.step_id.as_deref()),
+            ("m1", Some("s2"))
+        );
     }
 }
