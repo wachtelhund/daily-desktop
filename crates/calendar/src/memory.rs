@@ -49,15 +49,15 @@ impl MemoryCalendar {
             s.calendars = vec![
                 CalendarInfo {
                     id: "cal-work".to_owned(),
-                    title: "Arbete".to_owned(),
-                    source: "Lokalt".to_owned(),
+                    title: "Work".to_owned(),
+                    source: "Local".to_owned(),
                     color: Some("#00f0ff".to_owned()),
                     subscribed: false,
                 },
                 CalendarInfo {
                     id: "cal-home".to_owned(),
-                    title: "Hem".to_owned(),
-                    source: "Lokalt".to_owned(),
+                    title: "Home".to_owned(),
+                    source: "Local".to_owned(),
                     color: Some("#ff2bd6".to_owned()),
                     subscribed: false,
                 },
@@ -85,9 +85,9 @@ impl MemoryCalendar {
             events.push(RawEvent {
                 identifier: "fixture-allday".to_owned(),
                 calendar_id: "cal-home".to_owned(),
-                calendar_title: "Hem".to_owned(),
+                calendar_title: "Home".to_owned(),
                 calendar_color: Some("#ff2bd6".to_owned()),
-                title: "Tvättstugan".to_owned(),
+                title: "Laundry room".to_owned(),
                 start: base - Duration::hours(2),
                 end: base + Duration::hours(22),
                 all_day: true,
@@ -103,7 +103,7 @@ impl MemoryCalendar {
                 events.push(RawEvent {
                     identifier: "fixture-standup".to_owned(),
                     calendar_id: "cal-work".to_owned(),
-                    calendar_title: "Arbete".to_owned(),
+                    calendar_title: "Work".to_owned(),
                     calendar_color: Some("#00f0ff".to_owned()),
                     title: "Stand-up".to_owned(),
                     start,
@@ -271,7 +271,7 @@ mod tests {
 
         let cals = m.calendar_list().unwrap();
         assert_eq!(cals.len(), 2);
-        assert_eq!(cals[0].title, "Arbete");
+        assert_eq!(cals[0].title, "Home");
     }
 
     #[test]
@@ -284,7 +284,7 @@ mod tests {
             calendar_id: "c".to_owned(),
             calendar_title: "C".to_owned(),
             calendar_color: None,
-            title: "Mitt på dagen".to_owned(),
+            title: "Midday".to_owned(),
             start: day.from + Duration::hours(12),
             end: day.from + Duration::hours(13),
             all_day: false,

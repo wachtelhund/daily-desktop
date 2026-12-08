@@ -351,7 +351,7 @@ fn map_event(e: RawEvent) -> EventDetail {
         .map(|l| l.trim().to_owned())
         .filter(|l| !l.is_empty());
     let title = match e.title.trim() {
-        "" => "(utan titel)".to_owned(),
+        "" => "(untitled)".to_owned(),
         t => t.to_owned(),
     };
     EventDetail {
@@ -508,7 +508,7 @@ mod tests {
         RawEvent {
             identifier: id.to_owned(),
             calendar_id: "cal-1".to_owned(),
-            calendar_title: "Arbete".to_owned(),
+            calendar_title: "Work".to_owned(),
             calendar_color: Some("#ff2bd6".to_owned()),
             title: format!("Event {id}"),
             start: t(start_h),
@@ -603,7 +603,7 @@ mod tests {
         e.title = "  ".to_owned();
         e.location = Some("   ".to_owned());
         let d = &map_events(vec![e], win(0, 24))[0];
-        assert_eq!(d.event.title, "(utan titel)");
+        assert_eq!(d.event.title, "(untitled)");
         assert_eq!(d.event.location, None);
     }
 
@@ -614,23 +614,23 @@ mod tests {
             Some("https://example.zoom.us/j/123?pwd=x".to_owned())
         );
         assert_eq!(
-            find_video_url("Rum 4 / https://meet.google.com/abc-defg-hij"),
+            find_video_url("Room 4 / https://meet.google.com/abc-defg-hij"),
             Some("https://meet.google.com/abc-defg-hij".to_owned())
         );
         assert!(find_video_url("https://notzoom.us/j/1").is_none());
         assert!(find_video_url("http://zoom.us/j/1").is_none());
         assert!(find_video_url("https://example.com/zoom.us").is_none());
-        assert!(find_video_url("Konferensrum Ada").is_none());
+        assert!(find_video_url("Conference room Ada").is_none());
 
         let mut e = raw("v", 1, 1);
-        e.location = Some("Kontoret".to_owned());
-        e.notes = Some("Länk: https://teams.microsoft.com/l/meetup-join/abc".to_owned());
+        e.location = Some("Office".to_owned());
+        e.notes = Some("Link: https://teams.microsoft.com/l/meetup-join/abc".to_owned());
         let d = &map_events(vec![e], win(0, 24))[0];
         assert_eq!(
             d.event.video_url.as_deref(),
             Some("https://teams.microsoft.com/l/meetup-join/abc")
         );
-        assert_eq!(d.event.location.as_deref(), Some("Kontoret"));
+        assert_eq!(d.event.location.as_deref(), Some("Office"));
     }
 
     #[test]
