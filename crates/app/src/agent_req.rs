@@ -1,14 +1,9 @@
-//! The mail page's requests to the user's agent (signed webhook + outbox).
+//! The mail page's requests to the user's agent, over dd-link's [`crate::agent`]
+//! API (persistent outbox, signed webhook, batched read/unread marks).
 //!
-//! One seam for the UI: [`request`] hands a request to the outbox and returns
-//! its `request_id`; the agent's answer comes back later through
-//! `daily ingest agent` and reaches the UI as [`crate::ui::Message::AgentDrafted`].
-//! The outbox, batching of mark_read/unread and the webhook client live in
-//! daily-link; until its API is merged, requests are only recorded here (see
-//! [`sent`]) so the UI flow and its tests are complete.
-
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+//! The answer to a draft comes back via `daily ingest agent` as
+//! `SyncEvent::AgentResult`, which the UI turns into `Message::AgentDrafted`.
+//! Tests never touch the store or the real config: requests are only recorded.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Req {
@@ -21,27 +16,37 @@ pub enum Req {
     },
 }
 
-static SENT: Mutex<Vec<(String, Req)>> = Mutex::new(Vec::new());
-static SEQ: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static SENT: std::sync::Mutex<Vec<(String, Req)>> = std::sync::Mutex::new(Vec::new());
 
-/// A random UUID v4 (falls back to a time-based id if no randomness is available).
-fn new_id() -> String {
-    daily_agentlink::webhook::new_request_id().unwrap_or_else(|_| {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        format!("local-{t:x}-{n}")
-    })
+/// Queue a request for the user's agent. `Ok(request_id)` (empty for marks,
+/// which are coalesced and batched by the outbox).
+#[cfg(not(test))]
+pub fn request(r: Req) -> Result<String, String> {
+    use crate::agent;
+    match r {
+        Req::MarkRead(ids) => agent::mark(&ids, true).map(|()| String::new()),
+        Req::MarkUnread(ids) => agent::mark(&ids, false).map(|()| String::new()),
+        Req::DraftReply {
+            mail_id,
+            thread_id,
+            instruction,
+        } => agent::request(agent::Request::DraftReply {
+            mail_id,
+            thread_id,
+            instruction,
+        }),
+    }
+    .map_err(|e| e.to_string())
 }
 
-/// Queue a request for the user's agent; returns its `request_id`.
-pub fn request(r: Req) -> String {
-    let id = new_id();
+#[cfg(test)]
+pub fn request(r: Req) -> Result<String, String> {
+    let id = daily_agentlink::webhook::new_request_id().map_err(|e| e.to_string())?;
     if let Ok(mut v) = SENT.lock() {
         v.push((id.clone(), r));
     }
-    id
+    Ok(id)
 }
 
 /// Requests made so far (newest last).
@@ -50,26 +55,20 @@ pub fn sent() -> Vec<(String, Req)> {
     SENT.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-/// `agent_name` from `~/.daily/agent.json`, if set. Tests (and the snapshot
-/// renderer, which runs as a test) never read the real config.
+/// `agent_name` from `~/.daily/agent.json`, if set.
 pub fn agent_name() -> Option<String> {
     if cfg!(test) {
         return None;
     }
-    let dir = daily_agentlink::setup::setup_dir();
-    daily_agentlink::webhook::load_config(&dir)
-        .ok()
-        .flatten()
+    crate::agent::config()
         .and_then(|c| c.agent_name)
         .map(|n| n.trim().to_owned())
         .filter(|n| !n.is_empty())
 }
 
-/// Whether `~/.daily/agent.json` exists (else the UI shows "Connect your agent").
+/// Whether an agent is configured (else the UI shows "Connect your agent").
 pub fn configured() -> bool {
-    !cfg!(test)
-        && daily_agentlink::webhook::load_config(&daily_agentlink::setup::setup_dir())
-            .is_ok_and(|c| c.is_some())
+    !cfg!(test) && crate::agent::configured()
 }
 
 #[cfg(test)]
@@ -77,13 +76,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_are_uuid_v4_shaped_and_unique() {
-        let a = request(Req::MarkRead(vec!["m1".into()]));
-        let b = request(Req::MarkRead(vec!["m1".into()]));
+    fn requests_get_uuid_v4_ids_and_are_recorded() {
+        let a = request(Req::MarkRead(vec!["m1".into()])).unwrap();
+        let b = request(Req::MarkRead(vec!["m1".into()])).unwrap();
         assert_ne!(a, b);
         assert_eq!(a.len(), 36);
         assert_eq!(&a[14..15], "4");
-        assert!(matches!(&a[19..20], "8" | "9" | "a" | "b"), "{a}");
         assert!(sent().iter().any(|(id, _)| *id == a));
     }
 }

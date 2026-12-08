@@ -51,7 +51,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<SourcesCmd>,
     },
-    /// Push data the agent fetched (schema v1): `daily ingest mail --json <file|->`.
+    /// Push data the agent fetched (schema v1): `daily ingest mail|calendar|arc|agent --json <file|->`.
     Ingest {
         #[arg(value_enum)]
         feed: FeedArg,
@@ -70,6 +70,11 @@ pub enum Cmd {
     Update {
         #[arg(value_enum, default_value = "status")]
         action: UpdateCmd,
+    },
+    /// The user's agent webhook: config, secret and outbox (counts only).
+    Agent {
+        #[command(subcommand)]
+        action: Option<AgentCmd>,
     },
     /// Serve the control tools as an MCP server over stdio.
     Mcp,
@@ -109,6 +114,9 @@ pub enum SourcesCmd {
         disable: bool,
         #[arg(long, value_enum)]
         provider: Option<ProviderArg>,
+        /// arc: the Arc base URL pushed links must start with (`https://<host>/`).
+        #[arg(long, value_name = "URL")]
+        base_url: Option<String>,
     },
     /// Check a source can work (tool signed in, permission granted). Exit code 1 if not.
     Test {
@@ -163,6 +171,18 @@ impl From<ProviderArg> for ProviderId {
 pub enum FeedArg {
     Mail,
     Calendar,
+    /// Arc projects and sites.
+    Arc,
+    /// The agent's results for requests Daily sent to its webhook.
+    Agent,
+}
+
+#[derive(Subcommand)]
+pub enum AgentCmd {
+    /// Config present? Secret present? Outbox depth and last delivery.
+    Status,
+    /// Outbox counts (pending, retrying, delivered, marks waiting).
+    Outbox,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -200,6 +220,7 @@ enum Kind {
     Test,
     Setup,
     Ingest,
+    Agent,
     Other,
 }
 
@@ -305,9 +326,27 @@ fn direct(req: Request) -> daily_core::Result<Value> {
             source,
             enabled,
             provider,
+            base_url,
         } => {
-            let (s, _) = link::configure_source(&mut open_store()?, source, enabled, provider)?;
+            let (s, _) = link::configure(
+                &mut open_store()?,
+                source,
+                enabled,
+                provider,
+                base_url.as_deref(),
+            )?;
             Ok(serde_json::to_value(s)?)
+        }
+        Request::IngestArc { batch } => {
+            crate::ingest::ingest(&mut open_store()?, SourceKind::Arc, &batch, &|_| {})
+        }
+        Request::IngestAgent { batch } => {
+            crate::ingest::ingest_agent(&open_store()?, &batch, &|_| {})
+        }
+        Request::AgentStatus => {
+            let mut v = crate::agent::status_json(&open_store()?)?;
+            v["app_running"] = json!(false);
+            Ok(v)
         }
         Request::TestSource { source } => {
             let store = open_store()?;
@@ -397,14 +436,15 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
         Cmd::Sources { action } => match action {
             None | Some(SourcesCmd::List) => out(Kind::Sources, dispatch(Request::Sources)?),
             Some(SourcesCmd::Enable { source, provider }) => {
-                set_source(source, true, provider.map(Into::into))?
+                set_source(source, true, provider.map(Into::into), None)?
             }
-            Some(SourcesCmd::Disable { source }) => set_source(source, false, None)?,
+            Some(SourcesCmd::Disable { source }) => set_source(source, false, None, None)?,
             Some(SourcesCmd::Configure {
                 source,
                 disable,
                 provider,
-            }) => set_source(source, !disable, provider.map(Into::into))?,
+                base_url,
+            }) => set_source(source, !disable, provider.map(Into::into), base_url)?,
             Some(SourcesCmd::Test { source }) => {
                 let v = dispatch(Request::TestSource { source })?;
                 Out {
@@ -431,8 +471,17 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
             let req = match feed {
                 FeedArg::Mail => Request::IngestMail { batch },
                 FeedArg::Calendar => Request::IngestCalendar { batch },
+                FeedArg::Arc => Request::IngestArc { batch },
+                FeedArg::Agent => Request::IngestAgent { batch },
             };
             out(Kind::Ingest, dispatch(req)?)
+        }
+        Cmd::Agent { action } => {
+            let v = dispatch(Request::AgentStatus)?;
+            match action {
+                Some(AgentCmd::Outbox) => out(Kind::Other, v["outbox"].clone()),
+                None | Some(AgentCmd::Status) => out(Kind::Agent, v),
+            }
         }
         Cmd::Update { action } => {
             let action = match action {
@@ -511,12 +560,14 @@ fn set_source(
     source: SourceKind,
     enabled: bool,
     provider: Option<ProviderId>,
+    base_url: Option<String>,
 ) -> daily_core::Result<Out> {
     Ok(Out {
         value: dispatch(Request::SetSource {
             source,
             enabled,
             provider,
+            base_url,
         })?,
         ok: true,
         kind: Kind::Sources,
@@ -668,6 +719,32 @@ fn render(kind: Kind, v: &Value) -> String {
                 o.push_str("Prompt copied to the clipboard.\n");
             }
             o.push_str(&format!("\nPrompt:\n{}\n", s(&v["prompt"])));
+        }
+        Kind::Ingest if v["feed"] == "agent" => {
+            o.push_str(&format!(
+                "✓ agent: {} received · {} new · {} updated · {} ignored\n",
+                v["received"], v["new"], v["updated"], v["ignored"]
+            ));
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                o.push_str(&format!("  warning: {}\n", s(w)));
+            }
+        }
+        Kind::Agent => {
+            o.push_str(&format!(
+                "Agent: {} · config {} · secret {}\n",
+                s(&v["agent_name"]),
+                s(&v["config"]),
+                s(&v["secret"])
+            ));
+            let ob = &v["outbox"];
+            o.push_str(&format!(
+                "Outbox: {} pending ({} retrying) · {} delivered · {} marks waiting\n",
+                ob["pending"], ob["retrying"], ob["delivered"], ob["marks_waiting"]
+            ));
+            o.push_str(&format!(
+                "Last delivery: {}\n",
+                v["last_delivery"].as_str().unwrap_or("never")
+            ));
         }
         Kind::Ingest => {
             o.push_str(&format!(

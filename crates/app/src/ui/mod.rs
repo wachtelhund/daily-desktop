@@ -536,7 +536,9 @@ impl App {
         self.read_local
             .insert(id.to_owned(), (read, Instant::now()));
         let ids = vec![id.to_owned()];
-        crate::agent_req::request(if read {
+        // A failed queue (store unavailable) keeps the local state; the
+        // next open/mark tries again.
+        let _ = crate::agent_req::request(if read {
             crate::agent_req::Req::MarkRead(ids)
         } else {
             crate::agent_req::Req::MarkUnread(ids)
@@ -553,16 +555,24 @@ impl App {
         else {
             return;
         };
-        let request_id = crate::agent_req::request(crate::agent_req::Req::DraftReply {
+        let r = crate::agent_req::request(crate::agent_req::Req::DraftReply {
             mail_id: m.id.clone(),
             thread_id: m.thread_id.clone(),
             instruction: None,
         });
-        self.draft_req = Some(DraftReq {
-            mail_id: m.id.clone(),
-            request_id,
-            since: Instant::now(),
-            error: None,
+        self.draft_req = Some(match r {
+            Ok(request_id) => DraftReq {
+                mail_id: m.id.clone(),
+                request_id,
+                since: Instant::now(),
+                error: None,
+            },
+            Err(e) => DraftReq {
+                mail_id: m.id.clone(),
+                request_id: String::new(),
+                since: Instant::now(),
+                error: Some(format!("Could not queue the request: {e}")),
+            },
         });
     }
 

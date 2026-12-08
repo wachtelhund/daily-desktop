@@ -5,10 +5,10 @@
 
 use crate::providers::{self, IngestStats};
 use chrono::{DateTime, Utc};
-use daily_agentlink::ingest::{self, EventBatch, MailBatch, Meta, Mode};
+use daily_agentlink::ingest::{self, AgentBatch, ArcBatch, EventBatch, MailBatch, Meta, Mode};
 use daily_core::{
-    CalendarEvent, Error, Feed, ProviderId, Result, SourceKind, SourceState, SourceStatus,
-    SyncEvent,
+    AgentResult, CalendarEvent, Error, Feed, ProviderId, Result, SourceKind, SourceState,
+    SourceStatus, SyncEvent,
 };
 use daily_store::{Collection, Store};
 use serde_json::{Value, json};
@@ -269,6 +269,179 @@ pub fn apply_events(
 }
 
 /// Validate and apply a raw payload for `kind` (mail or calendar).
+/// Apply an Arc batch (read-only projects and sites).
+pub fn apply_arc(
+    store: &mut Store,
+    b: ArcBatch,
+    now: DateTime<Utc>,
+) -> Result<(Outcome, Vec<SyncEvent>)> {
+    let existing: HashSet<String> = store.ids(Collection::Arc)?.into_iter().collect();
+    let batch_ids: HashSet<&str> = b.items.iter().map(|a| a.id.as_str()).collect();
+    let new: Vec<String> = b
+        .items
+        .iter()
+        .filter(|a| !existing.contains(&a.id))
+        .map(|a| a.id.clone())
+        .collect();
+    let mut removed: Vec<String> = match b.mode {
+        Mode::Replace => existing
+            .iter()
+            .filter(|id| !batch_ids.contains(id.as_str()))
+            .cloned()
+            .collect(),
+        Mode::Merge => b
+            .deleted
+            .iter()
+            .filter(|id| existing.contains(*id))
+            .cloned()
+            .collect(),
+    };
+    removed.sort();
+    match b.mode {
+        Mode::Replace => store.replace(&b.items)?,
+        Mode::Merge => {
+            store.upsert(&b.items)?;
+            let ids: Vec<&str> = removed.iter().map(String::as_str).collect();
+            store.delete(Collection::Arc, &ids)?;
+        }
+    }
+    let total = store.count(Collection::Arc)?;
+    let o = Outcome {
+        feed: Feed::Arc,
+        mode: b.mode,
+        source: b.source,
+        received: b.items.len(),
+        new: new.len(),
+        updated: b.items.len() - new.len(),
+        deleted: removed.len(),
+        total,
+        warnings: b.warnings,
+    };
+    record(store, SourceKind::Arc, &o, now)?;
+    let status = touch_status(store, SourceKind::Arc, total, now)?;
+    let mut events = Vec::with_capacity(3);
+    if !removed.is_empty() {
+        events.push(SyncEvent::Removed {
+            feed: Feed::Arc,
+            ids: removed,
+        });
+    }
+    if !b.items.is_empty() {
+        events.push(SyncEvent::ArcUpserted {
+            items: b.items,
+            new,
+        });
+    }
+    events.push(SyncEvent::SourceStatus(status));
+    Ok((o, events))
+}
+
+/// kv key recording the last agent-result push (so another process's push reaches the app).
+pub const AGENT_PUSH_KEY: &str = "agent.last_push";
+
+/// What the last `daily ingest agent` wrote (see `runtime/watch.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AgentPush {
+    pub at: DateTime<Utc>,
+    pub writer_pid: u32,
+    pub request_ids: Vec<String>,
+}
+
+/// Apply `daily ingest agent`: merge each result over what Daily has for its request. Results
+/// for requests Daily never made are ignored with a warning.
+pub fn apply_agent(
+    store: &Store,
+    b: AgentBatch,
+    now: DateTime<Utc>,
+) -> Result<(Value, Vec<SyncEvent>)> {
+    let mut warnings = b.warnings;
+    let (mut new, mut updated, mut ignored) = (0usize, 0usize, 0usize);
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    for u in b.items {
+        let id = u.request_id.clone();
+        let Some(sent) = store.outbox_get(&id)? else {
+            warnings.push(format!(
+                "{id}: unknown request_id (not sent by this Daily); ignored"
+            ));
+            ignored += 1;
+            continue;
+        };
+        if sent.kind != u.kind.as_str() {
+            warnings.push(format!(
+                "{id}: kind {:?} does not match the request ({:?}); ignored",
+                u.kind.as_str(),
+                sent.kind
+            ));
+            ignored += 1;
+            continue;
+        }
+        let prev: Option<AgentResult> = store
+            .agent_result(&id)?
+            .and_then(|j| serde_json::from_str(&j).ok());
+        let was_new = prev.is_none();
+        let mut r = match ingest::merge_result(prev, u, now) {
+            Ok(r) => r,
+            Err(w) => {
+                warnings.push(format!("{w}; ignored"));
+                ignored += 1;
+                continue;
+            }
+        };
+        if r.item.is_none() {
+            r.item = crate::agent::item_of(&sent);
+        }
+        store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
+        if was_new {
+            new += 1;
+        } else {
+            updated += 1;
+        }
+        let kind = r.kind;
+        let fin = r.status.is_final();
+        events.push(SyncEvent::AgentResult(r));
+        if fin {
+            events.push(SyncEvent::AgentRequest {
+                request_id: id.clone(),
+                kind,
+                state: daily_core::AgentDelivery::Answered,
+            });
+        }
+        ids.push(id);
+    }
+    if !ids.is_empty() {
+        let push = AgentPush {
+            at: now,
+            writer_pid: std::process::id(),
+            request_ids: ids,
+        };
+        store.set_kv(AGENT_PUSH_KEY, &serde_json::to_string(&push)?)?;
+    }
+    let more = warnings.len().saturating_sub(MAX_WARNINGS);
+    Ok((
+        json!({
+            "feed": "agent",
+            "received": new + updated + ignored,
+            "new": new,
+            "updated": updated,
+            "ignored": ignored,
+            "warnings": warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
+            "more_warnings": more,
+        }),
+        events,
+    ))
+}
+
+/// `daily ingest agent`, shared by the socket handler and the CLI.
+pub fn ingest_agent(store: &Store, payload: &Value, emit: &dyn Fn(SyncEvent)) -> Result<Value> {
+    let b = ingest::parse_agent(payload).map_err(|e| Error::Parse(e.to_string()))?;
+    let (out, events) = apply_agent(store, b, Utc::now())?;
+    for e in events {
+        emit(e);
+    }
+    Ok(out)
+}
+
 pub fn ingest(
     store: &mut Store,
     kind: SourceKind,
@@ -284,6 +457,12 @@ pub fn ingest(
         SourceKind::Calendar => {
             let b = ingest::parse_events(payload).map_err(|e| Error::Parse(e.to_string()))?;
             apply_events(store, b, now)?
+        }
+        SourceKind::Arc => {
+            let base = providers::arc_base(store);
+            let b = ingest::parse_arc(payload, base.as_deref())
+                .map_err(|e| Error::Parse(e.to_string()))?;
+            apply_arc(store, b, now)?
         }
         other => return Err(Error::Parse(format!("{other} does not take pushed data"))),
     };
