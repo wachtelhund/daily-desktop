@@ -1476,6 +1476,11 @@ mod tests {
         assert_eq!(summary, "Two things");
         assert_eq!(actions[0].status, ActionStatus::Done);
         assert_eq!(actions[1].status, ActionStatus::Dismissed);
+        // The status change animates briefly, then nothing runs.
+        assert!(fx.animating());
+        for v in fx.status_since.values_mut() {
+            v.1 -= motion::dur::STATUS + motion::dur::DONE_HOLD;
+        }
         assert!(!fx.animating());
     }
 
