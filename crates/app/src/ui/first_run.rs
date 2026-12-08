@@ -47,6 +47,12 @@ impl State {
         });
     }
 
+    /// Screenshots: jump straight to the live checklist.
+    #[cfg(test)]
+    pub fn force_connected(&mut self) {
+        self.phase = SetupPhase::AgentConnected;
+    }
+
     pub fn on_agent_contact(&mut self) {
         self.phase = self.phase.next(SetupEvent::AgentContact);
     }
