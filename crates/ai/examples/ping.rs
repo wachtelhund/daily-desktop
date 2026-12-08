@@ -3,7 +3,7 @@
 //! ```sh
 //! cargo run -p daily-ai --example ping                 # version + tiny ping
 //! cargo run -p daily-ai --example ping -- --jobs       # + prioritise fictional fixture mail
-//! cargo run -p daily-ai --example ping -- --swedish    # fictional Swedish mail -> English output
+//! cargo run -p daily-ai --example ping -- --swedish    # fictional Swedish mail: English insight, Swedish offline draft
 //! cargo run -p daily-ai --example ping -- --model sonnet
 //! ```
 //!
@@ -91,7 +91,8 @@ fn main() {
     }
 }
 
-/// A fabricated Swedish email (input on purpose); every answer about it must be English.
+/// A fabricated Swedish email (input on purpose): the insight must be English,
+/// the offline draft Swedish (the thread's language).
 fn swedish_smoke(cli: daily_ai::ClaudeCli) {
     use daily_ai::{MailInput, RunCtl, language::looks_non_english};
     let mut mail = MailInput::from(&daily_core::fixtures::mail()[0]);
@@ -121,9 +122,9 @@ fn swedish_smoke(cli: daily_ai::ClaudeCli) {
         &mut RunCtl::default(),
     ) {
         Ok(JobOutput::Draft(d)) => println!(
-            "draft ({} ms, english={}): {}",
+            "offline draft ({} ms, thread language={}): {}",
             t.elapsed().as_millis(),
-            !looks_non_english(&d),
+            looks_non_english(&d),
             truncate_chars(&d.replace('\n', " "), 120)
         ),
         other => println!("draft: {other:?}"),

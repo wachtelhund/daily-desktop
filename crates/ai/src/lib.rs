@@ -1,19 +1,27 @@
-//! AI layer: jobs run through the logged-in `claude -p` CLI (the user's
-//! subscription; Daily never handles API keys). All AI output is English,
-//! whatever language the input mail is in.
+//! AI layer: local jobs through the logged-in `claude -p` CLI (the user's
+//! subscription; Daily never handles API keys).
+//!
+//! Since v0.3.0, Daily's AI *actions* (reply drafts, "Let AI fix it", free
+//! questions) go through the user's own agent over a signed webhook
+//! (`daily-link`), not a local model. What stays local, for speed:
+//! - priority badges (score + one-line why) and per-mail insights, in English
+//!   whatever language the mail is in;
+//! - the overview brief, in English;
+//! - the "Offline draft": a reply draft written in the thread's language
+//!   (a Swedish thread gets a Swedish draft).
+//!
+//! [`Job::Fix`] and [`Job::Assist`] never call a model: they fail with
+//! [`AiError::AgentOnly`] (the types stay until the UI has moved to the agent).
 //!
 //! - [`ClaudeCli`]: one call = prompt on stdin, `--output-format json` (or
-//!   `stream-json` for plain-text answers), no tools, `--json-schema`
+//!   `stream-json` for the offline draft), no tools, `--json-schema`
 //!   validation, hard timeout, cancel, cache by input hash, one repair or
-//!   rewrite-in-English round-trip.
+//!   rewrite round-trip when an answer is malformed or in the wrong language.
 //! - [`AiRunner`]: background job queue with a concurrency limit; per-job
 //!   [`JobEvent`]s including streamed partial text.
-//! - [`Job`]s: mail prioritisation (score + reason), per-mail insight, reply
-//!   draft, day overview, "Let AI fix it" (a proposed action list that is never
-//!   executed automatically) and single-item assist.
 //! - [`input`]: provider-agnostic mail/event inputs (agent-bridge `v1` shape;
 //!   core items convert with `From`). [`prompts`]: every template and schema.
-//!   [`parse`]: envelope, stream and JSON repair. [`language`]: English guard.
+//!   [`parse`]: envelope, stream and JSON repair. [`language`]: language check.
 //! - A missing or logged-out CLI is [`AiError::SetupNeeded`] `{ tool: "claude" }`,
 //!   reported to the shared trait as `Error::SetupNeeded { tool: "claude", .. }`.
 //!
@@ -90,6 +98,7 @@ impl AiEngine for ClaudeCli {
         }
     }
 
+    /// Runs through the user's agent now: always [`AiError::AgentOnly`].
     fn assist(&self, task: &AiTask) -> Result<String> {
         let job = Job::Assist { task: task.clone() };
         match self.run(&job, &mut RunCtl::default())? {
@@ -99,7 +108,8 @@ impl AiEngine for ClaudeCli {
     }
 }
 
-/// Demo/test engine: fictional, deterministic English answers, no subprocess.
+/// Demo/test engine: fictional, deterministic English answers, no subprocess
+/// (fix/assist answers exist only for demo screens; real ones come from the agent).
 #[derive(Default)]
 pub struct FixtureAi;
 
