@@ -7,8 +7,100 @@ pub mod mail;
 use crate::theme::{self, color, size, size_extra, space};
 use crate::ui::Message;
 use crate::ui::widgets::mono;
-use iced::widget::{column, container, row, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{column, container, responsive, row, text};
+use iced::{Alignment, Color, Element, Font, Length};
+use std::borrow::Cow;
+
+pub use daily_core::text::decode_entities as dec;
+
+/// Estimated advance of one character, as a fraction of the font size.
+/// Inter is proportional; the estimate errs wide so text never overflows.
+fn advance(c: char, mono: bool) -> f32 {
+    if mono {
+        return 0.61;
+    }
+    match c {
+        'i' | 'l' | 'j' | '.' | ',' | '\'' | ':' | ';' | '|' | '!' | 'I' => 0.30,
+        ' ' | 'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' => 0.38,
+        'm' | 'w' | 'M' | 'W' | '@' => 0.88,
+        'A'..='Z' | '0'..='9' | '#' | '&' | '%' => 0.68,
+        _ if c.is_ascii() => 0.53,
+        _ => 0.72,
+    }
+}
+
+/// `s` cut to fit `max_w` px at `size` (single line), ending in "…" when cut.
+pub fn ellipsize(s: &str, max_w: f32, size: f32, font: Font) -> Cow<'_, str> {
+    let mono = font.family == theme::MONO.family;
+    let bold = matches!(
+        font.weight,
+        iced::font::Weight::Semibold
+            | iced::font::Weight::Bold
+            | iced::font::Weight::ExtraBold
+            | iced::font::Weight::Black
+    );
+    let scale = size * if bold { 1.03 } else { 1.0 };
+    let ell = 0.8 * scale;
+    let mut w = 0.0;
+    let mut cut = None;
+    for (i, c) in s.char_indices() {
+        let c = if c == '\n' { ' ' } else { c };
+        w += advance(c, mono) * scale;
+        if cut.is_none() && w + ell > max_w {
+            cut = Some(i);
+        }
+        if w > max_w {
+            let end = cut.unwrap_or(i);
+            let mut out = s[..end].trim_end().replace('\n', " ");
+            out.push('…');
+            return Cow::Owned(out);
+        }
+    }
+    if s.contains('\n') {
+        Cow::Owned(s.replace('\n', " "))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// One line of text that fills the available width and ends in an ellipsis
+/// instead of being clipped. HTML entities are decoded.
+pub fn fit<'a>(s: &'a str, size: f32, font: Font, color: Color) -> Element<'a, Message> {
+    container(responsive(move |avail| {
+        let d = dec(s);
+        let t = match d {
+            Cow::Borrowed(b) => ellipsize(b, avail.width, size, font).into_owned(),
+            Cow::Owned(o) => ellipsize(&o, avail.width, size, font).into_owned(),
+        };
+        text(t)
+            .size(size)
+            .font(font)
+            .color(color)
+            .wrapping(text::Wrapping::None)
+            .into()
+    }))
+    .width(Length::Fill)
+    .height(Length::Fixed((size * 1.3).ceil()))
+    .clip(true)
+    .into()
+}
+
+/// [`fit`] for text built in the view (owned).
+pub fn fit_owned<'a>(s: String, size: f32, font: Font, color: Color) -> Element<'a, Message> {
+    container(responsive(move |avail| {
+        let d = dec(&s);
+        text(ellipsize(&d, avail.width, size, font).into_owned())
+            .size(size)
+            .font(font)
+            .color(color)
+            .wrapping(text::Wrapping::None)
+            .into()
+    }))
+    .width(Length::Fill)
+    .height(Length::Fixed((size * 1.3).ceil()))
+    .clip(true)
+    .into()
+}
 
 /// Small-caps section label ("WHY IT MATTERS").
 pub fn label<'a>(s: &'a str) -> text::Text<'a> {
@@ -55,6 +147,15 @@ pub fn dot<'a>(c: iced::Color, d: f32) -> Element<'a, Message> {
         .width(Length::Fixed(d))
         .height(Length::Fixed(d))
         .style(theme::dot(c))
+        .into()
+}
+
+/// A status dot with a tighter, quieter glow (dense rows).
+pub fn dot_soft<'a>(c: iced::Color, d: f32) -> Element<'a, Message> {
+    container(iced::widget::space())
+        .width(Length::Fixed(d))
+        .height(Length::Fixed(d))
+        .style(theme::dot_soft(c))
         .into()
 }
 
@@ -132,5 +233,22 @@ mod tests {
         assert_eq!(initials("billing"), "B");
         assert_eq!(initials("  "), "?");
         assert_eq!(initials("anna-lena berg"), "AL");
+    }
+
+    #[test]
+    fn ellipsize_cuts_long_text_only() {
+        use super::ellipsize;
+        use crate::theme;
+        assert_eq!(ellipsize("short", 400.0, 14.0, theme::SANS), "short");
+        let long = "A very long subject line that cannot possibly fit in this narrow column";
+        let e = ellipsize(long, 120.0, 14.0, theme::SANS);
+        assert!(e.ends_with('…') && e.chars().count() < long.chars().count());
+        assert_eq!(ellipsize("a\nb", 400.0, 14.0, theme::SANS), "a b");
+        // Mono: 10 chars at 10 px ≈ 61 px.
+        assert_eq!(
+            ellipsize("0123456789", 62.0, 10.0, theme::MONO),
+            "0123456789"
+        );
+        assert!(ellipsize("0123456789", 40.0, 10.0, theme::MONO).ends_with('…'));
     }
 }

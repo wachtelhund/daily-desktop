@@ -477,7 +477,8 @@ impl App {
                     .insight
                     .and_then(|x| self.snap.insights[x as usize].draft.as_deref())
                     .unwrap_or("");
-                self.draft = text_editor::Content::with_text(draft);
+                self.draft =
+                    text_editor::Content::with_text(&daily_core::text::decode_entities(draft));
                 self.draft_for = Some(id.clone());
                 self.mail_body = None;
                 let scroll = self.mail_scroll_offset_to_show(i);
