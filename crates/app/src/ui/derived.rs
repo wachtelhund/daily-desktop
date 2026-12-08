@@ -135,6 +135,7 @@ pub enum Group {
     Mail,
     Calendar,
     Github,
+    Arc,
 }
 
 impl Group {
@@ -145,6 +146,7 @@ impl Group {
             Self::Mail => "MAIL",
             Self::Calendar => "EVENTS",
             Self::Github => "PRS & ISSUES",
+            Self::Arc => "ARC",
         }
     }
 }
@@ -161,6 +163,8 @@ pub enum Target {
     Event(u32),
     Pr(u32),
     Issue(u32),
+    /// An Arc project/site (index into `snap.arc`): opens it in the browser.
+    Arc(u32),
 }
 
 pub struct Entry {
@@ -380,8 +384,10 @@ pub struct Derived {
 /// One "Do next" row, display-ready.
 pub struct DoRow {
     pub item: daily_core::rank::DoItem,
-    /// Where a click goes (None: no page for it yet, e.g. Arc before its view lands).
+    /// Where a click goes (an item page), or else
     pub sel: Option<super::Sel>,
+    /// the link a click opens (Arc items).
+    pub url: Option<String>,
     /// "12m ago", "in 10 min", "Due Fri 11 Dec".
     pub when: String,
 }
@@ -393,7 +399,7 @@ fn do_rows(snap: &Snapshot, now: DateTime<Local>) -> Vec<DoRow> {
     let event_ids: Vec<&str> = snap.events.iter().map(|e| e.id.as_str()).collect();
     let pr_ids: Vec<&str> = snap.pull_requests.iter().map(|p| p.id.as_str()).collect();
     let issue_ids: Vec<&str> = snap.issues.iter().map(|i| i.id.as_str()).collect();
-    daily_core::rank::do_next(snap, now.with_timezone(&chrono::Utc))
+    daily_core::rank::do_next(snap, &now)
         .into_iter()
         .map(|item| {
             let at = item.at.map(|t| t.with_timezone(&Local));
@@ -433,9 +439,18 @@ fn do_rows(snap: &Snapshot, now: DateTime<Local>) -> Vec<DoRow> {
                     }),
                 ),
             };
+            let url = match item.kind {
+                DoKind::Arc => snap
+                    .arc
+                    .iter()
+                    .find(|a| a.id == item.id)
+                    .map(|a| a.url.clone()),
+                _ => None,
+            };
             DoRow {
                 item,
                 sel,
+                url,
                 when: when.unwrap_or_default(),
             }
         })
@@ -691,6 +706,28 @@ impl Derived {
                 Group::Github,
                 x.title.clone(),
                 format!("{}#{}", x.repo, x.number),
+                "",
+            ));
+        }
+        for (i, a) in snap.arc.iter().enumerate() {
+            let kind = match a.kind {
+                daily_core::ArcKind::Project => "Project",
+                daily_core::ArcKind::Site => "Site",
+            };
+            let sub = [
+                Some(kind),
+                a.phase.as_deref().or(a.status.as_deref()),
+                a.owner.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            palette.push(Entry::new(
+                Target::Arc(i as u32),
+                Group::Arc,
+                a.name.clone(),
+                sub,
                 "",
             ));
         }

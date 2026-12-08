@@ -83,6 +83,14 @@ fn decode_snapshot(s: &mut Snapshot) {
     for i in &mut s.issues {
         fix(&mut i.title);
     }
+    for a in &mut s.arc {
+        fix(&mut a.name);
+        fix_opt(&mut a.status);
+        fix_opt(&mut a.phase);
+        fix_opt(&mut a.next_step);
+        fix_opt(&mut a.owner);
+        fix_opt(&mut a.site);
+    }
     for i in &mut s.insights {
         fix(&mut i.why);
         fix_opt(&mut i.draft);
@@ -250,6 +258,8 @@ pub enum Message {
     Select(Sel),
     /// "Fix" on a Do-next item: hand it to the user's agent.
     Fix(daily_core::rank::DoKind, String),
+    /// Click on a Do-next row (index into `derived.do_next`).
+    DoOpen(usize),
     /// Go to the item's page and select it.
     Show(Sel),
     Open(Sel),
@@ -621,6 +631,12 @@ impl App {
                 self.page = Page::Github;
                 self.select(Sel::Issue(i))
             }
+            Target::Arc(i) => {
+                if let Some(a) = self.snap.arc.get(i as usize) {
+                    jobs::open_url(&a.url);
+                }
+                Task::none()
+            }
         }
     }
 
@@ -819,6 +835,17 @@ impl App {
             }
 
             Message::Select(s) => return self.select(s),
+            Message::DoOpen(n) => {
+                let Some(r) = self.derived.do_next.get(n) else {
+                    return Task::none();
+                };
+                if let Some(s) = r.sel {
+                    return self.update(Message::Show(s));
+                }
+                if let Some(u) = &r.url {
+                    jobs::open_url(u);
+                }
+            }
             Message::Fix(kind, id) => {
                 // Until the agent webhook lands (daily-link), Fix opens the
                 // "Let AI fix it" sheet on the item.

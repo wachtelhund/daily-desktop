@@ -7,7 +7,7 @@
 //! ingest) enter through [`arc_entry`] and are merged with [`rank`].
 
 use crate::{Attendance, CiState, ItemRef, MailItem, PrRole, Priority, Snapshot, Timestamp};
-use chrono::Duration;
+use chrono::{DateTime, Duration, TimeZone, Utc};
 
 /// Where an entry comes from. `wire()` is the webhook `item.type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -200,10 +200,12 @@ pub fn arc_entry(
     name: &str,
     next_step: Option<&str>,
     due: Option<Timestamp>,
-    now: Timestamp,
+    now: &DateTime<impl TimeZone>,
 ) -> Option<DoItem> {
     let due = due?;
-    let days = (due - now).num_hours().div_euclid(24);
+    // Calendar days in the user's time zone, not hours: an item due today
+    // (all-day = local midnight) is not overdue.
+    let days = (due.with_timezone(&now.timezone()).date_naive() - now.date_naive()).num_days();
     let (score, when) = match days {
         ..0 => (92, format!("Overdue by {} d", -days)),
         0 => (88, "Due today".to_owned()),
@@ -239,15 +241,37 @@ pub fn rank(mut items: Vec<DoItem>) -> Vec<DoItem> {
 }
 
 /// The ranked "Do next" list for a snapshot (Arc: add [`arc_entry`]s and call [`rank`]).
-pub fn candidates(snap: &Snapshot, now: Timestamp) -> Vec<DoItem> {
+/// `now` carries the user's time zone (calendar-day comparisons).
+pub fn candidates<Tz: TimeZone>(snap: &Snapshot, local: &DateTime<Tz>) -> Vec<DoItem> {
+    let now = local.with_timezone(&Utc);
     let mut out = Vec::new();
     mail_entries(snap, now, &mut out);
     event_entries(snap, now, &mut out);
     github_entries(snap, now, &mut out);
+    for a in &snap.arc {
+        if arc_finished(a.status.as_deref()) {
+            continue;
+        }
+        out.extend(arc_entry(
+            &a.id,
+            &a.name,
+            a.next_step.as_deref(),
+            a.due,
+            local,
+        ));
+    }
     out
 }
 
-pub fn do_next(snap: &Snapshot, now: Timestamp) -> Vec<DoItem> {
+/// Free-text Arc status that means nothing is left to do.
+fn arc_finished(status: Option<&str>) -> bool {
+    let s = status.unwrap_or_default().to_ascii_lowercase();
+    ["done", "closed", "complete", "cancel", "archived"]
+        .iter()
+        .any(|w| s.contains(w))
+}
+
+pub fn do_next<Tz: TimeZone>(snap: &Snapshot, now: &DateTime<Tz>) -> Vec<DoItem> {
     rank(candidates(snap, now))
 }
 
@@ -343,7 +367,7 @@ mod tests {
             pr("p-mine-red", PrRole::Authored, CiState::Failing),
             pr("p-mine-green", PrRole::Authored, CiState::Passing),
         ];
-        let d = do_next(&s, now());
+        let d = do_next(&s, &now());
         assert_eq!(
             ids(&d),
             [
@@ -381,7 +405,7 @@ mod tests {
             draft: None,
             created: now(),
         }];
-        assert!(do_next(&s, now()).is_empty());
+        assert!(do_next(&s, &now()).is_empty());
     }
 
     #[test]
@@ -397,33 +421,74 @@ mod tests {
             updated: now(),
         };
         s.issues = vec![issue("i-chore", "chore"), issue("i-bug", "bug")];
-        assert_eq!(ids(&do_next(&s, now())), ["i-bug", "i-chore"]);
+        assert_eq!(ids(&do_next(&s, &now())), ["i-bug", "i-chore"]);
     }
 
     #[test]
     fn arc_due_dates_merge_into_the_ranking() {
         let mut s = Snapshot::default();
         s.pull_requests = vec![pr("p-review", PrRole::ReviewRequested, CiState::Passing)];
-        let mut v = candidates(&s, now());
+        let mut v = candidates(&s, &now());
         v.extend(arc_entry(
             "a-over",
             "Site Lund",
             Some("Sign off install"),
             Some(now() - Duration::days(2)),
-            now(),
+            &now(),
         ));
         v.extend(arc_entry(
             "a-far",
             "Site Malmo",
             None,
             Some(now() + Duration::days(30)),
-            now(),
+            &now(),
         ));
-        v.extend(arc_entry("a-nodue", "Site Ystad", None, None, now()));
+        v.extend(arc_entry("a-nodue", "Site Ystad", None, None, &now()));
         let d = rank(v);
         assert_eq!(ids(&d), ["a-over", "p-review"]);
         assert_eq!(d[0].why, "Overdue by 2 d: Sign off install");
         assert_eq!(d[0].kind.wire(), "arc");
+    }
+
+    #[test]
+    fn snapshot_arc_items_rank_by_calendar_day_and_skip_finished() {
+        let arc = |id: &str, status: Option<&str>, due: Timestamp| crate::ArcItem {
+            id: id.into(),
+            kind: crate::ArcKind::Site,
+            name: id.into(),
+            status: status.map(Into::into),
+            phase: None,
+            next_step: None,
+            due: Some(due),
+            due_all_day: true,
+            owner: None,
+            site: None,
+            updated_at: None,
+            url: "https://arc.example.invalid/sites/1".into(),
+        };
+        let midnight = |d: i64| {
+            chrono::Utc.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap() + Duration::days(d)
+        };
+        let mut s = Snapshot::default();
+        s.arc = vec![
+            arc("a-today", Some("Installing"), midnight(0)),
+            arc("a-done", Some("Done"), midnight(-1)),
+            arc("a-tomorrow", None, midnight(1)),
+        ];
+        let d = do_next(&s, &now());
+        assert_eq!(ids(&d), ["a-today", "a-tomorrow"]);
+        assert_eq!(d[0].why, "Due today");
+        assert_eq!(d[1].why, "Due tomorrow");
+    }
+
+    #[test]
+    fn all_day_due_is_local_midnight() {
+        // UTC+1: local midnight on 8 Dec is 23:00 UTC on 7 Dec.
+        let tz = chrono::FixedOffset::east_opt(3600).unwrap();
+        let local_now = tz.with_ymd_and_hms(2026, 12, 8, 9, 41, 0).unwrap();
+        let due = tz.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap().with_timezone(&Utc);
+        let e = arc_entry("a", "Site", None, Some(due), &local_now).unwrap();
+        assert_eq!(e.why, "Due today");
     }
 
     #[test]
@@ -441,9 +506,9 @@ mod tests {
                 )
             })
             .collect();
-        let d = do_next(&s, now());
+        let d = do_next(&s, &now());
         assert_eq!(d.len(), MAX);
         assert_eq!(d[0].id, "m00", "ties break by id");
-        assert_eq!(do_next(&s, now()), d);
+        assert_eq!(do_next(&s, &now()), d);
     }
 }
