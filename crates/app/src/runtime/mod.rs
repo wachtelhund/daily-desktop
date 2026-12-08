@@ -178,6 +178,18 @@ pub fn start() -> Handles {
         });
     }
     if !bench {
+        // Requests to the user's agent: outbox delivery over the signed webhook.
+        let bus = bus_tx.clone();
+        let changes = changes.clone();
+        spawn("daily-agent", move || {
+            if let Ok(store) = open_store(&changes) {
+                crate::agent::run(store, &|e| {
+                    let _ = bus.send(Bus::Sync(e));
+                });
+            }
+        });
+    }
+    if !bench {
         // Pushes written by another process (see watch.rs); its own connection, no hub.
         let bus = bus_tx.clone();
         spawn("daily-watch", move || {

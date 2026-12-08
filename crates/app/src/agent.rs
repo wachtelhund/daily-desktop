@@ -1,0 +1,935 @@
+//! The user's agent: Daily's AI features (reply drafts, "Fix", "Let AI fix it", ask) and
+//! read/unread sync go to the user's own agent over a signed webhook. Owner: dd-link.
+//!
+//! App API (for the views):
+//! - [`request`] queues a request in the persistent outbox and returns its `request_id`;
+//! - [`mark`] queues read/unread marks (coalesced, last wins, sent in batches every ~5 s);
+//! - [`pending`] tells where a request is (queued, delivered, retrying, answered) and carries
+//!   the agent's result once `daily ingest agent` delivered it;
+//! - [`agent_name`] / [`configured`] for "<agent_name> is drafting…" and "Connect your agent".
+//!
+//! Live updates arrive on the bus as `SyncEvent::AgentRequest` (delivery state) and
+//! `SyncEvent::AgentResult` (the answer, merged over earlier pushes).
+//!
+//! The worker thread ([`run`]) delivers due requests: HTTPS POST with the signature header
+//! (`daily_agentlink::webhook`), 2xx = delivered, otherwise exponential backoff capped at
+//! 5 minutes. Without `~/.daily/agent.json` requests wait (state `not_configured`) and go out
+//! as soon as it appears. The URL and the secret never reach logs, errors or argv.
+
+// The request API is called by the views (mail reader, Fix cards, AI panel) on the UI branches.
+#![allow(
+    dead_code,
+    reason = "app API for the views; used once the UI branches land"
+)]
+
+use chrono::{DateTime, Utc};
+use daily_agentlink::webhook::{self, AgentConfig, RequestBody, Secret};
+use daily_core::{
+    AgentDelivery, AgentItem, AgentItemType, AgentKind, AgentResult, Error, Result, SyncEvent,
+};
+use daily_store::{OutboxEntry, Store};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+/// Marks are sent at most this often (seconds).
+pub const MARK_FLUSH_SECS: i64 = 5;
+/// A mark waits this long for more marks before a flush (seconds).
+const MARK_SETTLE_SECS: i64 = 1;
+/// First retry delay; doubles per failed attempt up to [`MAX_BACKOFF_SECS`].
+const FIRST_BACKOFF_SECS: i64 = 5;
+pub const MAX_BACKOFF_SECS: i64 = 300;
+/// Delivered requests are kept this long (for `pending` and status), then pruned.
+const KEEP_DELIVERED_SECS: i64 = 7 * 24 * 3600;
+
+/// A request the views make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// A free question, or "Let AI fix it" from the AI panel.
+    Ask {
+        prompt: String,
+        item: Option<AgentItem>,
+    },
+    /// Draft a reply to a mail (optionally following what the user typed).
+    DraftReply {
+        mail_id: String,
+        thread_id: Option<String>,
+        instruction: Option<String>,
+    },
+    /// "Fix" on any item: the agent answers with a proposal.
+    Fix {
+        item: AgentItem,
+        prompt: Option<String>,
+    },
+    /// Approve one action of a proposal (`request_id` = the fix request).
+    Approve {
+        request_id: String,
+        action_id: String,
+        edited_text: Option<String>,
+    },
+    /// Dismiss a proposal (`action_id: None`) or one action.
+    Dismiss {
+        request_id: String,
+        action_id: Option<String>,
+    },
+}
+
+impl Request {
+    pub fn kind(&self) -> AgentKind {
+        match self {
+            Self::Ask { .. } => AgentKind::Ask,
+            Self::DraftReply { .. } => AgentKind::DraftReply,
+            Self::Fix { .. } => AgentKind::Fix,
+            Self::Approve { .. } => AgentKind::Approve,
+            Self::Dismiss { .. } => AgentKind::Dismiss,
+        }
+    }
+
+    fn body(self, request_id: String) -> RequestBody {
+        let mut b = RequestBody::new(request_id, self.kind());
+        match self {
+            Self::Ask { prompt, item } => {
+                b.prompt = Some(prompt);
+                b.item = item;
+            }
+            Self::DraftReply {
+                mail_id,
+                thread_id,
+                instruction,
+            } => {
+                b.mail_id = Some(mail_id);
+                b.thread_id = thread_id;
+                b.instruction = instruction.filter(|i| !i.trim().is_empty());
+            }
+            Self::Fix { item, prompt } => {
+                b.item = Some(item);
+                b.prompt = prompt.filter(|p| !p.trim().is_empty());
+            }
+            Self::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            } => {
+                b.approve = Some(webhook::Approve {
+                    request_id,
+                    action_id,
+                    edited_text,
+                });
+            }
+            Self::Dismiss {
+                request_id,
+                action_id,
+            } => {
+                b.dismiss = Some(webhook::Dismiss {
+                    request_id,
+                    action_id,
+                });
+            }
+        }
+        b
+    }
+}
+
+/// Where a request is, and the agent's answer once it arrived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub request_id: String,
+    pub kind: AgentKind,
+    pub created_at: DateTime<Utc>,
+    pub delivery: AgentDelivery,
+    pub result: Option<AgentResult>,
+}
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+/// `~/.daily` (or `DAILY_HOME`).
+pub fn dir() -> PathBuf {
+    daily_agentlink::setup_dir()
+}
+
+/// The agent config, if present and valid.
+pub fn config() -> Option<AgentConfig> {
+    webhook::load_config(&dir()).ok().flatten()
+}
+
+/// Is an agent configured? (Otherwise the views show "Connect your agent".)
+pub fn configured() -> bool {
+    config().is_some()
+}
+
+/// The agent's display name ("your agent" when not set).
+pub fn agent_name() -> String {
+    config().map_or_else(
+        || webhook::DEFAULT_AGENT_NAME.to_owned(),
+        |c| c.agent_name().to_owned(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The API the views call
+// ---------------------------------------------------------------------------
+
+static WAKE: OnceLock<Mutex<Option<Sender<()>>>> = OnceLock::new();
+
+/// Nudge the worker (a new request, or a mark to flush).
+fn wake() {
+    if let Some(m) = WAKE.get()
+        && let Ok(g) = m.lock()
+        && let Some(tx) = g.as_ref()
+    {
+        let _ = tx.send(());
+    }
+}
+
+fn open() -> Result<Store> {
+    Store::open(&daily_store::default_path())
+}
+
+/// Queue a request for the agent; returns its `request_id` at once (delivery is async).
+pub fn request(req: Request) -> Result<String> {
+    let id = request_in(&open()?, req, Utc::now())?;
+    wake();
+    Ok(id)
+}
+
+/// Queue read (`true`) or unread marks. Coalesced per mail (last wins) and sent in batches.
+pub fn mark(mail_ids: &[String], read: bool) -> Result<()> {
+    mark_in(&open()?, mail_ids, read, Utc::now())?;
+    wake();
+    Ok(())
+}
+
+/// Where a request is, with the result when it arrived. `None` for unknown ids.
+pub fn pending(request_id: &str) -> Option<Pending> {
+    pending_in(&open().ok()?, request_id, configured())
+}
+
+pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<String> {
+    let id = webhook::new_request_id()?;
+    let kind = req.kind();
+    let body = req.body(id.clone());
+    body.validate()?;
+    store.outbox_push(&OutboxEntry {
+        request_id: id.clone(),
+        kind: kind.as_str().to_owned(),
+        body: String::from_utf8(body.to_bytes()?).map_err(|e| Error::Parse(e.to_string()))?,
+        created_at: now.timestamp(),
+        attempts: 0,
+        next_attempt_at: now.timestamp(),
+        delivered_at: None,
+        last_error: None,
+    })?;
+    Ok(id)
+}
+
+pub fn mark_in(store: &Store, mail_ids: &[String], read: bool, now: DateTime<Utc>) -> Result<()> {
+    for id in mail_ids.iter().filter(|i| !i.is_empty()) {
+        store.queue_mark(id, read, now.timestamp())?;
+    }
+    Ok(())
+}
+
+fn ts(t: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(t, 0).unwrap_or_default()
+}
+
+fn kind_of(e: &OutboxEntry) -> Option<AgentKind> {
+    AgentKind::ALL.into_iter().find(|k| k.as_str() == e.kind)
+}
+
+fn delivery_of(e: &OutboxEntry, configured: bool) -> AgentDelivery {
+    match (e.delivered_at, &e.last_error) {
+        (Some(_), _) => AgentDelivery::Delivered,
+        (None, Some(err)) if e.attempts > 0 => AgentDelivery::Retrying {
+            attempts: e.attempts,
+            next_attempt: ts(e.next_attempt_at),
+            error: err.clone(),
+        },
+        _ if !configured => AgentDelivery::NotConfigured,
+        _ => AgentDelivery::Queued,
+    }
+}
+
+pub fn pending_in(store: &Store, request_id: &str, configured: bool) -> Option<Pending> {
+    let e = store.outbox_get(request_id).ok()??;
+    let result: Option<AgentResult> = store
+        .agent_result(request_id)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok());
+    let delivery = match &result {
+        Some(r) if r.status.is_final() => AgentDelivery::Answered,
+        _ => delivery_of(&e, configured),
+    };
+    Some(Pending {
+        request_id: e.request_id.clone(),
+        kind: kind_of(&e)?,
+        created_at: ts(e.created_at),
+        delivery,
+        result,
+    })
+}
+
+/// The item a sent request was about (`item`, or the mail of a draft request).
+pub fn item_of(e: &OutboxEntry) -> Option<AgentItem> {
+    let b: RequestBody = serde_json::from_str(&e.body).ok()?;
+    b.item.or_else(|| {
+        b.mail_id.map(|id| AgentItem {
+            kind: AgentItemType::Mail,
+            id,
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Delivery
+// ---------------------------------------------------------------------------
+
+/// Sends one signed body; `Ok(http status)` or `Err(reason)` (never the URL).
+pub type SendFn =
+    dyn Fn(&AgentConfig, &[u8], &str) -> std::result::Result<u16, String> + Send + Sync;
+
+/// POST through the system curl. The URL and headers go in a curl config on stdin and the body
+/// in a private temp file, so neither shows up in the process list.
+pub fn curl_send(
+    cfg: &AgentConfig,
+    body: &[u8],
+    signature: &str,
+) -> std::result::Result<u16, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::{Command, Stdio};
+    let tmp = dir().join(format!(
+        "agent-out-{}-{}.json",
+        std::process::id(),
+        webhook::new_request_id().map_err(|e| e.to_string())?
+    ));
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(body)
+    };
+    write().map_err(|e| format!("could not stage the request: {}", e.kind()))?;
+    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let config = format!(
+        "url = \"{}\"\nheader = \"Content-Type: application/json\"\nheader = \"X-Daily-Signature: {}\"\ndata-binary = \"@{}\"\n",
+        q(&cfg.webhook_url),
+        q(signature),
+        q(&tmp.to_string_lossy())
+    );
+    let proto = if cfg.is_loopback_http() {
+        "=http,https"
+    } else {
+        "=https"
+    };
+    let out = Command::new("/usr/bin/curl")
+        .args([
+            "-sS",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--max-time",
+            "20",
+            "--connect-timeout",
+            "8",
+            "--proto",
+            proto,
+            "--proto-redir",
+            "=https",
+            "-X",
+            "POST",
+            "-K",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .and_then(|mut c| {
+            if let Some(mut stdin) = c.stdin.take() {
+                stdin.write_all(config.as_bytes())?;
+            }
+            c.wait_with_output()
+        });
+    let _ = std::fs::remove_file(&tmp);
+    let out = out.map_err(|e| format!("could not run curl: {}", e.kind()))?;
+    let code: u16 = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    if code == 0 {
+        return Err(format!(
+            "could not reach the webhook (curl exit {})",
+            out.status.code().unwrap_or(-1)
+        ));
+    }
+    Ok(code)
+}
+
+fn backoff(attempts: u32) -> i64 {
+    let n = attempts.saturating_sub(1).min(16);
+    (FIRST_BACKOFF_SECS << n).min(MAX_BACKOFF_SECS)
+}
+
+/// The delivery loop's state (one per app).
+pub struct Worker {
+    send: Box<SendFn>,
+    last_flush: i64,
+    /// Requests already reported as waiting for a config (reported once).
+    told_unconfigured: HashSet<String>,
+}
+
+impl Worker {
+    pub fn new(send: Box<SendFn>) -> Self {
+        Self {
+            send,
+            last_flush: 0,
+            told_unconfigured: HashSet::new(),
+        }
+    }
+
+    /// Turn queued marks into mark_read / mark_unread requests (500 ids each).
+    fn flush_marks(&mut self, store: &mut Store, now: i64, emit: &dyn Fn(SyncEvent)) -> Result<()> {
+        let Some(since) = store.marks_since()? else {
+            return Ok(());
+        };
+        if now - self.last_flush < MARK_FLUSH_SECS || now - since < MARK_SETTLE_SECS {
+            return Ok(());
+        }
+        let entries = store.take_marks(|marks| {
+            let mut out = Vec::new();
+            for (read, kind) in [(true, AgentKind::MarkRead), (false, AgentKind::MarkUnread)] {
+                let ids: Vec<String> = marks
+                    .iter()
+                    .filter(|(_, r)| *r == read)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for chunk in ids.chunks(webhook::MAX_MARK_IDS) {
+                    let id = webhook::new_request_id()?;
+                    let mut b = RequestBody::new(id.clone(), kind);
+                    b.mail_ids = chunk.to_vec();
+                    b.validate()?;
+                    out.push(OutboxEntry {
+                        request_id: id,
+                        kind: kind.as_str().to_owned(),
+                        body: String::from_utf8(b.to_bytes()?)
+                            .map_err(|e| Error::Parse(e.to_string()))?,
+                        created_at: now,
+                        attempts: 0,
+                        next_attempt_at: now,
+                        delivered_at: None,
+                        last_error: None,
+                    });
+                }
+            }
+            Ok(out)
+        })?;
+        self.last_flush = now;
+        for e in entries {
+            if let Some(kind) = kind_of(&e) {
+                emit(SyncEvent::AgentRequest {
+                    request_id: e.request_id,
+                    kind,
+                    state: AgentDelivery::Queued,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// One round: flush marks, deliver what is due. Returns how long to sleep at most.
+    pub fn step(
+        &mut self,
+        store: &mut Store,
+        cfg: Option<&AgentConfig>,
+        secret_dir: &Path,
+        now: DateTime<Utc>,
+        emit: &dyn Fn(SyncEvent),
+    ) -> Result<Duration> {
+        let t = now.timestamp();
+        self.flush_marks(store, t, emit)?;
+        let due = store.outbox_due(t, 25)?;
+        let Some(cfg) = cfg else {
+            for e in &due {
+                if self.told_unconfigured.insert(e.request_id.clone())
+                    && let Some(kind) = kind_of(e)
+                {
+                    emit(SyncEvent::AgentRequest {
+                        request_id: e.request_id.clone(),
+                        kind,
+                        state: AgentDelivery::NotConfigured,
+                    });
+                }
+            }
+            return Ok(Duration::from_secs(5));
+        };
+        if !due.is_empty() {
+            let secret: Secret = webhook::load_or_create_secret(secret_dir)?;
+            for e in due {
+                let Some(kind) = kind_of(&e) else { continue };
+                let sig = secret.signature(Utc::now().timestamp(), e.body.as_bytes());
+                let outcome = (self.send)(cfg, e.body.as_bytes(), &sig);
+                let now = Utc::now().timestamp();
+                match outcome {
+                    Ok(code) if (200..300).contains(&code) => {
+                        store.outbox_delivered(&e.request_id, now)?;
+                        emit(SyncEvent::AgentRequest {
+                            request_id: e.request_id,
+                            kind,
+                            state: AgentDelivery::Delivered,
+                        });
+                    }
+                    other => {
+                        let error = match other {
+                            Ok(code) => format!("the webhook answered HTTP {code}"),
+                            Err(e) => e,
+                        };
+                        let next = now + backoff(e.attempts + 1);
+                        let attempts = store.outbox_failed(&e.request_id, next, &error)?;
+                        emit(SyncEvent::AgentRequest {
+                            request_id: e.request_id,
+                            kind,
+                            state: AgentDelivery::Retrying {
+                                attempts,
+                                next_attempt: ts(next),
+                                error,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        store.outbox_prune(t - KEEP_DELIVERED_SECS)?;
+        let mut wait = 30;
+        if let Some(next) = store.outbox_next_due()? {
+            wait = wait.min((next - Utc::now().timestamp()).max(0));
+        }
+        if store.marks_since()?.is_some() {
+            wait = wait.min((self.last_flush + MARK_FLUSH_SECS - t).max(MARK_SETTLE_SECS));
+        }
+        Ok(Duration::from_millis((wait as u64 * 1000).max(200)))
+    }
+}
+
+/// The worker thread: runs for the app's lifetime.
+pub fn run(mut store: Store, emit: &dyn Fn(SyncEvent)) {
+    let (tx, rx): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
+    if let Ok(mut g) = WAKE.get_or_init(|| Mutex::new(None)).lock() {
+        *g = Some(tx);
+    }
+    let mut worker = Worker::new(Box::new(curl_send));
+    let mut was_configured = false;
+    loop {
+        let cfg = config();
+        if cfg.is_some() && !was_configured {
+            // An agent was just connected: what waited goes out now.
+            let _ = store.outbox_retry_all(Utc::now().timestamp());
+        }
+        was_configured = cfg.is_some();
+        let wait = worker
+            .step(&mut store, cfg.as_ref(), &dir(), Utc::now(), emit)
+            .unwrap_or(Duration::from_secs(10));
+        let _ = rx.recv_timeout(wait);
+    }
+}
+
+/// `daily agent test`: send one signed `ask` ping now and report the HTTP result. The entry is
+/// parked out of the app worker's reach first, so it is sent exactly once (by this call).
+pub fn test_delivery(store: &Store) -> Result<Value> {
+    let Some(cfg) = webhook::load_config(&dir())? else {
+        return Ok(json!({
+            "delivered": false,
+            "error": "no agent configured: write ~/.daily/agent.json with {\"webhook_url\": \"https://...\"}",
+        }));
+    };
+    let now = Utc::now();
+    let id = request_in(
+        store,
+        Request::Ask {
+            prompt: "Daily connection test: no action needed. Answer with `daily ingest agent` (status ok) to confirm the round trip.".into(),
+            item: None,
+        },
+        now,
+    )?;
+    let parked = now.timestamp() + 3600;
+    store.outbox_failed(&id, parked, "connection test")?;
+    let e = store
+        .outbox_get(&id)?
+        .ok_or_else(|| Error::Storage("test request vanished".into()))?;
+    let secret = webhook::load_or_create_secret(&dir())?;
+    let sig = secret.signature(Utc::now().timestamp(), e.body.as_bytes());
+    Ok(match curl_send(&cfg, e.body.as_bytes(), &sig) {
+        Ok(code) if (200..300).contains(&code) => {
+            store.outbox_delivered(&id, Utc::now().timestamp())?;
+            json!({ "delivered": true, "http": code, "request_id": id })
+        }
+        Ok(code) => json!({ "delivered": false, "http": code, "request_id": id,
+                            "error": format!("the webhook answered HTTP {code}") }),
+        Err(err) => json!({ "delivered": false, "request_id": id, "error": err }),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Status (`daily agent status|outbox`): counts and presence only
+// ---------------------------------------------------------------------------
+
+pub fn status_json(store: &Store) -> Result<Value> {
+    let d = dir();
+    let cfg = webhook::load_config(&d);
+    let c = store.outbox_counts()?;
+    Ok(json!({
+        "configured": matches!(cfg, Ok(Some(_))),
+        "config": match &cfg {
+            Ok(Some(_)) => "present".to_owned(),
+            Ok(None) => "missing: write ~/.daily/agent.json with {\"webhook_url\": \"https://...\"}".to_owned(),
+            Err(e) => format!("invalid: {e}"),
+        },
+        "agent_name": cfg.ok().flatten().map_or_else(|| webhook::DEFAULT_AGENT_NAME.to_owned(), |c| c.agent_name().to_owned()),
+        "secret": if webhook::secret_present(&d) { "present" } else { "not created yet (created on first delivery)" },
+        "outbox": outbox_json(&c),
+        "last_delivery": c.last_delivery.map(ts),
+    }))
+}
+
+pub fn outbox_json(c: &daily_store::OutboxCounts) -> Value {
+    json!({
+        "pending": c.pending,
+        "retrying": c.retrying,
+        "delivered": c.delivered,
+        "marks_waiting": c.marks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    fn temp_dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "daily-agent-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// `(signature header, body)` of each request the mock received.
+    type Received = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// A localhost webhook: answers each request with the next status in `codes`.
+    struct Mock {
+        url: String,
+        got: Received,
+    }
+
+    fn mock(codes: Vec<u16>) -> Mock {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/hook", l.local_addr().unwrap().port());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        std::thread::spawn(move || {
+            for code in codes {
+                let Ok((mut s, _)) = l.accept() else { return };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut len, mut sig) = (0usize, String::new());
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    let l = line.trim_end();
+                    if l.is_empty() {
+                        break;
+                    }
+                    let lower = l.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if lower.starts_with("x-daily-signature:") {
+                        sig = l["x-daily-signature:".len()..].trim().to_owned();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                g.lock().unwrap().push((sig, body));
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        Mock { url, got }
+    }
+
+    fn cfg(url: &str) -> AgentConfig {
+        AgentConfig {
+            webhook_url: url.into(),
+            agent_name: Some("Ada".into()),
+        }
+    }
+
+    fn fix() -> Request {
+        Request::Fix {
+            item: AgentItem {
+                kind: AgentItemType::Pr,
+                id: "pr-1".into(),
+            },
+            prompt: None,
+        }
+    }
+
+    #[test]
+    fn requests_are_signed_delivered_and_answered() {
+        let d = temp_dir();
+        let m = mock(vec![200]);
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let now = Utc::now();
+        let id = request_in(&store, fix(), now).unwrap();
+        assert_eq!(
+            pending_in(&store, &id, true).unwrap().delivery,
+            AgentDelivery::Queued
+        );
+
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut w = Worker::new(Box::new(curl_send));
+        w.step(&mut store, Some(&cfg(&m.url)), &d, now, &|e| {
+            events.borrow_mut().push(e)
+        })
+        .unwrap();
+        let got = m.got.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        let (sig, body) = &got[0];
+        let secret = webhook::load_or_create_secret(&d).unwrap();
+        assert!(
+            secret.verify(sig, body),
+            "signature verifies with the secret file"
+        );
+        let v: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(v["kind"], "fix");
+        assert_eq!(v["request_id"], id.as_str());
+        assert_eq!(v["item"], json!({"type": "pr", "id": "pr-1"}));
+        assert!(matches!(
+            &events.borrow()[0],
+            SyncEvent::AgentRequest {
+                state: AgentDelivery::Delivered,
+                ..
+            }
+        ));
+        assert_eq!(
+            pending_in(&store, &id, true).unwrap().delivery,
+            AgentDelivery::Delivered
+        );
+
+        // The agent answers via `daily ingest agent`.
+        let mut ans = daily_agentlink::ingest::sample_agent();
+        ans["items"][0]["request_id"] = json!(id);
+        let ev = std::cell::RefCell::new(Vec::new());
+        let out = crate::ingest::ingest_agent(&store, &ans, &|e| ev.borrow_mut().push(e)).unwrap();
+        assert_eq!(out["new"], 1);
+        let p = pending_in(&store, &id, true).unwrap();
+        assert_eq!(p.delivery, AgentDelivery::Answered);
+        let r = p.result.unwrap();
+        assert_eq!(r.proposal.unwrap().actions.len(), 1);
+        assert_eq!(r.item.unwrap().id, "pr-1");
+        assert!(matches!(&ev.borrow()[0], SyncEvent::AgentResult(_)));
+
+        // Unknown request ids are ignored with a warning.
+        ans["items"][0]["request_id"] = json!("not-ours");
+        let out = crate::ingest::ingest_agent(&store, &ans, &|_| {}).unwrap();
+        assert_eq!(out["ignored"], 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn failures_back_off_and_survive_a_restart() {
+        let d = temp_dir();
+        let db = d.join("cache.db");
+        let m = mock(vec![500, 204]);
+        let now = Utc::now();
+        let id = {
+            let mut store = Store::open(&db).unwrap();
+            let id = request_in(&store, fix(), now).unwrap();
+            let mut w = Worker::new(Box::new(curl_send));
+            w.step(&mut store, Some(&cfg(&m.url)), &d, now, &|_| {})
+                .unwrap();
+            match pending_in(&store, &id, true).unwrap().delivery {
+                AgentDelivery::Retrying {
+                    attempts, error, ..
+                } => {
+                    assert_eq!(attempts, 1);
+                    assert!(error.contains("HTTP 500"));
+                    assert!(!error.contains("127.0.0.1"), "errors never carry the URL");
+                }
+                other => panic!("{other:?}"),
+            }
+            id
+        };
+        // "Restart": a new connection and worker; not due yet, then due after the backoff.
+        let mut store = Store::open(&db).unwrap();
+        let mut w = Worker::new(Box::new(curl_send));
+        w.step(&mut store, Some(&cfg(&m.url)), &d, now, &|_| {})
+            .unwrap();
+        assert_eq!(m.got.lock().unwrap().len(), 1);
+        store.outbox_retry_all(Utc::now().timestamp()).unwrap();
+        w.step(&mut store, Some(&cfg(&m.url)), &d, Utc::now(), &|_| {})
+            .unwrap();
+        assert_eq!(
+            pending_in(&store, &id, true).unwrap().delivery,
+            AgentDelivery::Delivered
+        );
+        assert_eq!(backoff(1), 5);
+        assert_eq!(backoff(3), 20);
+        assert_eq!(backoff(30), MAX_BACKOFF_SECS);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn marks_are_coalesced_and_batched() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let t0 = Utc::now();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        mark_in(&store, &ids(&["m1", "m2", "m3"]), true, t0).unwrap();
+        mark_in(&store, &ids(&["m2"]), false, t0).unwrap(); // last wins
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &str| {
+            s.lock()
+                .unwrap()
+                .push(serde_json::from_slice::<Value>(b).unwrap());
+            Ok(200)
+        }));
+        let c = cfg("https://example.invalid/hook");
+        // Not settled yet: nothing goes out.
+        w.step(&mut store, Some(&c), &d, t0, &|_| {}).unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+        let t1 = t0 + chrono::Duration::seconds(MARK_FLUSH_SECS + 1);
+        w.step(&mut store, Some(&c), &d, t1, &|_| {}).unwrap();
+        let v = sent.lock().unwrap().clone();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0]["kind"], "mark_read");
+        assert_eq!(v[0]["mail_ids"], json!(["m1", "m3"]));
+        assert_eq!(v[1]["kind"], "mark_unread");
+        assert_eq!(v[1]["mail_ids"], json!(["m2"]));
+        // Another mark right after a flush waits for the 5 s window.
+        mark_in(&store, &ids(&["m4"]), true, t1).unwrap();
+        w.step(
+            &mut store,
+            Some(&c),
+            &d,
+            t1 + chrono::Duration::seconds(2),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        w.step(
+            &mut store,
+            Some(&c),
+            &d,
+            t1 + chrono::Duration::seconds(6),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn without_a_config_requests_wait() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let id = request_in(
+            &store,
+            Request::Ask {
+                prompt: "What should I do next?".into(),
+                item: None,
+            },
+            Utc::now(),
+        )
+        .unwrap();
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut w = Worker::new(Box::new(|_: &AgentConfig, _: &[u8], _: &str| {
+            panic!("no send")
+        }));
+        for _ in 0..2 {
+            w.step(&mut store, None, &d, Utc::now(), &|e| {
+                events.borrow_mut().push(e)
+            })
+            .unwrap();
+        }
+        assert_eq!(events.borrow().len(), 1, "reported once");
+        assert_eq!(
+            pending_in(&store, &id, false).unwrap().delivery,
+            AgentDelivery::NotConfigured
+        );
+        assert!(
+            !webhook::secret_present(&d),
+            "no secret until the first delivery"
+        );
+        let s = status_json(&store).unwrap();
+        assert_eq!(s["outbox"]["pending"], 1);
+        let text = s.to_string();
+        assert!(!text.contains("webhook_url\":\"http"), "{text}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn approve_and_dismiss_bodies() {
+        let d = temp_dir();
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        let id = request_in(
+            &store,
+            Request::Approve {
+                request_id: "fix-1".into(),
+                action_id: "a1".into(),
+                edited_text: Some("Hi Ada".into()),
+            },
+            Utc::now(),
+        )
+        .unwrap();
+        let e = store.outbox_get(&id).unwrap().unwrap();
+        let v: Value = serde_json::from_str(&e.body).unwrap();
+        assert_eq!(
+            v["approve"],
+            json!({"request_id": "fix-1", "action_id": "a1", "edited_text": "Hi Ada"})
+        );
+        let r = request_in(
+            &store,
+            Request::Dismiss {
+                request_id: "fix-1".into(),
+                action_id: None,
+            },
+            Utc::now(),
+        );
+        assert!(r.is_ok());
+        assert!(
+            request_in(
+                &store,
+                Request::Ask {
+                    prompt: " ".into(),
+                    item: None
+                },
+                Utc::now()
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

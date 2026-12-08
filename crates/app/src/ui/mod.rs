@@ -1209,6 +1209,9 @@ fn trace_bus(e: &SyncEvent) {
         SyncEvent::Mail(v) => ("mail", v.len(), 0),
         SyncEvent::Events(v) => ("events", v.len(), 0),
         SyncEvent::SourceStatus(_) => ("source_status", 1, 0),
+        SyncEvent::ArcUpserted { items, new } => ("arc_upserted", items.len(), new.len()),
+        SyncEvent::AgentResult(_) => ("agent_result", 1, 0),
+        SyncEvent::AgentRequest { .. } => ("agent_request", 1, 0),
         _ => ("other", 0, 0),
     };
     eprintln!(
