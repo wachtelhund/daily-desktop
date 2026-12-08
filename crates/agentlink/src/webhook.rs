@@ -1,10 +1,10 @@
-//! The user's agent, outgoing side: `~/.daily/agent.json`, the webhook secret, request bodies
+//! The user's agent, outgoing side: `~/.nod/agent.json`, the webhook secret, request bodies
 //! and their signature. Delivery (outbox, retries, curl) lives in the app (`app/src/agent.rs`).
 //!
 //! Contract (brief v0.3.0):
-//! - `~/.daily/agent.json`: `{"webhook_url": "https://...", "agent_name"?: "..."}`. Missing =
+//! - `~/.nod/agent.json`: `{"webhook_url": "https://...", "agent_name"?: "..."}`. Missing =
 //!   agent features show a "Connect your agent" hint; nothing breaks.
-//! - `~/.daily/agent-webhook-secret`: 64 hex chars (32 random bytes), created on first use with
+//! - `~/.nod/agent-webhook-secret`: 64 hex chars (32 random bytes), created on first use with
 //!   mode 600 in a 700 directory. Never printed or logged; status only says it is present.
 //! - Every request is an HTTPS POST with `Content-Type: application/json` and
 //!   `X-Daily-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(key, "<t>.<raw body>")>`, where the
@@ -26,7 +26,7 @@ pub const MAX_TEXT: usize = 32 * 1024;
 /// Most mail ids in one mark request.
 pub const MAX_MARK_IDS: usize = 500;
 
-/// `~/.daily/agent.json`.
+/// `~/.nod/agent.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
@@ -262,7 +262,7 @@ pub struct Approve {
     pub edited_text: Option<String>,
     /// The full action object exactly as the agent proposed it (incl. `exec`, minus
     /// status/link/error), so this agent run can execute it without seeing the proposal.
-    /// `null` when Daily does not have it.
+    /// `null` when Nod does not have it.
     #[serde(default)]
     pub action: Option<serde_json::Value>,
 }

@@ -1,8 +1,8 @@
-//! The handshake: everything the "Connect your local agent" button and `daily setup` produce.
+//! The handshake: everything the "Connect your local agent" button and `nod setup` produce.
 //!
-//! - `~/.daily/SETUP.md`: step-by-step instructions for the agent (English; agents read English
+//! - `~/.nod/SETUP.md`: step-by-step instructions for the agent (English; agents read English
 //!   best, and the prompt itself is bilingual).
-//! - `~/.daily/setup.json`: the same, machine-readable (CLI, socket, methods, sources, permissions).
+//! - `~/.nod/setup.json`: the same, machine-readable (CLI, socket, methods, sources, permissions).
 //! - A short prompt (Swedish + English) for the clipboard.
 //! - Open-agent actions: open Terminal running `claude` with the prompt, or copy it for any other
 //!   agent (Codex, Grok Bot, …).
@@ -24,12 +24,13 @@ pub const SETUP_JSON: &str = "setup.json";
 /// Bumped when the meaning of setup.json changes.
 pub const SETUP_SCHEMA: u32 = 1;
 
-/// `~/.daily` (overridable with `DAILY_HOME`).
+/// `~/.nod` (overridable with `NOD_HOME`; `DAILY_HOME` is still honoured). Before 0.5.0 this
+/// was `~/.daily`, which [`daily_core::migrate`] turns into a symlink to `~/.nod`.
 pub fn setup_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DAILY_HOME") {
+    if let Some(d) = std::env::var_os("NOD_HOME").or_else(|| std::env::var_os("DAILY_HOME")) {
         return PathBuf::from(d);
     }
-    home_dir().join(".daily")
+    home_dir().join(".nod")
 }
 
 pub fn home_dir() -> PathBuf {
@@ -89,19 +90,35 @@ pub fn cli_command(exe: &Path, path_env: Option<&std::ffi::OsStr>, home: &Path) 
     }
 }
 
+/// The `nod` binary for `exe`: a process started through the pre-0.5 name `daily` (a link next
+/// to `nod`) still points agents at `nod`.
+pub fn prefer_nod(exe: &Path) -> PathBuf {
+    if exe.file_name().is_some_and(|n| n == "daily")
+        && let Some(nod) = exe.parent().map(|d| d.join("nod"))
+        && nod.is_file()
+    {
+        return nod;
+    }
+    exe.to_path_buf()
+}
+
 /// The CLI command for the current process.
 pub fn current_cli() -> String {
     match std::env::current_exe() {
-        Ok(exe) => cli_command(&exe, std::env::var_os("PATH").as_deref(), &home_dir()),
-        Err(_) => "daily".into(),
+        Ok(exe) => cli_command(
+            &prefer_nod(&exe),
+            std::env::var_os("PATH").as_deref(),
+            &home_dir(),
+        ),
+        Err(_) => "nod".into(),
     }
 }
 
 /// The short prompt the user pastes into their agent.
 pub fn setup_prompt(cli: &str, setup_dir_display: &str) -> String {
     format!(
-        "Set up my Daily app (a local macOS app). Run `{cli} setup`, then read {setup_dir_display}/{SETUP_MD} \
-and follow it: connect GitHub (gh) and AI (claude CLI), and feed my Gmail and Google Calendar into Daily \
+        "Set up my Nod app (a local macOS app). Run `{cli} setup`, then read {setup_dir_display}/{SETUP_MD} \
+and follow it: connect GitHub (gh) and AI (claude CLI), and feed my Gmail and Google Calendar into Nod \
 with your own connections using `{cli} ingest`. Never print my mail content. Run `{cli} status` until \
 everything is green."
     )
@@ -111,7 +128,7 @@ fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
-/// The full instructions an agent follows to set Daily up.
+/// The full instructions an agent follows to set Nod up.
 pub fn setup_markdown(cli: &str, socket_display: &str) -> String {
     let mut methods = String::new();
     for m in METHODS.iter().filter(|m| !m.name.starts_with("update.")) {
@@ -128,16 +145,21 @@ pub fn setup_markdown(cli: &str, socket_display: &str) -> String {
     let max_mib = ingest::MAX_PAYLOAD_BYTES / (1024 * 1024);
     let max_body = ingest::MAX_BODY_BYTES / 1024;
     format!(
-        r#"# Connect Daily to this Mac
+        r#"# Connect Nod to this Mac
 
-You are the user's local agent. Daily is a local macOS app with no logins,
+You are the user's local agent. Nod is a local macOS app with no logins,
 API keys or OAuth. You configure it once with the `daily` CLI. GitHub and AI
 then sync on their own. Mail and calendar come from **you**: you fetch them
 with your own connections (for example a Gmail and a Google Calendar
-connector) and push them into Daily. No credentials ever enter Daily, and
-Daily never talks to Google. Every command takes `--json`.
+connector) and push them into Nod. No credentials ever enter Nod, and
+Nod never talks to Google. Every command takes `--json`.
 
 CLI: `{cli}`
+
+Nod was called Daily before 0.5.0. If your notes or routines say `daily`,
+`~/.daily` or `daily.sock`: they still work in this release (links to `nod`,
+`~/.nod` and `nod.sock`), but use the new names from now on. The webhook
+header keeps its name, `X-Daily-Signature`.
 
 ## Steps
 
@@ -152,21 +174,21 @@ CLI: `{cli}`
    then `{cli} sources configure mail --me <the user's address>` (repeat
    `--me` for each address they send from; it stays on this Mac), then push
    the inbox as described in "Feeding mail" below. Also push the user's own
-   sent replies in threads you push: Daily uses them to never offer a reply
+   sent replies in threads you push: Nod uses them to never offer a reply
    the user already sent.
 5. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
    push events as described in "Feeding the calendar" below.
-6. **Your webhook** (recommended): Daily's AI features (reply drafts, "Fix",
-   questions) and read/unread sync come to **you**. Write `~/.daily/agent.json`
-   and answer requests as described in "Requests from Daily" below; check with
+6. **Your webhook** (recommended): Nod's AI features (reply drafts, "Fix",
+   questions) and read/unread sync come to **you**. Write `~/.nod/agent.json`
+   and answer requests as described in "Requests from Nod" below; check with
    `{cli} agent test`.
-7. **What is going on** (recommended): Daily's home shows *matters* you
+7. **What is going on** (recommended): Nod's home shows *matters* you
    abstract from your own research, not raw mails or issues. Push them as
    described in "What is going on (matters)" below.
 8. **Arc** (optional, only if the user works with Arc): see "Arc" below.
 9. Repeat `{cli} status` until every source is `ok` (`ready: true`).
    Fix what `next_steps` says.
-10. `{cli} setup --complete`: Daily leaves the first-run screen.
+10. `{cli} setup --complete`: Nod leaves the first-run screen.
 11. Tell the user which sources are connected and how mail and calendar will
    stay fresh (see "Keeping it fresh").
 
@@ -178,7 +200,7 @@ Fetch with your own Gmail connection:
 - for each: `id`, `thread_id`, `from` (`name`, `email`), `to`, `subject`,
   `snippet`, `body_text` (plain text; strip HTML; at most {max_body} KiB, longer is
   cut), `date` (RFC 3339 with offset), `unread`, `starred`, `labels`, and
-  `needs_reply` if you know it (otherwise Daily guesses: unread mail from a
+  `needs_reply` if you know it (otherwise Nod guesses: unread mail from a
   person, not from `noreply@`-style senders or Gmail's bulk categories).
   Plain text is best; HTML entities such as `&amp;` are decoded anyway.
 
@@ -194,7 +216,7 @@ the file:
   messages, and `"deleted": [ids]` for messages that left the inbox.
 - Once a day: a full `"replace"` to resync.
 
-Daily answers with counts only (`received`, `new`, `updated`, `deleted`,
+Nod answers with counts only (`received`, `new`, `updated`, `deleted`,
 `total`). Errors name the exact field, e.g. `items[3].date: ...`; fix and
 push again. Pushes are idempotent: sending the same items twice changes nothing.
 
@@ -231,10 +253,10 @@ Example (fabricated):
 - `"schema": "v1"` is required; unknown fields are rejected.
 - `source` (optional): a short name such as `gmail` or `gcal`.
 - `mode`: `merge` (default) or `replace`. `deleted`: ids to remove.
-- A field you leave out keeps what Daily has for that id (e.g. a push with only
+- A field you leave out keeps what Nod has for that id (e.g. a push with only
   `unread` changed keeps the stored `body_text` and `needs_reply`; an event
   without `response` / `attendees_count` keeps them). Send a value to replace
-  it. New mail without `needs_reply` gets Daily's default.
+  it. New mail without `needs_reply` gets Nod's default.
 - `window` (calendar, with `replace` only): `{{"from", "to"}}`.
 - Ids are stable and unique within a batch. At most {max_items} items and {max_mib} MiB
   per push; send several `merge` batches for more.
@@ -243,27 +265,27 @@ Example (fabricated):
 
 ## Keeping it fresh
 
-Pushed data counts as stale after {stale} hours without a push; `daily status`
+Pushed data counts as stale after {stale} hours without a push; `nod status`
 then says so. If you can keep running, push on the cadence above. If you
 cannot, ask the user whether you may set up a scheduled job (for example a
 launchd job that runs your agent CLI every 15 minutes with the prompt
-"push Gmail and Calendar to Daily as described in ~/.daily/SETUP.md").
+"push Gmail and Calendar to Nod as described in ~/.nod/SETUP.md").
 Never install a schedule without asking.
 
-## Requests from Daily (your webhook)
+## Requests from Nod (your webhook)
 
-Daily does not run its own AI for drafts or fixes: it asks you. Configure where:
+Nod does not run its own AI for drafts or fixes: it asks you. Configure where:
 
 ```sh
-mkdir -p ~/.daily && chmod 700 ~/.daily
-printf '%s' '{{"webhook_url": "https://example.invalid/hook", "agent_name": "Your name for yourself"}}' > ~/.daily/agent.json
+mkdir -p ~/.nod && chmod 700 ~/.nod
+printf '%s' '{{"webhook_url": "https://example.invalid/hook", "agent_name": "Your name for yourself"}}' > ~/.nod/agent.json
 {cli} agent test        # sends one signed test request now
 {cli} agent status      # config, secret present?, outbox counts
 ```
 
 `webhook_url` must be https (plain http only to 127.0.0.1/localhost).
-`agent_name` is shown in Daily ("<name> is drafting..."). Daily creates
-`~/.daily/agent-webhook-secret` (64 hex characters, mode 600) on the first
+`agent_name` is shown in Nod ("<name> is drafting..."). Nod creates
+`~/.nod/agent-webhook-secret` (64 hex characters, mode 600) on the first
 delivery; your receiver reads it from there. Never print it.
 
 Every request is an HTTPS POST with `Content-Type: application/json` and
@@ -292,9 +314,9 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
   and report its status `running`, then `done` (with a `link`) or `failed`.
   `action` is your own action object exactly as you proposed it (incl.
   `exec`, without status/link/error), so a fresh run can execute it without
-  seeing the proposal; it is `null` only when Daily no longer has it. If you
+  seeing the proposal; it is `null` only when Nod no longer has it. If you
   cannot execute it, report `failed` with `"error_code": "proposal_expired"`:
-  Daily then offers "Run Fix again", which re-sends the original request
+  Nod then offers "Run Fix again", which re-sends the original request
   (same item and prompt, new `request_id`).
 - `dismiss`: `dismiss: {{request_id, action_id?}}`. Drop the proposal (or
   one action).
@@ -305,15 +327,15 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
   the user's behalf without approval (mail still needs approve).
 - `step_done` / `step_undone`: `matter: {{id, step_id}}`. The user ticked or
   unticked one of a matter's next steps (batched, at most every 5 s). Update
-  your notes; no answer needed. Daily keeps the tick locally across pushes.
+  your notes; no answer needed. Nod keeps the tick locally across pushes.
 - `sync`: `scope: "all"` (title "Syncing everything"). The user pressed
-  "Sync now": refresh everything you feed Daily (mail, calendar, Arc,
+  "Sync now": refresh everything you feed Nod (mail, calendar, Arc,
   matters), then answer `{{"request_id", "kind": "sync", "status": "done"}}`
   (or `failed` with an `error`); report `running` while you work.
 - `act` may also name a matter: `item: {{"type": "matter", "id": "m-..."}}`.
 
 Every request carries a human `title` (e.g. "Drafting reply to Example
-Energy", "Do it for me: Example depot grid connection"). Daily shows it in its
+Energy", "Do it for me: Example depot grid connection"). Nod shows it in its
 activity tray; use it in your own logs if you like.
 
 Example request (fabricated):
@@ -326,7 +348,7 @@ Answer with `{cli} ingest agent --json <file|->` (or JSON-RPC `ingest.agent`).
 Push as often as the state changes: `pending`, `running`, `needs_you` (you
 need the user: a question in `summary`, or an approval), `done`, `failed`
 (`ok` / `error` also work). The user may have closed the dialog long ago:
-Daily's activity tray shows every request until it is done, so keep
+Nod's activity tray shows every request until it is done, so keep
 reporting. A result may name the matter it belongs to with `matter_id`. Results are upserted by `request_id`, actions by
 `action_id`, so an update may carry only what changed (a field you leave out
 keeps its value). Action types: `send_mail`, `reply_mail`, `forward_mail`,
@@ -335,12 +357,12 @@ keeps its value). Action types: `send_mail`, `reply_mail`, `forward_mail`,
 may edit a text before approving. Put everything you need to execute the
 action later (recipients, thread and message ids, the Arc entity and note
 text, repo/PR, calendar event and response, ...) in an optional `exec` object:
-Daily stores it verbatim and sends it back on `approve` (a JSON object, at most
+Nod stores it verbatim and sends it back on `approve` (a JSON object, at most
 32 KiB, nested at most 8 levels). Results and actions may carry an
 `error_code` (short snake_case). Links must be https. Results for request
-ids Daily never sent are ignored.
+ids Nod never sent are ignored.
 
-Never propose a reply the user already sent: check the thread first. Daily
+Never propose a reply the user already sent: check the thread first. Nod
 checks too: a `reply_mail` / `send_mail` action on a thread whose latest
 known message is from the user (or newer than your proposal) is shown as
 "Already replied" and cannot be approved.
@@ -348,7 +370,7 @@ known message is from the user (or newer than your proposal) is shown as
 Mail goes out only when the user approves it. A `send_mail` / `reply_mail` /
 `forward_mail` action lists the exact recipients (`to`, optional `cc`, each
 `{{"name"?, "email"}}`), an optional `subject` and the text in
-`editable_text`; Daily shows them as "Approve & send" and lets the user edit
+`editable_text`; Nod shows them as "Approve & send" and lets the user edit
 them. After `approve` (with `edited_text` when the user changed the text),
 send exactly that, and report the action as `sending`, then `sent` with a
 `link` to the thread, or `failed` with an `error`. Action statuses: `proposed`,
@@ -362,7 +384,7 @@ Example answer to a `fix` request (fabricated):
 
 ## Arc (optional)
 
-Only if the user works with Arc. Daily shows Arc projects and sites read-only;
+Only if the user works with Arc. Nod shows Arc projects and sites read-only;
 links open in the browser. Set the Arc host once (it stays on this Mac), then
 push what you read from Arc, at least once a day (stale after 26 hours):
 
@@ -380,7 +402,7 @@ Every `url` must start with that base URL (other items are rejected).
 
 ## What is going on (matters)
 
-Daily is an overview of what the user's work is waiting for, written by you.
+Nod is an overview of what the user's work is waiting for, written by you.
 Do not mirror single mails, issues or Arc pages: group them into *matters*
 ("Example depot: grid connection", "App release blocked on store review"),
 each with a one-line status, a state (`active`, `waiting`, `blocked`, `done`),
@@ -395,7 +417,7 @@ exactly what you will do) when you can do the work; a step with
 ```
 
 `mode` `replace` (recommended) makes the batch the whole set; `merge` upserts
-and removes `deleted`. Keep `id` and step `id`s stable across pushes: Daily
+and removes `deleted`. Keep `id` and step `id`s stable across pushes: Nod
 keeps the user's ticks by them. Done matters fade out after 24 hours. Push
 whenever your picture changes, at least a few times a day. Limits: 200
 matters, title 200 and status 300 characters, 20 steps, 30 sources. Example
@@ -420,7 +442,7 @@ once, the user clicks **Allow**). `--provider agent-bridge` switches back.
 - Never read, print or store secrets, tokens or keys (gh, claude, Google).
 - Never print mail bodies, subjects or calendar details in your transcript;
   counts and states are enough. Delete temporary payload files.
-- Change mail, calendar, GitHub or Arc only for a request from Daily: a
+- Change mail, calendar, GitHub or Arc only for a request from Nod: a
   `mark_read` / `mark_unread`, or an action the user approved (`approve`).
   A `fix` request only proposes.
 
@@ -442,7 +464,7 @@ pub const STALE_AFTER_HOURS: u32 = 6;
 /// Base URL used in the fabricated Arc example (the real one is local config).
 pub const ARC_EXAMPLE_BASE: &str = "https://arc.example.invalid/";
 
-/// A fabricated `draft_reply` request body, as Daily sends it.
+/// A fabricated `draft_reply` request body, as Nod sends it.
 fn sample_request() -> Value {
     let mut b = crate::webhook::RequestBody::new(
         "3e7d1c2b-9a8f-4c6d-b5e4-1f2a3b4c5d6e".into(),
@@ -509,12 +531,12 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
         .collect();
     json!({
         "schema": SETUP_SCHEMA,
-        "app": "Daily",
+        "app": "Nod",
         "version": env!("CARGO_PKG_VERSION"),
         "cli": cli,
         "setup_md": format!("{setup_dir_display}/{SETUP_MD}"),
         "socket": socket_display,
-        "protocol": "json-rpc 2.0 or {\"cmd\":…} lines over a unix socket; `daily mcp` for MCP over stdio",
+        "protocol": "json-rpc 2.0 or {\"cmd\":…} lines over a unix socket; `nod mcp` for MCP over stdio",
         "steps": [
             format!("{cli} status"),
             format!("{cli} sources enable github"),
@@ -673,7 +695,7 @@ pub const LAUNCHER: &str = "connect-claude.command";
 pub fn claude_launcher(prompt: &str) -> String {
     format!(
         "#!/bin/zsh -l\n\
-# Written by Daily (\"Connect your local agent\"). Safe to delete.\n\
+# Written by Nod (\"Connect your local agent\"). Safe to delete.\n\
 cd ~ || exit 1\n\
 if ! command -v claude >/dev/null 2>&1; then\n  \
 echo 'Claude Code (claude) was not found on PATH. Install it, or paste the prompt into your agent.'\n  \
@@ -717,32 +739,32 @@ mod tests {
 
     #[test]
     fn setup_markdown_covers_the_flow() {
-        let md = setup_markdown("daily", "~/.daily/daily.sock");
+        let md = setup_markdown("nod", "~/.nod/nod.sock");
         for needle in [
-            "daily setup --complete",
-            "daily sources enable github",
-            "daily sources enable ai",
-            "daily sources enable calendar",
-            "daily sources enable mail",
-            "daily ingest mail --json",
-            "daily ingest calendar --json",
+            "nod setup --complete",
+            "nod sources enable github",
+            "nod sources enable ai",
+            "nod sources enable calendar",
+            "nod sources enable mail",
+            "nod ingest mail --json",
+            "nod ingest calendar --json",
             "\"schema\": \"v1\"",
             "\"mode\": \"replace\"",
             "Never print mail bodies",
             "Never install a schedule without asking",
-            "daily sources enable mail --provider macos-local",
+            "nod sources enable mail --provider macos-local",
             "`ingest.mail`",
-            "daily permissions request full_disk_access",
-            "daily status",
+            "nod permissions request full_disk_access",
+            "nod status",
             "Full Disk Access",
             "the user clicks **Allow**",
             "Never try to bypass",
             "Never read, print or store secrets",
-            "~/.daily/daily.sock",
+            "~/.nod/nod.sock",
             "`sources.configure`",
             "`permissions.request`",
             "`setup.complete`",
-            "daily mcp",
+            "nod mcp",
         ] {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");
         }
@@ -755,7 +777,7 @@ mod tests {
     #[test]
     fn setup_examples_are_valid_payloads() {
         // The JSON blocks in SETUP.md are the samples, and they must pass validation.
-        let md = setup_markdown("daily", "~/.daily/daily.sock");
+        let md = setup_markdown("nod", "~/.nod/nod.sock");
         let blocks: Vec<&str> = md
             .split("```json\n")
             .skip(1)
@@ -775,52 +797,71 @@ mod tests {
         assert!(crate::ingest::parse_matters(&v[5]).is_ok());
         for needle in [
             "X-Daily-Signature: t=<unix seconds>,v1=<hex>",
-            "daily agent test",
-            "daily ingest agent --json",
-            "daily sources configure arc --base-url",
-            "daily ingest matters --json",
+            "nod agent test",
+            "nod ingest agent --json",
+            "nod sources configure arc --base-url",
+            "nod ingest matters --json",
             "sources configure mail --me",
             "`needs_you`",
             "A `fix` request only proposes",
         ] {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");
         }
-        let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
+        let j = setup_json("nod", "~/.nod", "~/.nod/nod.sock");
         assert_eq!(
             j["agent"]["kinds"].as_array().unwrap().len(),
             daily_core::AgentKind::ALL.len()
         );
         assert!(crate::ingest::parse_matters(&j["matters"]["example"]).is_ok());
         assert!(crate::ingest::parse_agent(&j["agent"]["example_result"]).is_ok());
-        let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
+        let j = setup_json("nod", "~/.nod", "~/.nod/nod.sock");
         assert_eq!(j["sources"][0]["provider"], "agent-bridge");
-        assert_eq!(j["sources"][0]["push"], "daily ingest mail --json <file|->");
+        assert_eq!(j["sources"][0]["push"], "nod ingest mail --json <file|->");
         assert!(crate::ingest::parse_mail(&j["ingest"]["example_mail"]).is_ok());
     }
 
     #[test]
     fn prompt_is_english_and_short() {
-        let p = setup_prompt("daily", "~/.daily");
-        assert!(p.starts_with("Set up my Daily app"));
-        assert!(p.contains("`daily ingest`"));
+        let p = setup_prompt("nod", "~/.nod");
+        assert!(p.starts_with("Set up my Nod app"));
+        assert!(p.contains("`nod ingest`"));
         assert!(p.contains("Never print my mail content"));
         assert!(!p.chars().any(|c| "åäöÅÄÖ".contains(c))); // english-check: allow
-        assert!(p.contains("~/.daily/SETUP.md"));
-        assert!(p.contains("`daily setup`"));
-        assert!(p.contains("`daily status`"));
+        assert!(p.contains("~/.nod/SETUP.md"));
+        assert!(p.contains("`nod setup`"));
+        assert!(p.contains("`nod status`"));
         assert!(p.len() < 800);
+    }
+
+    #[test]
+    fn the_legacy_daily_link_points_agents_at_nod() {
+        let d = tmp("bundle");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("nod"), "bin").unwrap();
+        std::os::unix::fs::symlink("nod", d.join("daily")).unwrap();
+        assert_eq!(prefer_nod(&d.join("daily")), d.join("nod"));
+        assert_eq!(prefer_nod(&d.join("nod")), d.join("nod"));
+        // Nod.app ships Contents/MacOS/daily as a signed copy of nod, not a link.
+        let c = tmp("bundle-copy");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("nod"), "bin").unwrap();
+        std::fs::write(c.join("daily"), "bin").unwrap();
+        assert_eq!(prefer_nod(&c.join("daily")), c.join("nod"));
+        // An old bundle without nod: keep what we have.
+        let old = tmp("old");
+        assert_eq!(prefer_nod(&old.join("daily")), old.join("daily"));
     }
 
     #[test]
     fn written_files_have_no_home_paths_and_are_private() {
         let home = tmp("home");
-        let dir = home.join(".daily");
-        let exe = home.join("bin dir/daily");
+        let dir = home.join(".nod");
+        let exe = home.join("bin dir/nod");
         let cli = cli_command(&exe, None, &home);
-        assert_eq!(cli, "~/'bin dir/daily'");
+        assert_eq!(cli, "~/'bin dir/nod'");
         let hs = write_setup_files(&dir, &cli, &home).unwrap();
-        assert_eq!(hs.setup_file, "~/.daily/SETUP.md");
-        assert_eq!(hs.setup_json, "~/.daily/setup.json");
+        assert_eq!(hs.setup_file, "~/.nod/SETUP.md");
+        assert_eq!(hs.setup_json, "~/.nod/setup.json");
         assert!(!hs.copied);
         let home_s = home.to_string_lossy().into_owned();
         for f in [SETUP_MD, SETUP_JSON] {
@@ -839,13 +880,13 @@ mod tests {
         let j: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join(SETUP_JSON)).unwrap()).unwrap();
         assert_eq!(j["schema"], SETUP_SCHEMA);
-        assert_eq!(j["socket"], "~/.daily/daily.sock");
+        assert_eq!(j["socket"], "~/.nod/nod.sock");
         assert_eq!(j["sources"].as_array().unwrap().len(), 5);
         assert_eq!(j["sources"][4]["id"], "arc");
         assert_eq!(j["permissions"].as_array().unwrap().len(), 3);
         assert_eq!(
             j["permissions"][1]["request"],
-            "~/'bin dir/daily' permissions request full_disk_access"
+            "~/'bin dir/nod' permissions request full_disk_access"
         );
         assert_eq!(j["methods"].as_array().unwrap().len(), METHODS.len());
         // Rewriting is idempotent (atomic replace).
@@ -882,9 +923,9 @@ mod tests {
 
     #[test]
     fn launcher_runs_claude_with_quoted_prompt() {
-        let s = claude_launcher("run `daily setup`; it's fine $(nope)");
+        let s = claude_launcher("run `nod setup`; it's fine $(nope)");
         assert!(s.starts_with("#!/bin/zsh -l\n"));
-        assert!(s.contains(r"exec claude 'run `daily setup`; it'\''s fine $(nope)'"));
+        assert!(s.contains(r"exec claude 'run `nod setup`; it'\''s fine $(nope)'"));
         assert!(s.contains("command -v claude"));
     }
 }

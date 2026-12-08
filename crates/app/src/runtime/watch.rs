@@ -2,7 +2,7 @@
 //!
 //! A push that reaches the open app over the socket emits its per-item events right away
 //! (`crate::ingest`). A push can also be written straight to the cache by another process:
-//! `daily ingest` falls back to the store when the app does not answer in time, or an agent
+//! `nod ingest` falls back to the store when the app does not answer in time, or an agent
 //! runs a second CLI. The store's change hub only reaches connections in this process, so this
 //! watcher polls the push statistics (two small kv rows) and, for a push whose
 //! `writer_pid` is not ours, emits the same events the socket path would: `Removed`, then
@@ -21,9 +21,9 @@ const FEEDS: [SourceKind; 3] = [SourceKind::Mail, SourceKind::Calendar, SourceKi
 
 pub struct Watcher {
     pid: u32,
-    /// The last `daily ingest agent` seen (kv `agent.last_push`).
+    /// The last `nod ingest agent` seen (kv `agent.last_push`).
     agent_push: Option<String>,
-    /// The last `daily ingest matters` seen (kv `matters.last_push`) and the matter ids then.
+    /// The last `nod ingest matters` seen (kv `matters.last_push`) and the matter ids then.
     matters_push: Option<String>,
     matter_ids: HashSet<String>,
     seen: HashMap<SourceKind, Option<IngestStats>>,
@@ -221,7 +221,7 @@ mod tests {
         d.join("cache.db")
     }
 
-    /// Regression (layout-02x F): a push written by another connection, as `daily ingest`
+    /// Regression (layout-02x F): a push written by another connection, as `nod ingest`
     /// does when it falls back to the store, reaches the open app as per-item events.
     #[test]
     fn foreign_push_reaches_the_open_app() {

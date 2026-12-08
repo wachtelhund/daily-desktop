@@ -32,7 +32,7 @@ fn user_idle() -> bool {
     mono_secs().saturating_sub(LAST_INPUT.load(Ordering::Relaxed)) >= IDLE_RESTART.as_secs()
 }
 
-/// A user-requested check (`daily update check` with no app running).
+/// A user-requested check (`nod update check` with no app running).
 /// Rate limits and network trouble are not failures: the check is deferred
 /// (backoff persisted) and reported as `deferred`.
 pub fn check_update(updater: &Updater) -> serde_json::Value {

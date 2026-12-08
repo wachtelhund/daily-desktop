@@ -6,7 +6,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AiError {
     /// The `claude` CLI is missing or not logged in. The agent has to set it up
-    /// (`daily sources enable ai` after installing/logging in); Daily never asks
+    /// (`nod sources enable ai` after installing/logging in); Nod never asks
     /// for API keys itself.
     #[error("setup needed: {tool}")]
     SetupNeeded { tool: &'static str },
@@ -24,7 +24,7 @@ pub enum AiError {
     Io(String),
     /// The feature runs through the user's own agent (signed webhook), never a
     /// local model: "Let AI fix it", free questions, AI-sheet assist.
-    #[error("{0} runs through your agent: connect it in ~/.daily/agent.json")]
+    #[error("{0} runs through your agent: connect it in ~/.nod/agent.json")]
     AgentOnly(&'static str),
     /// A caller-supplied value was rejected (e.g. an unsafe model alias).
     #[error("invalid input: {0}")]
