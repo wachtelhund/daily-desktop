@@ -2,17 +2,13 @@
 # Translate, then delete the line. This list must only shrink.
 COMMON.md
 crates/ai/tests/fake_claude.rs
-crates/app/src/jobs.rs
 crates/app/src/runtime/sync/mail.rs
-crates/app/src/ui/ai_sheet.rs
 crates/app/src/ui/calendar.rs
 crates/app/src/ui/derived.rs
-crates/app/src/ui/github.rs
 crates/app/src/ui/keys.rs
 crates/app/src/ui/mail.rs
 crates/app/src/ui/mod.rs
 crates/app/src/ui/overview.rs
-crates/app/src/ui/palette.rs
 crates/calendar/src/lib.rs
 crates/calendar/src/memory.rs
 crates/core/src/fixtures.rs
