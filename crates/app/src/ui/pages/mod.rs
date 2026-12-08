@@ -24,7 +24,7 @@ fn advance(c: char, mono: bool) -> f32 {
         ' ' | 'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' => 0.38,
         'm' | 'w' | 'M' | 'W' | '@' => 0.88,
         'A'..='Z' | '0'..='9' | '#' | '&' | '%' => 0.68,
-        _ if c.is_ascii() => 0.56,
+        _ if c.is_ascii() => 0.53,
         _ => 0.72,
     }
 }
@@ -39,8 +39,8 @@ pub fn ellipsize(s: &str, max_w: f32, size: f32, font: Font) -> Cow<'_, str> {
             | iced::font::Weight::ExtraBold
             | iced::font::Weight::Black
     );
-    let scale = size * if bold { 1.06 } else { 1.0 };
-    let ell = advance('…', false).max(0.9) * scale;
+    let scale = size * if bold { 1.03 } else { 1.0 };
+    let ell = 0.8 * scale;
     let mut w = 0.0;
     let mut cut = None;
     for (i, c) in s.char_indices() {
