@@ -225,6 +225,8 @@ pub struct App {
     handles: Handles,
     shortcuts: keys::Shortcuts,
     modal: Option<Modal>,
+    /// A side panel (AI, Activity) that just closed, drawn sliding out.
+    closing: Option<(Modal, Instant)>,
     /// One-line feedback in the rail ("Kopierat", "Synkar …").
     notice: Option<&'static str>,
 
@@ -234,6 +236,14 @@ pub struct App {
     anim_bench: Option<bench::AnimBench>,
     /// Ongoing: the matter open in the detail view (by id: survives pushes).
     matter_open: Option<String>,
+    /// When the matter detail last opened or closed (its slide), and which way.
+    matter_since: Instant,
+    matter_back: bool,
+    /// Ongoing cards as last laid out (matter ids in order), and where
+    /// each came from when a push changed the set (`None` = new).
+    card_layout: Vec<String>,
+    card_from: std::collections::HashMap<String, Option<usize>>,
+    cards_moved: Instant,
     /// Ongoing detail: the Sources expander is open.
     sources_open: bool,
     /// Ongoing: the "Nothing for you right now" footer is open.
@@ -241,6 +251,9 @@ pub struct App {
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
+    /// When each (matter, step) was last ticked/unticked here (its tick
+    /// and strike-through animation).
+    step_since: std::collections::HashMap<(String, String), Instant>,
     /// The global activity tray (every request, survives panel close).
     tray: tray::Tray,
     sync_now: sync_now::SyncNow,
@@ -368,7 +381,7 @@ pub fn run() -> iced::Result {
         }
     }
     let mut app = iced::application(boot, update, view)
-        .title("Daily")
+        .title("Nod")
         .theme(|_: &App| theme::theme())
         .subscription(subscription)
         .default_font(theme::SANS)
@@ -397,6 +410,7 @@ fn boot() -> (App, Task<Message>) {
     app.agent_live = true;
     // What was set in motion before a restart is still in the tray.
     app.tray.load(crate::agent::activity(), Instant::now());
+    app.adopt_sync();
     app.agent_missing = !crate::agent::configured();
     app.agent_name = Some(crate::agent::agent_name());
     startup::mark("boot done");
@@ -427,13 +441,20 @@ impl App {
             handles,
             shortcuts: keys::Shortcuts::default(),
             modal: None,
+            closing: None,
             notice: None,
             sel_mail: None,
             anim_bench: None,
             matter_open: None,
+            matter_since: boot_t - Duration::from_secs(60),
+            matter_back: false,
+            card_layout: Vec::new(),
+            card_from: std::collections::HashMap::new(),
+            cards_moved: boot_t - Duration::from_secs(60),
             sources_open: false,
             quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
+            step_since: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
             sync_now: sync_now::SyncNow::default(),
             mail_body: None,
@@ -455,6 +476,16 @@ impl App {
 
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        self.note_cards(Instant::now());
+        self.note_sync();
+        if self.modal.is_some()
+            || self
+                .closing
+                .as_ref()
+                .is_some_and(|(_, t)| self.panel_progress(*t) >= 0.999)
+        {
+            self.closing = None;
+        }
         // "Activity" is the tray panel over the current page, not a page of
         // its own: one place for every request (sidebar, g y, palette).
         if self.page == Page::Activity {
@@ -502,6 +533,10 @@ impl App {
         let done = !ongoing::step_done(self, m, si as usize);
         let key = (m.id.clone(), m.next_steps[si as usize].id.clone());
         self.step_overrides.insert(key.clone(), done);
+        let t = Instant::now();
+        self.step_since.insert(key.clone(), t);
+        self.clock
+            .keep_until(t + motion::dur::STRIKE + motion::dur::CHECK);
         if self.agent_live
             && let Err(e) = crate::agent::tick_step(&key.0, &key.1, done)
         {
@@ -509,6 +544,71 @@ impl App {
             self.notice = Some("Could not queue the request for your agent");
         }
         Task::none()
+    }
+
+    /// A push changed the Ongoing cards: remember where each one was so the
+    /// cards glide to their new places and new ones fade in.
+    fn note_cards(&mut self, t: Instant) {
+        let now: Vec<String> = ongoing::split(self)
+            .0
+            .iter()
+            .map(|&i| self.snap.matters[i as usize].id.clone())
+            .collect();
+        if now == self.card_layout {
+            return;
+        }
+        if !self.card_layout.is_empty() && self.drawn {
+            self.card_from = now
+                .iter()
+                .map(|id| (id.clone(), self.card_layout.iter().position(|x| x == id)))
+                .collect();
+            self.cards_moved = t;
+            self.clock.keep_until(t + motion::dur::REORDER);
+        }
+        self.card_layout = now;
+    }
+
+    /// Where card `id` at `index` is drawn while the cards rearrange:
+    /// (progress, old index) — `None` when it just arrived.
+    fn card_move(&self, id: &str) -> Option<(f32, Option<usize>)> {
+        let p = motion::Tween::new(
+            self.cards_moved,
+            motion::dur::REORDER,
+            motion::ease::out_cubic,
+        )
+        .at(self.clock.now);
+        if p >= 1.0 {
+            return None;
+        }
+        Some((p, *self.card_from.get(id)?))
+    }
+
+    /// Matter detail opens (slides in from the right) or closes (the list
+    /// slides back from the left).
+    fn start_matter_slide(&mut self, back: bool) {
+        let t = Instant::now();
+        self.matter_since = t;
+        self.matter_back = back;
+        self.clock.keep_until(t + motion::Spring::VIEW.settle());
+    }
+
+    /// Progress of the matter detail slide.
+    fn matter_progress(&self) -> f32 {
+        motion::Tween::spring(self.matter_since, motion::Spring::VIEW).at(self.clock.now)
+    }
+
+    /// (check, strike) progress of a step's tick animation: (1, 1) when it
+    /// was not toggled here recently.
+    fn step_progress(&self, matter: &str, step: &str) -> (f32, f32) {
+        let Some(&t) = self.step_since.get(&(matter.to_owned(), step.to_owned())) else {
+            return (1.0, 1.0);
+        };
+        let check =
+            motion::Tween::new(t, motion::dur::CHECK, motion::ease::out_back).at(self.clock.now);
+        let strike = motion::Tween::new(t, motion::dur::STRIKE, motion::ease::out_cubic)
+            .delay(motion::dur::CHECK / 3)
+            .at(self.clock.now);
+        (check, strike)
     }
 
     /// Index of the matter open in the Ongoing detail, if it still exists.
@@ -728,8 +828,8 @@ impl App {
             local.clone()
         };
         self.agent_out.push(out);
-        self.tray.record(row_id, kind, title, opens);
-        local
+        self.tray.record(row_id.clone(), kind, title, opens);
+        row_id
     }
 
     /// "Run Fix again" / "Try again" on card `fi`: re-send its ORIGINAL
@@ -914,6 +1014,50 @@ impl App {
     fn reload_tray(&mut self) {
         if self.agent_live {
             self.tray.load(crate::agent::activity(), Instant::now());
+            self.adopt_sync();
+        }
+    }
+
+    /// Sync now: running -> finished (not failed) shows a check on the button.
+    fn note_sync(&mut self) {
+        let now = Instant::now();
+        let gate = self.sync_gate(now);
+        let running = gate == sync_now::Gate::Running;
+        if self.sync_now.was_running && !running && gate != sync_now::Gate::Failed {
+            self.sync_now.finished = Some(now);
+            self.clock.keep_until(now + motion::dur::DONE_HOLD);
+        }
+        self.sync_now.was_running = running;
+    }
+
+    /// The error of the last Sync now, if it failed.
+    fn sync_error(&self) -> Option<&str> {
+        let id = self.sync_now.request_id.as_deref()?;
+        let e = self.tray.list.iter().find(|e| e.request_id == id)?;
+        (e.state == tray::State::Failed)
+            .then_some(e.summary.as_deref())
+            .flatten()
+    }
+
+    /// After a restart (or a sync from another window): follow the newest
+    /// "Sync now" request in the activity list.
+    fn adopt_sync(&mut self) {
+        let Some(e) = self
+            .tray
+            .list
+            .iter()
+            .filter(|e| e.kind == daily_core::AgentKind::Sync)
+            .max_by_key(|e| e.created_at)
+        else {
+            return;
+        };
+        let newer = self
+            .sync_now
+            .started
+            .is_none_or(|t| e.since > t + Duration::from_secs(1));
+        if self.sync_now.request_id.as_deref() != Some(e.request_id.as_str()) && newer {
+            self.sync_now.request_id = Some(e.request_id.clone());
+            self.sync_now.started = Some(e.since);
         }
     }
 
@@ -1070,17 +1214,68 @@ impl App {
                 .get(si as usize)?;
             Some((s.id.clone(), s.text.clone()))
         });
-        if let Some(out) = self.fixes.do_it(target, title, step, Instant::now()) {
-            let local = out.request_id().to_owned();
-            let id = self.send(out);
-            self.fixes.rekey(&local, &id);
-        }
+        let now = Instant::now();
+        let step_text = step.as_ref().map(|s| s.1.clone());
+        // Reopening shows the request already made (live action states);
+        // only "Run again" on its card sends a new one.
+        let existing = self
+            .fixes
+            .existing(&target, "DO IT FOR ME", step_text.as_deref(), now)
+            .or_else(|| {
+                let m = daily_core::matters::MatterRef {
+                    id: target.id.clone(),
+                    step_id: step.as_ref().map(|s| s.0.clone()),
+                };
+                self.restore_card(
+                    daily_core::AgentKind::DoIt,
+                    crate::agent::Target::Matter(m),
+                    (target.clone(), title.clone(), "DO IT FOR ME", step.clone()),
+                )
+            });
+        let card = match existing {
+            Some(i) => Some(i),
+            None => {
+                if let Some(out) = self.fixes.do_it(target, title, step, now) {
+                    let local = out.request_id().to_owned();
+                    let id = self.send(out);
+                    self.fixes.rekey(&local, &id);
+                }
+                self.fixes.list.len().checked_sub(1)
+            }
+        };
         self.close_modal();
         self.refresh_agent();
         let mut sheet = ai_sheet::Sheet::new(self, None);
-        sheet.fix = self.fixes.list.len().checked_sub(1);
+        sheet.fix = card;
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         Task::none()
+    }
+
+    /// After a restart: dd-link's store still has the request for this
+    /// (unresolved, or resolved within 24 h). Rebuild its card from the
+    /// stored result so reopening shows it instead of starting over.
+    fn restore_card(
+        &mut self,
+        kind: daily_core::AgentKind,
+        target: crate::agent::Target,
+        card: (fix::Target, String, &'static str, Option<(String, String)>),
+    ) -> Option<usize> {
+        if !self.agent_live {
+            return None;
+        }
+        let id = crate::agent::existing_request(kind, &target)?;
+        let (t, title, label, step) = card;
+        let i = self
+            .fixes
+            .adopt(id.clone(), t, title, label, step, Instant::now());
+        let stored = daily_store::Store::open(&daily_store::default_path())
+            .ok()
+            .and_then(|s| s.agent_result(&id).ok().flatten())
+            .and_then(|j| serde_json::from_str::<daily_core::AgentResult>(&j).ok());
+        if let Some(r) = stored {
+            self.fixes.apply(fix::Update::from(&r));
+        }
+        Some(i)
     }
 
     /// Act button: open the AI panel with the prompt box for the item.
@@ -1094,6 +1289,24 @@ impl App {
         };
         self.close_modal();
         self.refresh_agent();
+        // An Act on this already exists: show it ("Run again" / "New
+        // instruction" on the card), do not start over.
+        if let Some(i) = self
+            .fixes
+            .existing(&target, "ACT", None, Instant::now())
+            .or_else(|| {
+                self.restore_card(
+                    daily_core::AgentKind::Act,
+                    crate::agent::Target::Item(target.clone()),
+                    (target.clone(), title.clone(), "ACT", None),
+                )
+            })
+        {
+            let mut sheet = ai_sheet::Sheet::new(self, sel);
+            sheet.fix = Some(i);
+            self.modal = Some(Modal::Ai(Box::new(sheet)));
+            return Task::none();
+        }
         self.fixes.compose(target, title);
         let sheet = ai_sheet::Sheet::new(self, sel);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
@@ -1104,7 +1317,19 @@ impl App {
     /// in the activity tray (a local offline draft still saves itself).
     fn close_modal(&mut self) {
         self.fixes.compose = None;
-        self.modal = None;
+        // Side panels slide out; the palette and help just go.
+        if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
+            && self.drawn
+        {
+            let t = Instant::now();
+            self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
+            self.closing = Some((m, t));
+        }
+    }
+
+    /// Progress of a side panel sliding in (open) or out (`closing`).
+    fn panel_progress(&self, since: Instant) -> f32 {
+        motion::Tween::spring(since, motion::Spring::SNAPPY).at(self.clock.now)
     }
 
     fn run_target(&mut self, t: Target) -> Task<Message> {
@@ -1147,13 +1372,19 @@ impl App {
             .sources
             .iter()
             .any(|s| s.state == daily_core::SourceState::Syncing);
-        let row_live = self.sync_now.request_id.as_deref().is_some_and(|id| {
-            self.tray
-                .list
-                .iter()
-                .any(|e| e.request_id == id && e.state.live())
-        });
-        self.sync_now.gate(now, syncing || row_live)
+        let row = self
+            .sync_now
+            .request_id
+            .as_deref()
+            .and_then(|id| self.tray.list.iter().find(|e| e.request_id == id));
+        // Running from the press until a done/failed result for it.
+        if row.is_some_and(|e| e.state.live()) || syncing {
+            return sync_now::Gate::Running;
+        }
+        if row.is_some_and(|e| e.state == tray::State::Failed) {
+            return sync_now::Gate::Failed;
+        }
+        self.sync_now.gate(now, false)
     }
 
     /// Sync every source now (and, through dd-link, ask the agent for
@@ -1169,7 +1400,8 @@ impl App {
                 self.notice = Some("Synced moments ago; try again shortly");
                 return Task::none();
             }
-            sync_now::Gate::Ready => {}
+            // A failed sync can be retried at once.
+            sync_now::Gate::Ready | sync_now::Gate::Failed => {}
         }
         if !self.agent_live {
             // Demo/tests: a local row stands in for dd-link's request.
@@ -1217,6 +1449,8 @@ impl App {
         let _ = self.handles.sync.send(SyncRequest::All);
         // The top-bar button itself now reads "Syncing…".
         self.sync_now.started = Some(now);
+        self.sync_now.finished = None;
+        self.note_sync();
         Task::none()
     }
 
@@ -1303,14 +1537,18 @@ impl App {
                 self.page = p;
             }
             Message::OpenMatter(i) => {
-                if let Some(m) = self.snap.matters.get(i as usize) {
-                    self.matter_open = Some(m.id.clone());
+                if let Some(id) = self.snap.matters.get(i as usize).map(|m| m.id.clone()) {
+                    self.start_matter_slide(false);
+                    self.matter_open = Some(id);
                     self.sources_open = false;
                     self.evidence = None;
                     self.page = Page::Ongoing;
                 }
             }
             Message::CloseMatter => {
+                if self.matter_open.is_some() {
+                    self.start_matter_slide(true);
+                }
                 self.matter_open = None;
                 self.evidence = None;
             }
@@ -1349,7 +1587,12 @@ impl App {
                     SyncEvent::AgentResult(r) => {
                         // An approve's own failure (e.g. the proposal expired)
                         // lands on the card it approved from.
-                        if r.kind == daily_core::AgentKind::Approve
+                        let applied = matches!(
+                            r.kind,
+                            daily_core::AgentKind::Approve | daily_core::AgentKind::Dismiss
+                        ) && self.fixes.op_result(&r);
+                        if !applied
+                            && r.kind == daily_core::AgentKind::Approve
                             && r.status.is_failure()
                             && let Some(tray::Opens::Card(fi)) = self
                                 .tray
@@ -1364,6 +1607,7 @@ impl App {
                         self.tray.on_result(&r);
                         self.reload_tray();
                         self.sync_tray_cards();
+                        self.note_sync();
                         return Task::none();
                     }
                     _ => {}
@@ -1450,6 +1694,15 @@ impl App {
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
+                    let op = match &out {
+                        fix::Outgoing::Approve { action_id, .. } => {
+                            Some((action_id.clone(), false))
+                        }
+                        fix::Outgoing::Dismiss {
+                            action_id: Some(a), ..
+                        } => Some((a.clone(), true)),
+                        _ => None,
+                    };
                     let new_card = matches!(
                         out,
                         fix::Outgoing::Fix { .. }
@@ -1457,6 +1710,10 @@ impl App {
                             | fix::Outgoing::DoIt { .. }
                     );
                     let id = self.send(out);
+                    if let Some((action_id, dismiss)) = op {
+                        // Its own result also moves the action along.
+                        self.fixes.note_op(&id, &local, &action_id, dismiss);
+                    }
                     if new_card {
                         self.fixes.rekey(&local, &id);
                         // The panel follows the card it just started (or ran again).
@@ -1817,6 +2074,30 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         None => base.into(),
     };
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
+        // A side panel that just closed slides out over the page.
+        if let Some((m, t)) = &app.closing {
+            let p = app.panel_progress(*t);
+            if p < 0.999 && !first {
+                let sheet = match m {
+                    Modal::Ai(s) => ai_sheet::view(app, s),
+                    _ => tray::panel(app),
+                };
+                let out = anim::slide_from(
+                    sheet,
+                    (1.0 - p).clamp(0.0, 1.0),
+                    theme::color::BG,
+                    motion::dist::PANEL,
+                );
+                return stack![
+                    base,
+                    container(out)
+                        .align_right(Length::Fill)
+                        .height(Length::Fill)
+                        .padding(space::MD)
+                ]
+                .into();
+            }
+        }
         return base;
     };
     let (sheet, top) = match modal {
@@ -1829,8 +2110,24 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Ai(s) => (ai_sheet::view(app, s), false),
-        Modal::Tray => (tray::panel(app), false),
+        Modal::Ai(s) => (
+            anim::slide_from(
+                ai_sheet::view(app, s),
+                app.panel_progress(app.modal_since),
+                theme::color::BG,
+                motion::dist::PANEL,
+            ),
+            false,
+        ),
+        Modal::Tray => (
+            anim::slide_from(
+                tray::panel(app),
+                app.panel_progress(app.modal_since),
+                theme::color::BG,
+                motion::dist::PANEL,
+            ),
+            false,
+        ),
     };
     let _ = top;
     let placed = match modal {
@@ -2079,6 +2376,130 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    fn result(
+        id: &str,
+        kind: daily_core::AgentKind,
+        status: daily_core::ResultStatus,
+        proposal: Option<daily_core::Proposal>,
+    ) -> daily_core::AgentResult {
+        daily_core::AgentResult {
+            request_id: id.into(),
+            matter_id: None,
+            error_code: None,
+            kind,
+            status,
+            summary: None,
+            draft: None,
+            error: None,
+            link: None,
+            actions: vec![],
+            proposal,
+            item: None,
+            received_at: chrono::Utc::now(),
+        }
+    }
+
+    fn push(a: &mut App, r: daily_core::AgentResult) {
+        let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::AgentResult(r))));
+    }
+
+    /// The real case (v0.5.0 bugs): Do it for me -> 3 actions; approve two,
+    /// dismiss one; results arrive per action AND per approve/dismiss; the
+    /// agent re-pushes a1 as "proposed". Reopening shows the same card.
+    #[test]
+    fn do_it_approve_dismiss_replay_ends_done_and_reopen_shows_it() {
+        use daily_core::{ActionStatus as S, AgentKind as K, ResultStatus as R};
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::DoIt(0, None));
+        let rid = a.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let proposal = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        push(
+            &mut a,
+            result(&rid, K::DoIt, R::NeedsYou, Some(proposal.clone())),
+        );
+        assert_eq!(a.tray.list[0].state, tray::State::NeedsYou);
+        // a2 (reply) and a3 (Arc note) approved, a1 dismissed: shown at once.
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, 1)));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, 2)));
+        let _ = a.update(Message::Fix(fix::Msg::Dismiss(0, Some(0))));
+        let st = |a: &App, i: usize| match &a.fixes.list[0].state {
+            fix::State::Proposal { actions, .. } => actions[i].status,
+            _ => panic!("no proposal"),
+        };
+        assert_eq!(
+            (st(&a, 0), st(&a, 1), st(&a, 2)),
+            (S::Dismissed, S::Approved, S::Approved)
+        );
+        let ops: Vec<String> = a.tray.list[1..]
+            .iter()
+            .map(|e| e.request_id.clone())
+            .collect();
+        assert_eq!(ops.len(), 3);
+        // The approve for a3 completes on its own result.
+        push(&mut a, result(&ops[1], K::Approve, R::Done, None));
+        assert_eq!(st(&a, 2), S::Done);
+        // Per-action upsert on the original request: a1 still "proposed"
+        // (stale), a2 sent with a link.
+        let mut p2 = proposal.clone();
+        p2.actions[0].status = S::Proposed;
+        p2.actions[1].status = S::Sent;
+        p2.actions[1].link = Some("https://example.invalid/mail/thread/7".into());
+        p2.actions[2].status = S::Proposed;
+        push(&mut a, result(&rid, K::DoIt, R::Done, Some(p2)));
+        push(&mut a, result(&ops[0], K::Approve, R::Done, None));
+        push(&mut a, result(&ops[2], K::Dismiss, R::Ok, None));
+        assert_eq!(
+            (st(&a, 0), st(&a, 1), st(&a, 2)),
+            (S::Dismissed, S::Sent, S::Done)
+        );
+        assert_eq!(a.tray.list[0].state, tray::State::Done);
+        // Reopening Do it for me shows this card; nothing new is sent.
+        let sent = a.agent_out.len();
+        a.close_modal();
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(a.agent_out.len(), sent);
+        assert!(matches!(&a.modal, Some(Modal::Ai(s)) if s.fix == Some(0)));
+        // "Run again" does send a new request.
+        let _ = a.update(Message::Fix(fix::Msg::Retry(0)));
+        assert_eq!(a.agent_out.len(), sent + 1);
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::DoIt { .. })
+        ));
+    }
+
+    #[test]
+    fn sync_now_runs_until_its_result_and_a_failure_offers_retry() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let mut a = app();
+        let _ = a.update(Message::SyncNow);
+        let id = a.sync_now.request_id.clone().unwrap();
+        push(&mut a, result(&id, K::Sync, R::Running, None));
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Running);
+        push(&mut a, result(&id, K::Sync, R::Failed, None));
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Failed);
+        assert!(
+            a.sync_now.finished.is_none(),
+            "no 'Synced' check on failure"
+        );
+        // Retry is allowed at once.
+        let _ = a.update(Message::SyncNow);
+        assert_ne!(a.sync_now.request_id.as_deref(), Some(id.as_str()));
+        let id2 = a.sync_now.request_id.clone().unwrap();
+        push(&mut a, result(&id2, K::Sync, R::Done, None));
+        assert!(a.sync_now.finished.is_some());
+        assert!(matches!(
+            a.sync_gate(Instant::now()),
+            sync_now::Gate::Cooling(_)
+        ));
     }
 
     #[test]

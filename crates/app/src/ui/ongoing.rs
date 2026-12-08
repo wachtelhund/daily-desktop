@@ -218,16 +218,20 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
         })
 }
 
-fn checkbox<'a>(done: bool) -> Element<'a, Message> {
-    container(if done {
-        text("✓").size(size::CAPTION).color(color::TEXT_ON_ACCENT)
+fn checkbox<'a>(done: bool, pop: f32) -> Element<'a, Message> {
+    let mark: Element<'a, Message> = if done {
+        super::anim::pop(
+            text("✓").size(size::CAPTION).color(color::TEXT_ON_ACCENT),
+            pop,
+        )
     } else {
-        text("")
-    })
-    .center_x(Length::Fixed(layout::CHECK))
-    .center_y(Length::Fixed(layout::CHECK))
-    .style(theme::checkbox(done))
-    .into()
+        text("").into()
+    };
+    container(mark)
+        .center_x(Length::Fixed(layout::CHECK))
+        .center_y(Length::Fixed(layout::CHECK))
+        .style(theme::checkbox(done))
+        .into()
 }
 
 /// One next step: checkbox + text (+ its own "Do it" when the agent offers one).
@@ -240,24 +244,27 @@ fn step_row<'a>(
 ) -> Element<'a, Message> {
     let s = &m.next_steps[si];
     let done = step_done(app, m, si);
-    let txt: Element<'a, Message> = if wide {
-        text(s.text.as_str())
-            .size(size::BODY)
-            .color(if done { color::TEXT_FAINT } else { color::TEXT })
-            .width(Length::Fill)
-            .into()
+    let (pop, p) = app.step_progress(&m.id, &s.id);
+    // Ticked: the line draws in; unticked: it retracts.
+    let strike = if done { p } else { 1.0 - p };
+    let tone = if done {
+        motion::Lerp::lerp(color::TEXT, color::TEXT_FAINT, p.clamp(0.0, 1.0))
     } else {
-        container(fit(
-            &s.text,
-            size::SMALL,
-            theme::SANS,
-            if done { color::TEXT_FAINT } else { color::TEXT },
-        ))
-        .width(Length::Fill)
-        .into()
+        motion::Lerp::lerp(color::TEXT_FAINT, color::TEXT, p.clamp(0.0, 1.0))
     };
+    let words: Element<'a, Message> = if wide {
+        text(s.text.as_str()).size(size::BODY).color(tone).into()
+    } else {
+        fit(&s.text, size::SMALL, theme::SANS, tone)
+    };
+    let txt: Element<'a, Message> = row![
+        super::anim::strike(words, strike, color::TEXT_FAINT),
+        Space::new().width(Length::Fill)
+    ]
+    .width(Length::Fill)
+    .into();
     let mut r = row![
-        button(checkbox(done))
+        button(checkbox(done, pop))
             .padding(0)
             .style(theme::button_link)
             .on_press(Message::StepToggle(mi, si as u32)),
@@ -403,6 +410,43 @@ fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
     el
 }
 
+/// Placeholder matter cards while the first matters are on their way.
+fn skeleton_cards<'a>() -> Element<'a, Message> {
+    let bar = |w: f32, h: f32| -> Element<'a, Message> {
+        row![
+            container(Space::new())
+                .width(Length::FillPortion((w * 100.0) as u16))
+                .height(Length::Fixed(h))
+                .style(theme::skeleton),
+            Space::new().width(Length::FillPortion(((1.0 - w) * 100.0).max(1.0) as u16)),
+        ]
+        .into()
+    };
+    let card = |w: f32| -> Element<'a, Message> {
+        container(
+            column![
+                bar(0.14, size::LABEL),
+                bar(w, size::TITLE),
+                bar(w * 0.8, size::SMALL),
+                bar(0.9, 4.0),
+                bar(0.55, size::SMALL),
+                bar(0.45, size::SMALL),
+            ]
+            .spacing(space::MD),
+        )
+        .padding(space::LG)
+        .width(Length::Fill)
+        .style(theme::card)
+        .into()
+    };
+    column![
+        row![card(0.7), card(0.6)].spacing(space::LG),
+        row![card(0.5), card(0.65)].spacing(space::LG),
+    ]
+    .spacing(space::LG)
+    .into()
+}
+
 fn empty_state<'a>() -> Element<'a, Message> {
     container(
         column![
@@ -416,7 +460,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
             )
             .center()
             .width(Length::Fixed(layout::EMPTY_W)),
-            faint("It pushes them with daily ingest matters. Daily shows nothing it made up.")
+            faint("It pushes them with nod ingest matters. Nod shows nothing it made up.")
                 .size(size::CAPTION),
         ]
         .spacing(space::MD)
@@ -463,10 +507,24 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    let p = app.matter_progress();
     if let Some(mi) = app.open_matter() {
-        return detail(app, mi);
+        return super::anim::slide_from(detail(app, mi), p, color::BG, motion::dist::SLIDE * 2.0);
     }
+    if app.matter_back {
+        return super::anim::slide_from(list_view(app), p, color::BG, -motion::dist::SLIDE * 2.0);
+    }
+    list_view(app)
+}
+
+fn list_view(app: &App) -> Element<'_, Message> {
     if app.derived.ongoing.is_empty() {
+        // Data truly missing (nothing synced yet, or a sync is running):
+        // card-shaped skeletons instead of a blank or a wrong "empty".
+        let never = !app.snap.sources.iter().any(|s| s.last_sync.is_some());
+        if never || app.sync_gate(app.clock.now) == super::sync_now::Gate::Running {
+            return skeleton_cards();
+        }
         return empty_state();
     }
     let (list, quiet) = split(app);
@@ -492,14 +550,36 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into();
     }
     let cards = iced::widget::responsive(move |area| {
+        let two = area.width >= TWO_COLUMNS;
+        // Grid position of index `i` (two columns fill row by row).
+        let at = |i: usize| -> iced::Vector {
+            if two {
+                iced::Vector::new(
+                    (i % 2) as f32 * (area.width + space::LG) / 2.0,
+                    (i / 2) as f32 * motion::dist::CARD_ROW,
+                )
+            } else {
+                iced::Vector::new(0.0, i as f32 * motion::dist::CARD_ROW)
+            }
+        };
         let cards: Vec<Element<'_, Message>> = list
             .iter()
             .enumerate()
             .map(|(n, &mi)| {
-                super::anim::enter(card(app, mi), app.card_progress(n.min(8)), color::BG)
+                let c = card(app, mi);
+                match app.card_move(&app.snap.matters[mi as usize].id) {
+                    // Moved: glide from the old place.
+                    Some((p, Some(from))) => {
+                        let d = at(from) - at(n);
+                        super::anim::offset(c, d * (1.0 - p))
+                    }
+                    // New in this push: fade + rise in.
+                    Some((p, None)) => super::anim::enter(c, p, color::BG),
+                    None => super::anim::enter(c, app.card_progress(n.min(8)), color::BG),
+                }
             })
             .collect();
-        if area.width >= TWO_COLUMNS {
+        if two {
             // Two columns, filled row by row so priority reads left to right.
             let mut left = Column::new().spacing(space::LG).width(Length::Fill);
             let mut right = Column::new().spacing(space::LG).width(Length::Fill);

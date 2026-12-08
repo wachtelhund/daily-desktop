@@ -340,6 +340,25 @@ local `claude -p` path only keeps priority/insight badges.
   exactly as received (`ProposalAction.wire`, later updates merged key by key). Upsert by `request_id`, then `action_id` (absent fields keep
   their value; a new action needs type/title/preview, a new `send_mail` also `to` and `editable_text`; at
   most 3). Links https only. Unknown request ids: warning, ignored.
+- **Live action states (v0.5.0)**: an action moves on both channels: per-action upserts on the
+  original fix/act/do_it `request_id` + `action_id`, and the result of the separate approve/dismiss
+  request (`agent::propagate`: approve done -> `sent` for mail actions, else `done`, with its link;
+  failed -> `failed` with error/error_code; dismiss ok -> `dismissed`). Approve/Dismiss set the action
+  `approved` / `dismissed` locally at once (persisted). A later agent status wins, except nothing goes back
+  to `proposed`. Status aliases are accepted: action `ok`=done, `error`=failed, `pending`=running,
+  `needs_you`=proposed; request `sent`/`dismissed`=done, `sending`=running, `proposed`/`approved`=pending.
+  Rejected or ignored results are kept 24 h (`agent::ingest_warnings`, `ActivityEntry.warning`).
+- **Tray state**: failed request -> failed; with a proposal: `needs_you` while any action is proposed
+  (not "Already replied"), `done` when all are terminal (sent/done/dismissed/failed), else `running`,
+  whatever the request-level status says; otherwise pending/running -> running, needs_you, done/ok,
+  failed/error. approve/dismiss/step/mark/sync complete on any terminal result.
+- **Reopen**: `agent::existing_request(kind, Target::{Item, Matter})` is the request to show again
+  (unresolved, or resolved within 24 h); only "Run again" starts a new one.
+- **Matter progress**: when an action reaches done/sent, the step named by the result's `step_id` (else
+  the request's `matter.step_id`) is ticked locally (no step_done request: the agent did it); without a
+  step the matter's `updated_at` becomes now. Matters accept `merge` pushes (`deleted` removes).
+- **Sync state**: `agent::sync_state() -> Idle | Running{since} | Done{at} | Failed{at, error}` from the
+  store, so the button and the tray survive restarts; no answer within 30 min counts as failed.
 - **Sync now (v0.4.1)**: request kind `sync`, body exactly `{schema: "v1", request_id, kind: "sync",
   title: "Syncing everything", scope: "all"}` (`scope` is accepted for `sync` only and must be `"all"`),
   over the same signed webhook and persistent outbox. The agent refreshes everything it feeds Daily
@@ -648,7 +667,7 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   checks, swap, rollback, watchdog without marker, crash loop, Daily → Nod swap and self-move).
   `scripts/update-e2e.sh [--fast] [--gui]` builds 0.0.1 and 0.0.2 and runs the whole flow against a local
   release directory in a temp dir; `--gui` also lets a running 0.0.1 update itself to a healthy 0.0.2.
-  `--rename [--from-ref REF]` builds the pre-rename app from REF as Daily.app 0.4.1 and lets its own
+  `--rename [--from-ref REF]` builds the pre-rename app from REF (own checkout and target dir) as Daily.app 0.4.1, checks the ~/.daily and Application Support data move in a temp HOME, and lets its own
   updater install Nod 0.5.0 (with `--gui`: through to the self-move and the `Daily.app` symlink).
 - **Acceptance** (operator): on the mini, release v0.0.1, install it, publish v0.0.2, and confirm that v0.0.1
   updates itself to v0.0.2.

@@ -564,8 +564,14 @@ pub struct AgentAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResultStatus {
+    /// `proposed` / `approved` are accepted as the same.
+    #[serde(alias = "proposed", alias = "approved")]
     Pending,
+    /// `sending` is accepted as the same.
+    #[serde(alias = "sending")]
     Running,
+    /// `sent` / `dismissed` are accepted as the same.
+    #[serde(alias = "sent", alias = "dismissed")]
     Done,
     Failed,
     /// Same as `done` (v1 short form).
@@ -611,16 +617,38 @@ impl ProposalActionType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
+    /// Waiting for the user (`needs_you` is accepted as the same).
+    #[serde(alias = "needs_you")]
     Proposed,
     Approved,
+    /// `pending` is accepted as the same.
+    #[serde(alias = "pending")]
     Running,
     /// A mail action is being sent.
     Sending,
     /// A mail action was sent (`link` points at the thread).
     Sent,
+    /// `ok` is accepted as the same.
+    #[serde(alias = "ok")]
     Done,
+    /// `error` is accepted as the same.
+    #[serde(alias = "error")]
     Failed,
     Dismissed,
+}
+
+impl ActionStatus {
+    /// Nothing more will happen to the action: sent, done, dismissed or failed.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Sent | Self::Done | Self::Dismissed | Self::Failed
+        )
+    }
+    /// Approved and not finished yet.
+    pub fn in_motion(self) -> bool {
+        matches!(self, Self::Approved | Self::Running | Self::Sending)
+    }
 }
 
 /// A mail recipient in a proposed forward/reply.

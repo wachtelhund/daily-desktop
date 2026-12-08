@@ -548,6 +548,22 @@ impl Store {
     }
 
     /// Insert or update a batch in one transaction (incremental sync).
+    /// [`Store::upsert`] for callers holding a shared reference (a few rows; one transaction).
+    pub fn upsert_shared<T: Item>(&self, items: &[T]) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(st)?;
+        Self::write_rows(&tx, items)?;
+        tx.commit().map_err(st)?;
+        self.notify(Change::Items {
+            collection: T::COLLECTION,
+            count: items.len(),
+        });
+        Ok(())
+    }
+
     pub fn upsert<T: Item>(&mut self, items: &[T]) -> Result<()> {
         let tx = self.conn.transaction().map_err(st)?;
         Self::write_rows(&tx, items)?;

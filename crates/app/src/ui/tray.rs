@@ -93,6 +93,8 @@ pub struct Entry {
     pub expired: bool,
     /// Already run again as this request.
     pub retried_as: Option<String>,
+    /// A result for it was rejected or ignored (shown, never silent).
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -171,6 +173,7 @@ impl Tray {
             unseen: false,
             expired: false,
             retried_as: None,
+            warning: None,
         });
     }
 
@@ -215,6 +218,7 @@ impl Tray {
                     }
                     x.unseen = unseen;
                     x.expired = e.expired;
+                    x.warning = e.warning;
                     if e.retried_as.is_some() {
                         x.retried_as = e.retried_as;
                     }
@@ -233,6 +237,7 @@ impl Tray {
                     unseen,
                     expired: e.expired,
                     retried_as: e.retried_as,
+                    warning: e.warning,
                 }),
             }
         }
@@ -550,6 +555,17 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
         );
     }
+    if let Some(w) = &e.warning {
+        col = col.push(
+            container(
+                text(format!("⚠ Nod could not use a result: {w}"))
+                    .size(size::SMALL)
+                    .color(color::ORANGE)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
+        );
+    }
     let mut links = row![].spacing(space::MD).align_y(Alignment::Center);
     let expired = match e.opens {
         // One retry per card: on the fix/act/do-it row, not the approve.
@@ -617,12 +633,16 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     col = col.push(
         container(links).padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
     );
-    button(col)
+    let row_el: Element<'a, Message> = button(col)
         .width(Length::Fill)
         .padding(space::MD)
         .style(theme::row_item(expanded))
         .on_press(Message::Tray(Msg::Row(i)))
-        .into()
+        .into();
+    // A request that just arrived slides in.
+    let p =
+        motion::Tween::new(e.since, motion::dur::ENTER, motion::ease::out_cubic).at(app.clock.now);
+    super::anim::slide_from(row_el, p, color::SURFACE, -motion::dist::STREAM)
 }
 
 /// The tray panel (docked right like the AI panel).
@@ -785,6 +805,7 @@ mod tests {
             expired: false,
             retried_as: None,
             retry_of: None,
+            warning: None,
         };
         // A fresh app (after a restart) gets the list back.
         let mut t = Tray::default();

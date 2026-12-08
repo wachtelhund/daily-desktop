@@ -100,6 +100,8 @@ pub mod color {
 
 /// Fixed layout metrics (virtualised lists and the week grid rely on them).
 pub mod layout {
+    /// Strike-through line thickness over a ticked step.
+    pub const STRIKE: f32 = 1.5;
     /// Readable measure for the mail body.
     pub const READ_W: f32 = 720.0;
     pub const AVATAR_LG: f32 = 40.0;
@@ -263,7 +265,7 @@ pub const MONO_BOLD: Font = Font {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Daily Synthwave",
+        "Nod Synthwave",
         iced::theme::Palette {
             background: color::BG,
             text: color::TEXT,
@@ -690,6 +692,14 @@ pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// The strike-through line over a ticked step.
+pub fn strike(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        ..Default::default()
+    }
+}
+
 /// Next-step checkbox: outlined; filled magenta when done.
 pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -708,6 +718,7 @@ pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// The per-item "Fix" button: a quiet magenta tint and hairline; hover deepens the tint.
 pub fn button_fix(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
@@ -1140,6 +1151,24 @@ pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
         ),
         shadow: Shadow::default(),
         text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// The filled part of an action's progress track (flat, no glow).
+pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, a))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        ..Default::default()
+    }
+}
+
+/// An action's progress track at opacity `a` (fades out once done).
+pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(color::VIOLET, 0.18 * a))),
+        border: border(Color::TRANSPARENT, radius::PILL),
         ..Default::default()
     }
 }

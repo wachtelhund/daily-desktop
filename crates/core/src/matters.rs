@@ -203,6 +203,9 @@ pub struct ActivityEntry {
     /// The fix/act/do_it or approve request this one re-ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
+    /// The latest result for this request that Nod rejected or ignored (shown, never silent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// Counts for the tray pill and the dock badge.
@@ -216,6 +219,8 @@ pub struct ActivityCounts {
     pub failed: usize,
     /// Finished (done/failed) and needs_you entries the user has not seen yet.
     pub unseen: usize,
+    /// Entries with a rejected/ignored result ([`ActivityEntry::warning`]).
+    pub warnings: usize,
 }
 
 impl ActivityCounts {
@@ -229,6 +234,9 @@ impl ActivityCounts {
                 ActivityState::NeedsYou => c.needs_you += 1,
                 ActivityState::Done => c.done += 1,
                 ActivityState::Failed => c.failed += 1,
+            }
+            if e.warning.is_some() {
+                c.warnings += 1;
             }
             if !e.seen && (e.state.is_finished() || e.state == ActivityState::NeedsYou) {
                 c.unseen += 1;

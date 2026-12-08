@@ -330,7 +330,11 @@ impl Updater {
                             from: from.unwrap_or_else(|| self.current.clone()),
                             to,
                         });
-                        if self.cfg.managed && health::launch(&self.cfg.install_path).is_ok() {
+                        // Restart once this process is gone (it holds the socket).
+                        if self.cfg.managed
+                            && health::launch_after_exit(&self.cfg.install_path, std::process::id())
+                                .is_ok()
+                        {
                             return exit();
                         }
                     }

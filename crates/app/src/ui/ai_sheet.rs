@@ -357,7 +357,7 @@ pub fn connect_hint<'a>() -> Element<'a, Message> {
                 .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
                 .color(color::ORANGE),
-            muted("Daily sends questions and fixes to your own agent over a signed webhook. Add ~/.daily/agent.json with your webhook_url; until then requests wait in the outbox.")
+            muted("Nod sends questions and fixes to your own agent over a signed webhook. Add ~/.nod/agent.json with your webhook_url; until then requests wait in the outbox.")
                 .size(size::SMALL),
         ]
         .spacing(space::XS),
@@ -451,7 +451,7 @@ fn context_block(s: &Sheet) -> Element<'_, Message> {
             let [m, e, p, i] = s.counts;
             column![
                 small_caps("CONTEXT"),
-                text("Everything Daily has cached")
+                text("Everything Nod has cached")
                     .size(size::BODY)
                     .font(theme::SANS_SEMIBOLD),
                 row![
