@@ -136,13 +136,20 @@ fn block<'a>(app: &'a App, p: &Placed, height: f32) -> Element<'a, Message> {
                 .width(Length::Fixed(layout::ACCENT_BAR))
                 .height(Length::Fill)
                 .style(theme::bar(accent)),
-            c.clip(true).padding([space::XXS + 1.0, 0.0]),
+            c.clip(true).padding([
+                if height >= 30.0 {
+                    space::XXS + 1.0
+                } else {
+                    0.0
+                },
+                0.0
+            ]),
         ]
         .spacing(space::XS + 2.0),
     )
     .width(Length::Fill)
     .height(Length::Fixed(height))
-    .padding([space::XXS, space::XS])
+    .padding([if height >= 30.0 { space::XXS } else { 1.0 }, space::XS])
     .style(theme::event_card(
         accent,
         selected,
@@ -329,10 +336,18 @@ fn gutter(app: &App) -> Element<'_, Message> {
     layers.into()
 }
 
-fn grid(app: &App) -> Element<'_, Message> {
-    let w = &app.derived.week;
+/// Day columns shown: the whole week, or only the agenda day when narrow.
+fn shown_days(app: &App, narrow: bool) -> Vec<usize> {
+    if narrow {
+        vec![day_index(app, app.cal_day).unwrap_or(0)]
+    } else {
+        (0..app.derived.week.days.len()).collect()
+    }
+}
+
+fn grid<'a>(app: &'a App, days: &[usize]) -> Element<'a, Message> {
     let mut r = row![gutter(app)];
-    for di in 0..w.days.len() {
+    for &di in days {
         r = r.push(vline());
         r = r.push(day_column(app, di));
     }
@@ -348,11 +363,11 @@ fn grid(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn day_headers(app: &App) -> Element<'_, Message> {
+fn day_headers<'a>(app: &'a App, days: &[usize]) -> Element<'a, Message> {
     let w = &app.derived.week;
     let mut r = row![iced::widget::space().width(Length::Fixed(layout::HOUR_LABEL + 1.0))]
         .padding(Padding::ZERO.right(space::SM));
-    for d in &w.days {
+    for d in days.iter().map(|&i| &w.days[i]) {
         let today = d.date == app.derived.today;
         let agenda = d.date == Some(app.cal_day);
         let num = mono(&d.num)
@@ -391,7 +406,7 @@ fn day_headers(app: &App) -> Element<'_, Message> {
             None => cell,
         });
     }
-    if !w.any_all_day {
+    if !w.any_all_day || !days.iter().any(|&i| !w.days[i].all_day.is_empty()) {
         return r.into();
     }
     let mut all = row![
@@ -400,7 +415,7 @@ fn day_headers(app: &App) -> Element<'_, Message> {
             .padding(Padding::ZERO.top(space::XS))
     ]
     .padding(Padding::ZERO.right(space::SM));
-    for d in &w.days {
+    for d in days.iter().map(|&i| &w.days[i]) {
         let mut c = Column::new()
             .spacing(space::XXS)
             .width(Length::FillPortion(1))
@@ -428,10 +443,11 @@ fn day_headers(app: &App) -> Element<'_, Message> {
     column![r, all].spacing(space::SM).into()
 }
 
-fn week_card(app: &App) -> Element<'_, Message> {
+fn week_card(app: &App, narrow: bool) -> Element<'_, Message> {
+    let days = shown_days(app, narrow);
     let body: Element<'_, Message> = if app.snap.events.is_empty() {
         stack![
-            grid(app),
+            grid(app, &days),
             container(empty_state(
                 "◷",
                 color::VIOLET_LIGHT,
@@ -445,11 +461,11 @@ fn week_card(app: &App) -> Element<'_, Message> {
         ]
         .into()
     } else {
-        grid(app)
+        grid(app, &days)
     };
     container(
         column![
-            container(day_headers(app)).padding([space::SM, 0.0]),
+            container(day_headers(app, &days)).padding([space::SM, 0.0]),
             hline(),
             body
         ]
@@ -566,8 +582,12 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
     let mut c = column![
         row![
             dot(r.accent, 8.0),
-            label(&e.calendar),
-            iced::widget::space::horizontal(),
+            fit(
+                &e.calendar,
+                size_extra::LABEL,
+                theme::SANS_SEMIBOLD,
+                color::TEXT_MUTED
+            ),
             pill(
                 attendance_label(&e.attendance),
                 theme::attendance_color(&e.attendance)
@@ -741,7 +761,7 @@ fn side(app: &App) -> Element<'_, Message> {
 // Page
 // ---------------------------------------------------------------------------
 
-fn header(app: &App) -> Element<'_, Message> {
+fn header(app: &App, narrow: bool) -> Element<'_, Message> {
     let w = &app.derived.week;
     let (n, mins) = week_stats(w);
     let month = app.week_start + Duration::days(3);
@@ -757,46 +777,63 @@ fn header(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
     };
     let hours = format!("{}h{:02}", mins / 60, mins % 60);
-    row![
+    let mut r = row![
         column![
             text(format!(
                 "{} {}",
                 MONTHS_LONG[month.month0() as usize],
                 month.year()
             ))
-            .size(size::DISPLAY - 4.0)
-            .font(theme::SANS_BOLD),
-            mono(&w.title).size(size::SMALL).color(color::TEXT_MUTED),
+            .size(if narrow {
+                size::HEADLINE
+            } else {
+                size::DISPLAY - 4.0
+            })
+            .font(theme::SANS_BOLD)
+            .wrapping(text::Wrapping::None),
+            mono(&w.title)
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(space::XS),
         iced::widget::space::horizontal(),
-        stat(n.to_string(), "events"),
-        stat(hours, "booked"),
-        iced::widget::space().width(space::MD),
+    ]
+    .spacing(space::LG)
+    .align_y(Alignment::Center);
+    if !narrow {
+        r = r.push(stat(n.to_string(), "events"));
+        r = r.push(stat(hours, "booked"));
+        r = r.push(iced::widget::space().width(space::MD));
+    }
+    r.push(
         row![
             ghost("←", Some(Message::WeekShift(-1))),
             ghost("Today", Some(Message::WeekToday)),
             ghost("→", Some(Message::WeekShift(1))),
         ]
         .spacing(space::XS),
-    ]
-    .spacing(space::LG)
-    .align_y(Alignment::Center)
+    )
     .into()
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    container(
-        column![
-            header(app),
-            row![week_card(app), side(app)]
-                .spacing(space::LG)
-                .height(Length::Fill)
-        ]
-        .spacing(space::LG),
-    )
-    .padding([space::XL, space::XL])
-    .height(Length::Fill)
+    iced::widget::responsive(move |avail| {
+        // Below this width seven day columns get too thin: show the agenda day.
+        let narrow = avail.width < layout::CAL_WEEK_MIN + layout::CAL_SIDE + space::XL * 3.0;
+        container(
+            column![
+                header(app, narrow),
+                row![week_card(app, narrow), side(app)]
+                    .spacing(space::LG)
+                    .height(Length::Fill)
+            ]
+            .spacing(space::LG),
+        )
+        .padding([space::XL, space::XL])
+        .height(Length::Fill)
+        .into()
+    })
     .into()
 }
 

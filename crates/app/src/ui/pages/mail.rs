@@ -149,7 +149,7 @@ fn header(app: &App) -> Element<'_, Message> {
             .align_x(Alignment::End),
         ]
         .align_y(Alignment::Center),
-        filters,
+        filters.wrap().vertical_spacing(space::XS),
     ]
     .spacing(space::LG)
     .padding(Padding::from([space::XL, space::LG]).bottom(space::MD))
@@ -403,7 +403,7 @@ fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
         text(
             super::ellipsize(
                 &dec(&m.subject),
-                layout::READ_W * 2.0,
+                layout::READ_W * 1.5,
                 size::HEADLINE,
                 theme::SANS_BOLD,
             )

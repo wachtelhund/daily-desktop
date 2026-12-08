@@ -114,6 +114,8 @@ pub mod layout {
     pub const HOUR: f32 = 56.0;
     /// Width of the hour labels left of the week grid.
     pub const HOUR_LABEL: f32 = 52.0;
+    /// Narrowest week grid (7 days) before the calendar shows one day.
+    pub const CAL_WEEK_MIN: f32 = 700.0;
     /// Right column of the calendar page (mini month, agenda, detail).
     pub const CAL_SIDE: f32 = 304.0;
     /// One day cell in the mini month.
