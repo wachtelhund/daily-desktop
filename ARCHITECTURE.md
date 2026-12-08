@@ -133,11 +133,23 @@ app is not running.
    therefore never loses what the UI showed.
 3. **UI**: the subscription turns `Bus::Sync(event)` into `Message::Bus`, and `update` calls
    `snapshot.apply(event)`, an in-place patch with no re-query.
-4. **Errors** never blank the UI. The source's status becomes `Error` or `NeedsPermission`,
-   and the cached data stays on screen.
+4. **Errors** never blank the UI. The source's status becomes `PermissionNeeded`, `SetupNeeded`
+   or `Error` (`SourceState::from_error`), and the cached data stays on screen.
 
-Each source's status is `Off`, `Syncing`, `Ok`, `NeedsPermission { permission }` or
-`Error { message }`. A source with `enabled = false` is never called.
+Each source's status (`core::SourceState`, JSON tag `state`) is one of:
+
+| State | Fields | Set when | Source emits |
+| --- | --- | --- | --- |
+| `off` | | not enabled yet | |
+| `syncing` | | a sync is running | |
+| `ok` | | last sync succeeded | |
+| `permission_needed` | `permission` (`calendar`, `full_disk_access`, `automation`), `binary` | macOS (TCC) blocks access; `binary` is the app that must hold the grant (`Daily.app`, or the terminal running `daily`; home paths shown as `~`) | `Error::PermissionDenied { permission, binary }` |
+| `setup_needed` | `tool` (`gh`, `claude`, `mail`), `hint` | a tool or account is missing: gh not installed / signed out, claude missing / signed out, Mail without an account | `Error::SetupNeeded { tool, hint }` |
+| `error` | `message` | anything else; retried on the next interval | any other `Error` |
+
+`describe_en()` / `describe_sv()` give one plain line for each state (CLI and UI). Statuses stored
+before the rename load as `permission_needed` (`needs_permission` is a serde alias). A source with
+`enabled = false` is never called.
 
 ## First run and the agent handshake
 
@@ -156,8 +168,9 @@ Code: `crates/agentlink/src/{state,setup}.rs`, wired in `app/src/ui.rs`.
    `daily setup` → `daily status` → `daily sources enable github|ai|calendar|mail` (+ `daily sources test X`,
    `daily permissions request X`) → `daily sync` → `daily status` until `ready` → `daily setup --complete`.
    `daily status` lists `next_steps`, so the agent always knows what is left.
-4. The first request on the socket moves the screen to `AgentConnected`, which shows live progress
-   ("Agent connected 2/4 sources ready"). `SetupComplete` flips the UI to the overview live; no restart.
+4. The first request on the socket moves the screen to `AgentConnected`. The button and actions go away
+   and only a live checklist remains: "Your agent is setting up Daily 2/4" and one row per source with
+   its state in plain words (`checklist[].en`). Nothing on it is clickable; no other setup UI exists. `SetupComplete` flips the UI to the overview live; no restart.
 
 The CLI talks to the running app over the socket. If the app is not running, it works directly on the store
 (and `daily sync` runs one sync pass inline). Output is text; `--json` gives JSON.
@@ -197,10 +210,52 @@ the CLI fallback and shared helpers in `app/src/{cli,link}.rs`.
 - **MCP**: `daily mcp` is a minimal MCP server over stdio (protocol `2025-06-18`, tools only). Tool names are the
   method names with `_` for `.` (`sources_configure`, …); calls go to the same dispatcher as the CLI.
 
+### `daily status --json`
+
+The same object the `status` method returns (socket, JSON-RPC, MCP `status` tool). Fields are only
+added, never renamed; agents should ignore unknown fields.
+
+```jsonc
+{
+  "version": "0.1.0",              // build version (semver)
+  "app_running": true,             // false: the CLI answered from the store directly
+  "setup_complete": false,         // first-run screen left?
+  "ready": false,                  // every source enabled and ok
+  "progress": "2/4",               // green sources / all sources
+  "fixtures": false,               // DAILY_FIXTURES=1 demo data
+  "data_dir": "~/Library/Application Support/Daily",
+  "socket": "~/.daily/daily.sock",
+  "sources": [                     // core::SourceStatus, one per source, order mail, calendar, github, ai
+    { "kind": "mail", "enabled": true, "item_count": 0, "last_sync": null,
+      "state": { "state": "setup_needed", "tool": "mail",
+                 "hint": "Mail has no account: open Mail and add an account" } }
+  ],
+  "checklist": [                   // the same, in plain words (what the first-run screen shows)
+    { "source": "mail", "enabled": true, "green": false, "needs_action": true,
+      "en": "setup needed: Mail has no account: open Mail and add an account",
+      "sv": "Mail har inget konto: öppna Mail och lägg till ett" }
+  ],
+  "permissions": [                 // agentlink::permissions::PermissionStatus
+    { "permission": "full_disk_access", "grant": "granted",   // granted | denied | unknown
+      "needed_by": ["mail"], "binary": "Daily.app",
+      "how": "The user adds Daily.app under System Settings > …",
+      "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" }
+  ],
+  "next_steps": [                  // ordered; empty when ready and setup is complete
+    "mail: Mail has no account: open Mail and add an account; then `daily sources test mail` and `daily sync mail`",
+    "daily setup --complete"
+  ],
+  "update": { "state": "up_to_date", "checked": "2026-12-08T10:00:00Z" }  // updater::UpdateState
+}
+```
+
+Exit code: `daily status` exits 0 whenever it could answer; check `ready`. `daily sources test X`
+exits 1 when the source cannot work.
+
 ## macOS permissions (TCC)
 
 Daily never tries to bypass TCC. When a permission is missing, the source reports
-`NeedsPermission { permission }` and the agent asks the user to grant it.
+`PermissionNeeded { permission, binary }` and the agent asks the user to grant it to that binary.
 
 | Permission | Needed by | Binary that must hold it | Why |
 | --- | --- | --- | --- |

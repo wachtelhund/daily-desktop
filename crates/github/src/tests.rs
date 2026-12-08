@@ -234,10 +234,10 @@ fn refresh_reports_changes() {
 fn missing_gh_is_setup_needed() {
     let gh = GhCli::with_bin("/nonexistent/gh", Duration::from_secs(1));
     let e = gh.pull_requests().unwrap_err();
-    assert!(matches!(e, Error::SetupNeeded { ref tool } if tool == "gh"));
+    assert!(matches!(e, Error::SetupNeeded { ref tool, .. } if tool == "gh"));
     assert_eq!(
         e.to_string(),
-        "setup needed: gh is missing or not signed in"
+        "setup needed: gh: gh is not installed: install the GitHub CLI (brew install gh)"
     );
 }
 
