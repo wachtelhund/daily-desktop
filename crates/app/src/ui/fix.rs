@@ -307,6 +307,34 @@ impl Fix {
 }
 
 impl Fixes {
+    /// Start a fix card for `target` (tests: the item Fix button is gone;
+    /// cards come from Act and Do it).
+    #[cfg(test)]
+    pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
+        if let Some(f) = self.list.iter().find(|f| {
+            f.target == target && !matches!(f.state, State::Dismissed | State::Failed { .. })
+        }) {
+            let _ = f;
+            return None;
+        }
+        let request_id = self.next_id();
+        self.list.push(Fix {
+            request_id: request_id.clone(),
+            target: target.clone(),
+            title,
+            prompt: None,
+            label: "FIX",
+            step_id: None,
+            since: now,
+            state: State::Pending,
+        });
+        Some(Outgoing::Fix {
+            request_id,
+            target,
+            prompt: None,
+        })
+    }
+
     /// dd-link's dedupe guard blocks proposed action `ai` of card `fi`
     /// (you already replied, or the thread moved on): "Already replied".
     pub fn already_replied(&self, fi: usize, ai: usize) -> bool {
@@ -373,32 +401,6 @@ impl Fixes {
                 a.error_code = code.map(str::to_owned);
             }
         }
-    }
-
-    /// Start a fix for `target` (or return the live one for it).
-    pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
-        if let Some(f) = self.list.iter().find(|f| {
-            f.target == target && !matches!(f.state, State::Dismissed | State::Failed { .. })
-        }) {
-            let _ = f;
-            return None;
-        }
-        let request_id = self.next_id();
-        self.list.push(Fix {
-            request_id: request_id.clone(),
-            target: target.clone(),
-            title,
-            prompt: None,
-            label: "FIX",
-            step_id: None,
-            since: now,
-            state: State::Pending,
-        });
-        Some(Outgoing::Fix {
-            request_id,
-            target,
-            prompt: None,
-        })
     }
 
     /// "Do it for me" on a matter (or one step): a card, pending until the
@@ -487,11 +489,6 @@ impl Fixes {
         if let Some(f) = self.list.iter_mut().find(|f| f.request_id == old) {
             f.request_id = new.to_owned();
         }
-    }
-
-    /// The newest fix for `target`, if any.
-    pub fn for_target(&self, target: &Target) -> Option<usize> {
-        self.list.iter().rposition(|f| &f.target == target)
     }
 
     /// Upsert an agent result (by request id, then action id).
@@ -672,22 +669,6 @@ impl Fixes {
 }
 
 // --- View -------------------------------------------------------------------------------
-
-/// The small "Fix" button for a row or a reader.
-pub fn button<'a>(on_press: Message) -> Element<'a, Message> {
-    iced::widget::button(
-        row![
-            text("✦").size(size::CAPTION).color(color::MAGENTA),
-            text("Fix").size(size::SMALL).font(theme::SANS_SEMIBOLD)
-        ]
-        .spacing(space::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding([space::XXS + space::XXS, space::MD])
-    .style(theme::chip(false))
-    .on_press(on_press)
-    .into()
-}
 
 /// The synthwave "working" sweep: a neon segment travelling along a track.
 /// Static (centered, dimmer) when motion is reduced.
@@ -1363,15 +1344,6 @@ mod tests {
             crate::agent::request_in(&store, o.to_request(), chrono::Utc::now())
                 .expect("valid body");
         }
-    }
-
-    #[test]
-    fn start_once_per_live_target() {
-        let mut fx = Fixes::default();
-        let now = Instant::now();
-        assert!(fx.start(target(), "PR".into(), now).is_some());
-        assert!(fx.start(target(), "PR".into(), now).is_none());
-        assert!(fx.animating());
     }
 
     #[test]

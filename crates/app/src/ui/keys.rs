@@ -3,7 +3,7 @@
 //!
 //! - `⌘K` works everywhere, also while typing and with a sheet open.
 //! - Plain keys never fire while a text field has the key (`captured`).
-//! - `g` + letter navigates (`g o`, `g m`, `g k`, `g p`) within 1.2 s.
+//! - `g` + letter navigates (`g o`, `g y`, `g s`, `g a`) within 1.2 s.
 
 use std::time::{Duration, Instant};
 
@@ -50,12 +50,6 @@ impl Press {
 pub enum Go {
     Ongoing,
     Activity,
-    /// "Do next" (the v0.3.0 home).
-    Overview,
-    Mail,
-    Calendar,
-    Github,
-    Arc,
     Ai,
     Settings,
 }
@@ -70,20 +64,10 @@ pub enum Action {
     Close,
     Up,
     Down,
-    /// Enter in a list / palette.
-    Open,
     /// ⌘↵: submit the AI sheet, or copy a link in the palette.
     CommandEnter,
-    /// `j` / `k`: next / previous item in the current list.
-    Next,
-    Prev,
-    /// `a`: "Let AI fix it" for the selected item.
+    /// `a`: "Let AI fix it" for the open evidence item.
     Ai,
-    /// `u`: mark the open mail unread.
-    MarkUnread,
-    /// `[` / `]`: previous / next week in the calendar.
-    PrevWeek,
-    NextWeek,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -125,11 +109,6 @@ impl Shortcuts {
             return match p.key {
                 K::Char('o') => Some(Action::Go(Go::Ongoing)),
                 K::Char('y') => Some(Action::Go(Go::Activity)),
-                K::Char('d') => Some(Action::Go(Go::Overview)),
-                K::Char('m') => Some(Action::Go(Go::Mail)),
-                K::Char('k') => Some(Action::Go(Go::Calendar)),
-                K::Char('p') => Some(Action::Go(Go::Github)),
-                K::Char('r') => Some(Action::Go(Go::Arc)),
                 K::Char('a') => Some(Action::Go(Go::Ai)),
                 K::Char('s') => Some(Action::Go(Go::Settings)),
                 // "g g" starts over.
@@ -140,7 +119,7 @@ impl Shortcuts {
                 _ => None,
             };
         }
-        if p.repeat && !matches!(p.key, K::Char('j' | 'k') | K::Up | K::Down) {
+        if p.repeat {
             return None;
         }
         match p.key {
@@ -151,13 +130,7 @@ impl Shortcuts {
             K::Char('/') => Some(Action::Palette),
             K::Char('?') => Some(Action::Help),
             K::Char('r') => Some(Action::Refresh),
-            K::Char('j') | K::Down => Some(Action::Next),
-            K::Char('k') | K::Up => Some(Action::Prev),
             K::Char('a') => Some(Action::Ai),
-            K::Char('u') => Some(Action::MarkUnread),
-            K::Char('[') => Some(Action::PrevWeek),
-            K::Char(']') => Some(Action::NextWeek),
-            K::Enter => Some(Action::Open),
             _ => None,
         }
     }
@@ -169,11 +142,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         "Go to",
         &[
             ("g o", "Ongoing"),
-            ("g d", "Do next"),
-            ("g m", "Mail"),
-            ("g k", "Calendar"),
-            ("g p", "GitHub"),
-            ("g r", "Arc"),
+            ("g y", "Activity"),
             ("g a", "AI"),
             ("g s", "Settings"),
         ],
@@ -187,14 +156,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Esc", "Close"),
         ],
     ),
-    (
-        "Lists",
-        &[
-            ("j k", "Next / previous"),
-            ("a", "Let AI fix it"),
-            ("[ ]", "Previous / next week"),
-        ],
-    ),
+    ("Evidence", &[("a", "Let AI fix it")]),
     (
         "In the palette and AI sheet",
         &[
@@ -219,11 +181,14 @@ mod tests {
         let mut s = Shortcuts::default();
         assert_eq!(press(&mut s, K::Char('g'), t), None);
         assert_eq!(
-            press(&mut s, K::Char('m'), t + Duration::from_millis(300)),
-            Some(Action::Go(Go::Mail))
+            press(&mut s, K::Char('s'), t + Duration::from_millis(300)),
+            Some(Action::Go(Go::Settings))
         );
-        // Sequence consumed: a lone "k" is "previous" again.
-        assert_eq!(press(&mut s, K::Char('k'), t), Some(Action::Prev));
+        // The old list pages have no shortcut.
+        press(&mut s, K::Char('g'), t);
+        assert_eq!(press(&mut s, K::Char('m'), t), None);
+        // Sequence consumed: a lone "r" is "refresh" again.
+        assert_eq!(press(&mut s, K::Char('r'), t), Some(Action::Refresh));
     }
 
     #[test]
@@ -280,17 +245,13 @@ mod tests {
         assert_eq!(press(&mut s, K::Char('?'), t), Some(Action::Help));
         assert_eq!(press(&mut s, K::Char('r'), t), Some(Action::Refresh));
         assert_eq!(press(&mut s, K::Char('a'), t), Some(Action::Ai));
-        assert_eq!(press(&mut s, K::Char('u'), t), Some(Action::MarkUnread));
-        assert_eq!(press(&mut s, K::Char(']'), t), Some(Action::NextWeek));
+        for c in ['j', 'k', 'u', '[', ']'] {
+            assert_eq!(press(&mut s, K::Char(c), t), None);
+        }
         let rep = Press {
             repeat: true,
             ..Press::plain(K::Char('r'))
         };
         assert_eq!(s.handle(rep, t, false), None);
-        let rep_j = Press {
-            repeat: true,
-            ..Press::plain(K::Char('j'))
-        };
-        assert_eq!(s.handle(rep_j, t, false), Some(Action::Next));
     }
 }

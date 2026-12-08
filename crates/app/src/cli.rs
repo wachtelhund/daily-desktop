@@ -23,9 +23,6 @@ pub struct Cli {
     /// Open the window, print the time to first frame, and exit.
     #[arg(long)]
     pub bench_startup: bool,
-    /// Open the Mail page, scroll it every frame, print frame-time stats, and exit.
-    #[arg(long)]
-    pub bench_scroll: bool,
     /// Cycle pages, palette and boot motion every frame; print frame-time p50/p99 and exit.
     #[arg(long)]
     pub bench_anim: bool,

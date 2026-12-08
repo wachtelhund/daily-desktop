@@ -479,16 +479,11 @@ is synced within seconds, and it re-syncs every 5 min regardless.
 - **Measured 2026-12-08** (release, existing cache, fixtures, other agents compiling):
   first-frame median 87–93 ms over 5–30 runs.
 
-### Lists
+### Raw items
 
-- `vlist` virtualises long lists: fixed 56 px rows, and only the visible rows plus 6
-  overscan rows above and below are built. The Mail page loads up to 20,000 mails from the
-  store on a background task when opened, and shows the snapshot's mail until then.
-- `daily --bench-scroll` opens the Mail page, scrolls 37 px every frame for 300 frames, and
-  prints frame-interval and `view` build percentiles. Seed data with
-  `daily dev seed-fixtures --mail 5000`.
-- **Measured** with 5,004 rows (release, load average about 8): frame p50 8.2 ms, p95 9.6
-  ms, max 10.0 ms (120 Hz pacing); 0 frames over 17.5 ms; `view` build p95 ≤ 0.05 ms.
+- There are no list pages for mail, calendar, GitHub or Arc (v0.4.1). Raw items are
+  evidence: a matter's Sources chip opens one item read-only (`ui/pages/evidence.rs`),
+  with a way back to the matter. Sync and ingest still store every item.
 
 ### General
 

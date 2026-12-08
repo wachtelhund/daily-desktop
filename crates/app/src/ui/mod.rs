@@ -7,11 +7,9 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
-mod activity;
 mod ai_page;
 mod ai_sheet;
 mod anim;
-mod arc;
 mod bench;
 #[cfg(test)]
 mod demo;
@@ -19,12 +17,10 @@ mod derived;
 mod first_run;
 mod fix;
 mod fuzzy;
-mod github;
 mod horizon;
 mod keys;
 mod notify_ui;
 mod ongoing;
-mod overview;
 mod page;
 mod pages;
 mod palette;
@@ -39,19 +35,16 @@ mod tray;
 mod update_pill;
 mod widgets;
 
-use pages::{calendar, mail};
-
 use crate::jobs;
 use crate::motion;
 use crate::runtime::{self, Bus, Handles, SyncRequest};
 use crate::startup;
 use crate::theme::{self, space};
-use crate::vlist;
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Local};
 use daily_agentlink::UpdateAction;
 use daily_core::{ItemRef, Snapshot, SyncEvent};
 use daily_updater::UpdateState;
-use derived::{Derived, MailFilter, Target};
+use derived::{Derived, Target};
 use iced::widget::{container, mouse_area, opaque, stack};
 use iced::widget::{operation, text_editor};
 use iced::{Element, Length, Subscription, Task, keyboard};
@@ -61,22 +54,6 @@ use std::time::{Duration, Instant};
 /// Decode HTML entities that leak from providers (`&amp;`, `&#39;`,
 /// `&amp;lt;` …) in every text the UI shows, once per data change. Borrowing
 /// fast path: strings without '&' are not touched.
-/// The webhook `item` for a Do-next entry.
-fn kind_item(kind: daily_core::rank::DoKind, id: &str) -> daily_core::AgentItem {
-    use daily_core::AgentItemType as T;
-    use daily_core::rank::DoKind as K;
-    daily_core::AgentItem {
-        kind: match kind {
-            K::Mail => T::Mail,
-            K::Event => T::Event,
-            K::Pr => T::Pr,
-            K::Issue => T::Issue,
-            K::Arc => T::Arc,
-        },
-        id: id.to_owned(),
-    }
-}
-
 fn decode_snapshot(s: &mut Snapshot) {
     fn fix(t: &mut String) {
         if t.contains('&')
@@ -158,43 +135,21 @@ pub enum Page {
     /// Every request to the agent and where it stands: opens dd-ui3's tray
     /// panel over the current page (never the current page itself).
     Activity,
-    /// "Do next": the ranked list across sources (the v0.3.0 home).
-    Overview,
-    Mail,
-    Calendar,
-    Github,
-    Arc,
+    /// The AI insights page (dd-ai).
     Ai,
     /// Source health and the agent connection.
     Settings,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
-        Page::Ongoing,
-        Page::Activity,
-        Page::Mail,
-        Page::Calendar,
-        Page::Github,
-        Page::Arc,
-        Page::Overview,
-        Page::Ai,
-        Page::Settings,
-    ];
-    /// The sidebar (and the palette's GO TO). Raw item lists (mail,
-    /// calendar, GitHub, Arc, Do next, AI) are evidence, not destinations:
-    /// reachable from a matter's sources, or "Open raw sources (debug)".
+    /// The sidebar (and the palette's GO TO). Raw items (mail, events, PRs,
+    /// Arc) have no page: they are evidence, opened from a matter's sources.
     pub const NAV: [Page; 3] = [Page::Ongoing, Page::Activity, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Page::Ongoing => "Ongoing",
             Page::Activity => "Activity",
-            Page::Overview => "Do next",
-            Page::Mail => "Mail",
-            Page::Calendar => "Calendar",
-            Page::Github => "GitHub",
-            Page::Arc => "Arc",
             Page::Ai => "AI",
             Page::Settings => "Settings",
         }
@@ -205,11 +160,6 @@ impl Page {
         match self {
             Page::Ongoing => "◈",
             Page::Activity => "≋",
-            Page::Overview => "≡",
-            Page::Mail => "✉",
-            Page::Calendar => "▦",
-            Page::Github => "⑂",
-            Page::Arc => "◭",
             Page::Ai => "✦",
             Page::Settings => "⚙",
         }
@@ -219,11 +169,6 @@ impl Page {
         match self {
             Page::Ongoing => "g o",
             Page::Activity => "g y",
-            Page::Overview => "g d",
-            Page::Mail => "g m",
-            Page::Calendar => "g k",
-            Page::Github => "g p",
-            Page::Arc => "g r",
             Page::Ai => "g a",
             Page::Settings => "g s",
         }
@@ -240,11 +185,10 @@ pub enum Sel {
     Issue(u32),
 }
 
-/// What a Fix button is for: a snapshot item or an Arc item (by index).
+/// What an Act / Fix card is for: a snapshot item or a matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FixSubject {
     Item(Sel),
-    Arc(u32),
     /// An agent matter (index into `Snapshot::matters`).
     Matter(u32),
 }
@@ -284,15 +228,9 @@ pub struct App {
     notice: Option<&'static str>,
 
     // Mail
-    mail_filter: MailFilter,
     sel_mail: Option<String>,
-    mail_scroll: vlist::Scroll,
-    /// `--bench-scroll` state.
-    scroll_bench: Option<bench::ScrollBench>,
     /// `--bench-anim` state.
     anim_bench: Option<bench::AnimBench>,
-    /// Live agent requests and results (Home rail).
-    activity: activity::Feed,
     /// Ongoing: the matter open in the detail view (by id: survives pushes).
     matter_open: Option<String>,
     /// Ongoing detail: the Sources expander is open.
@@ -309,27 +247,11 @@ pub struct App {
     mail_render: Option<(String, pages::mail_body::Rendered)>,
     /// Quoted history expanded in the reader.
     show_quoted: bool,
-    draft: text_editor::Content,
-    draft_for: Option<String>,
-    /// Where the editor's draft came from (label above the editor).
-    draft_source: DraftSource,
-    /// The latest `draft_reply` request to the user's agent, if any.
-    draft_req: Option<DraftReq>,
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
     /// Evidence open on Ongoing: (matter id, source index).
     evidence: Option<(String, usize)>,
-
-    // Calendar
-    week_start: NaiveDate,
-    sel_event: Option<String>,
-    /// The day shown in the calendar's agenda and mini month.
-    cal_day: NaiveDate,
-
-    // GitHub
-    sel_gh: Option<ItemRef>,
-    gh_tab: github::Tab,
 
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
@@ -348,26 +270,6 @@ pub struct App {
     palette_sel: usize,
 
     ai_seq: u64,
-}
-
-/// Where the reply draft in the editor came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DraftSource {
-    None,
-    /// The local AI's draft from the insight ("Offline draft").
-    Offline,
-    /// The user's agent answered a `draft_reply` request.
-    Agent,
-}
-
-/// An open `draft_reply` request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftReq {
-    pub mail_id: String,
-    pub request_id: String,
-    pub since: Instant,
-    /// `Some` once the agent reported a failure.
-    pub error: Option<String>,
 }
 
 /// Optimistic read state wins over refreshes for this long.
@@ -398,9 +300,6 @@ pub enum Message {
     /// Desktop notifications: dock badge change or a banner click (dd-gh).
     Notify(crate::notify::UiEvent),
 
-    Select(Sel),
-    /// Click on a Do-next row (index into `derived.do_next`).
-    DoOpen(usize),
     /// Go to the item's page and select it.
     Show(Sel),
     /// Ongoing: open a matter's detail (index into `snap.matters`).
@@ -412,41 +311,17 @@ pub enum Message {
     ToggleQuiet,
     /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
     StepToggle(u32, u32),
-    Open(Sel),
-    CopyLink(Sel),
 
-    MailFilter(MailFilter),
-    MailScrolled(vlist::Scroll),
-    /// Full mail list for the Mail page, paged from the store off the UI thread.
-    MailLoaded(Result<Vec<daily_core::MailItem>, String>),
-    /// A frame was drawn while `--bench-scroll` runs.
-    BenchFrame(Instant),
     MailBody(String, Result<String, String>),
-    DraftEdit(text_editor::Action),
-    CopyDraft,
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
     /// Open source `.1` of matter `.0` as read-only evidence.
     OpenEvidence(u32, u32),
     /// Back from evidence to the matter.
     CloseEvidence,
-    /// `u` / button: mark the open mail unread (locally now, agent queued).
-    MarkUnread,
-    /// Ask the user's agent to draft a reply to the open mail.
-    AgentDraft,
-    /// The agent answered a `draft_reply` request (`daily ingest agent`).
-    AgentDrafted {
-        request_id: String,
-        result: Result<String, String>,
-    },
     /// Open a link (mail body, agent results and actions); only https opens.
     OpenLink(String),
 
-    GhTab(github::Tab),
-    /// Open an Arc item in the browser.
-    ArcOpen(u32),
-    /// Ask the agent to fix an item (opens the AI panel with the proposal).
-    FixFor(FixSubject),
     /// A proposal card interaction.
     Fix(fix::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
@@ -456,12 +331,6 @@ pub enum Message {
     /// The activity tray (pill, rows).
     Tray(tray::Msg),
 
-    WeekShift(i32),
-    WeekToday,
-    /// Show this day in the agenda (and its week in the grid).
-    CalDay(NaiveDate),
-    OpenVideo(u32),
-
     PaletteOpen,
     PaletteQuery(String),
     PaletteRun(usize),
@@ -469,7 +338,6 @@ pub enum Message {
     HelpOpen,
     CloseModal,
 
-    AiFor(Sel),
     AiMode(ai_sheet::Mode),
     AiPrompt(text_editor::Action),
     AiSuggest(usize),
@@ -534,8 +402,7 @@ impl App {
         let mut snap = snap;
         decode_snapshot(&mut snap);
         let now = Local::now();
-        let week_start = derived::monday_of(now.date_naive());
-        let derived = Derived::build(&snap, now, week_start);
+        let derived = Derived::build(&snap, now);
         let first_run = first_run::State::new(snap.setup_complete);
         let boot_t = Instant::now();
         Self {
@@ -555,12 +422,8 @@ impl App {
             shortcuts: keys::Shortcuts::default(),
             modal: None,
             notice: None,
-            mail_filter: MailFilter::default(),
             sel_mail: None,
-            mail_scroll: vlist::Scroll::default(),
-            scroll_bench: None,
             anim_bench: None,
-            activity: activity::Feed::default(),
             matter_open: None,
             sources_open: false,
             quiet_open: false,
@@ -569,17 +432,8 @@ impl App {
             mail_body: None,
             mail_render: None,
             show_quoted: false,
-            draft: text_editor::Content::new(),
-            draft_for: None,
-            draft_source: DraftSource::None,
-            draft_req: None,
             read_local: HashMap::new(),
             evidence: None,
-            week_start,
-            sel_event: None,
-            cal_day: now.date_naive(),
-            sel_gh: None,
-            gh_tab: github::Tab::default(),
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
@@ -625,8 +479,6 @@ impl App {
         // drafted, and the pulse of agent requests still running on Home.
         self.clock.continuous = self.first_run.is_first_run()
             || self.fixes.animating()
-            || self.draft_pending().is_some()
-            || (self.page == Page::Overview && self.activity.live())
             || self.tray.animating()
             || matches!(self.modal, Some(Modal::Tray));
     }
@@ -676,7 +528,7 @@ impl App {
     fn rebuild(&mut self) {
         decode_snapshot(&mut self.snap);
         self.apply_read_local();
-        self.derived = Derived::build(&self.snap, self.now, self.week_start);
+        self.derived = Derived::build(&self.snap, self.now);
     }
 
     /// Re-apply the user's own read/unread choices over (possibly stale)
@@ -739,46 +591,9 @@ impl App {
         }
     }
 
-    /// Ask the user's agent for a reply draft to the open mail.
-    fn request_draft(&mut self) {
-        let Some(m) = self
-            .sel_mail
-            .as_deref()
-            .and_then(|id| self.snap.mail.iter().find(|m| m.id == id))
-        else {
-            return;
-        };
-        let r = crate::agent_req::request(crate::agent_req::Req::DraftReply {
-            mail_id: m.id.clone(),
-            thread_id: m.thread_id.clone(),
-            instruction: None,
-        });
-        self.draft_req = Some(match r {
-            Ok(request_id) => DraftReq {
-                mail_id: m.id.clone(),
-                request_id,
-                since: Instant::now(),
-                error: None,
-            },
-            Err(e) => DraftReq {
-                mail_id: m.id.clone(),
-                request_id: String::new(),
-                since: Instant::now(),
-                error: Some(format!("Could not queue the request: {e}")),
-            },
-        });
-    }
-
     /// The activity tray panel is open.
     pub fn tray_open(&self) -> bool {
         matches!(self.modal, Some(Modal::Tray))
-    }
-
-    /// A draft request for the open mail that is still waiting.
-    pub fn draft_pending(&self) -> Option<&DraftReq> {
-        self.draft_req
-            .as_ref()
-            .filter(|d| d.error.is_none() && self.sel_mail.as_deref() == Some(d.mail_id.as_str()))
     }
 
     fn item_ref(&self, s: Sel) -> Option<ItemRef> {
@@ -815,19 +630,18 @@ impl App {
         }
     }
 
-    /// The selection on the current page, if any.
+    /// The open evidence item, if it is one the agent can act on.
     fn current_sel(&self) -> Option<Sel> {
-        match self.page {
-            Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
-            Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
-            Page::Github => self.resolve(self.sel_gh.as_ref()?),
-            // Arc items are not AI subjects (read-only, no Sel); activity is a panel.
-            Page::Arc | Page::Activity => None,
-            Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
-                .derived
-                .mail_list(MailFilter::Important)
-                .first()
-                .map(|&i| Sel::Mail(i)),
+        let (mid, si) = self.evidence.as_ref()?;
+        let m = self.snap.matters.iter().find(|m| m.id == *mid)?;
+        use pages::evidence::Item;
+        match pages::evidence::resolve(&self.snap, m.sources.get(*si)?)? {
+            Item::Mail(i) => Some(Sel::Mail(i as u32)),
+            Item::Event(i) => Some(Sel::Event(i as u32)),
+            Item::Pr(i) => Some(Sel::Pr(i as u32)),
+            Item::Issue(i) => Some(Sel::Issue(i as u32)),
+            // Arc items are not AI subjects (read-only, no Sel).
+            Item::Arc(_) => None,
         }
     }
 
@@ -842,97 +656,17 @@ impl App {
                 }
                 let id = m.id.clone();
                 self.sel_mail = Some(id.clone());
-                // Draft editor: the AI draft for this mail, if any.
-                let draft = self.derived.mail[i as usize]
-                    .insight
-                    .and_then(|x| self.snap.insights[x as usize].draft.as_deref())
-                    .unwrap_or("");
-                self.draft_source = if draft.trim().is_empty() {
-                    DraftSource::None
-                } else {
-                    DraftSource::Offline
-                };
-                self.draft =
-                    text_editor::Content::with_text(&daily_core::text::decode_entities(draft));
-                self.draft_for = Some(id.clone());
                 // Opening a mail reads it: instantly here, queued for the agent.
                 self.set_read(&id, true);
                 self.mail_body = None;
                 self.mail_render = None;
                 self.show_quoted = false;
-                let scroll = self.mail_scroll_offset_to_show(i);
-                let fetch = Task::perform(jobs::mail_body(id.clone()), move |r| {
+                Task::perform(jobs::mail_body(id.clone()), move |r| {
                     Message::MailBody(id.clone(), r)
-                });
-                Task::batch([scroll, fetch])
+                })
             }
-            Sel::Event(i) => {
-                if let Some(e) = self.snap.events.get(i as usize) {
-                    self.sel_event = Some(e.id.clone());
-                    self.cal_day = e.start.with_timezone(&Local).date_naive();
-                    let wk = derived::monday_of(self.cal_day);
-                    if wk != self.week_start {
-                        self.week_start = wk;
-                        self.rebuild();
-                    }
-                }
-                Task::none()
-            }
-            Sel::Pr(_) | Sel::Issue(_) => {
-                if let Some(t) = github::tab_of(self, s) {
-                    self.gh_tab = t;
-                }
-                self.sel_gh = self.item_ref(s);
-                Task::none()
-            }
+            Sel::Event(_) | Sel::Pr(_) | Sel::Issue(_) => Task::none(),
         }
-    }
-
-    fn mail_scroll_offset_to_show(&self, idx: u32) -> Task<Message> {
-        let list = self.derived.mail_list(self.mail_filter);
-        match list.iter().position(|&i| i == idx) {
-            Some(pos) => match mail::offset_to_show(self.mail_scroll, pos) {
-                Some(y) => operation::scroll_to(
-                    mail::LIST_ID,
-                    operation::AbsoluteOffset {
-                        x: None,
-                        y: Some(y),
-                    },
-                ),
-                None => Task::none(),
-            },
-            None => Task::none(),
-        }
-    }
-
-    /// `j` / `k` on the current page.
-    fn step(&mut self, delta: i32) -> Task<Message> {
-        let order: Vec<Sel> = match self.page {
-            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
-                .derived
-                .mail_list(self.mail_filter)
-                .iter()
-                .map(|&i| Sel::Mail(i))
-                .collect(),
-            Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
-            Page::Github => github::order(self),
-            Page::Arc | Page::Activity => Vec::new(),
-        };
-        if order.is_empty() {
-            return Task::none();
-        }
-        if matches!(self.page, Page::Ongoing | Page::Overview | Page::Ai) {
-            self.page = Page::Mail;
-        }
-        let cur = self
-            .current_sel()
-            .filter(|_| !matches!(self.page, Page::Ongoing | Page::Overview))
-            .and_then(|c| order.iter().position(|&x| x == c));
-        let next = match cur {
-            None => 0,
-            Some(p) => (p as i64 + i64::from(delta)).clamp(0, order.len() as i64 - 1) as usize,
-        };
-        self.select(order[next])
     }
 
     fn open_palette(&mut self) -> Task<Message> {
@@ -968,7 +702,6 @@ impl App {
         if self.agent_live {
             match crate::agent::request(out.to_request()) {
                 Ok(id) => {
-                    self.record_sent(&id, &out);
                     self.tray.record(id.clone(), kind, title, opens);
                     return id;
                 }
@@ -1007,7 +740,6 @@ impl App {
         let id = match stored.then(|| crate::agent::retry(&old)) {
             Some(Ok(id)) => {
                 let (kind, title, opens) = self.tray_entry(&out);
-                self.record_sent(&id, &out);
                 self.tray.record(id.clone(), kind, title, opens);
                 id
             }
@@ -1089,31 +821,28 @@ impl App {
         }
     }
 
-    /// Show a just-queued request in Agent activity at once (the worker
-    /// reports delivery later on the bus).
-    fn record_sent(&mut self, id: &str, out: &fix::Outgoing) {
-        use daily_core::{AgentDelivery, AgentKind};
-        let (kind, item) = match out {
-            fix::Outgoing::Fix { target, .. } => (AgentKind::Fix, Some(target.clone())),
-            fix::Outgoing::Act { target, .. } => (AgentKind::Act, Some(target.clone())),
-            fix::Outgoing::Ask { item, .. } => (AgentKind::Ask, item.clone()),
-            fix::Outgoing::DoIt { matter, .. } => (
-                AgentKind::DoIt,
-                Some(daily_core::AgentItem {
-                    kind: daily_core::AgentItemType::Matter,
-                    id: matter.id.clone(),
-                }),
-            ),
-            fix::Outgoing::Approve { .. } => (AgentKind::Approve, None),
-            fix::Outgoing::Dismiss { .. } => (AgentKind::Dismiss, None),
+    /// Send a fix request and show its card in the AI panel (snaps and
+    /// tests: the item Fix button went with the raw item pages).
+    #[cfg(test)]
+    pub(crate) fn fix_for(&mut self, subj: FixSubject) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(subj) else {
+            return Task::none();
         };
-        let state = if crate::agent::configured() {
-            AgentDelivery::Queued
-        } else {
-            AgentDelivery::NotConfigured
+        if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
+        }
+        let sel = match subj {
+            FixSubject::Item(s) => Some(s),
+            FixSubject::Matter(_) => None,
         };
-        self.activity
-            .on_queued(id, kind, item, state, chrono::Utc::now());
+        self.close_modal();
+        self.refresh_agent();
+        let mut sheet = ai_sheet::Sheet::new(self, sel);
+        sheet.fix = self.fixes.list.iter().rposition(|f| f.target == target);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        Task::none()
     }
 
     /// The wire target and a title for a Fix subject.
@@ -1171,40 +900,7 @@ impl App {
                     dec(&m.title),
                 )
             }
-            FixSubject::Arc(i) => {
-                let a = self.snap.arc.get(i as usize)?;
-                (
-                    Target {
-                        kind: Kind::Arc,
-                        id: a.id.clone(),
-                    },
-                    dec(&a.name),
-                )
-            }
         })
-    }
-
-    /// Fix button: send (or reuse) a fix request and show its card in the
-    /// AI panel, focused on the item.
-    fn fix_for(&mut self, subj: FixSubject) -> Task<Message> {
-        let Some((target, title)) = self.fix_target(subj) else {
-            return Task::none();
-        };
-        if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
-            let local = out.request_id().to_owned();
-            let id = self.send(out);
-            self.fixes.rekey(&local, &id);
-        }
-        let sel = match subj {
-            FixSubject::Item(s) => Some(s),
-            FixSubject::Arc(_) | FixSubject::Matter(_) => None,
-        };
-        self.close_modal();
-        self.refresh_agent();
-        let mut sheet = ai_sheet::Sheet::new(self, sel);
-        sheet.fix = self.fixes.for_target(&target);
-        self.modal = Some(Modal::Ai(Box::new(sheet)));
-        Task::none()
     }
 
     /// Refresh the tray from the persisted activity list (live app only).
@@ -1387,7 +1083,7 @@ impl App {
         };
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
-            FixSubject::Arc(_) | FixSubject::Matter(_) => None,
+            FixSubject::Matter(_) => None,
         };
         self.close_modal();
         self.refresh_agent();
@@ -1424,35 +1120,6 @@ impl App {
             }
             Target::Help => {
                 self.modal = Some(Modal::Help);
-                Task::none()
-            }
-            Target::Mail(i) => {
-                self.page = Page::Mail;
-                if !self.derived.mail_list(self.mail_filter).contains(&i) {
-                    self.mail_filter = MailFilter::All;
-                }
-                self.select(Sel::Mail(i))
-            }
-            Target::Event(i) => {
-                self.page = Page::Calendar;
-                self.select(Sel::Event(i))
-            }
-            Target::Pr(i) => {
-                self.page = Page::Github;
-                self.select(Sel::Pr(i))
-            }
-            Target::Issue(i) => {
-                self.page = Page::Github;
-                self.select(Sel::Issue(i))
-            }
-            Target::Arc(i) => {
-                if let Some(a) = self.snap.arc.get(i as usize) {
-                    jobs::open_url(&a.url);
-                }
-                Task::none()
-            }
-            Target::RawSources => {
-                self.page = Page::Mail;
                 Task::none()
             }
             Target::Matter(i) => {
@@ -1493,11 +1160,6 @@ impl App {
                 self.page = match g {
                     Go::Ongoing => Page::Ongoing,
                     Go::Activity => Page::Activity,
-                    Go::Overview => Page::Overview,
-                    Go::Mail => Page::Mail,
-                    Go::Calendar => Page::Calendar,
-                    Go::Github => Page::Github,
-                    Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
                     Go::Settings => Page::Settings,
                 };
@@ -1530,50 +1192,13 @@ impl App {
             }
             A::Up | A::Down => Task::none(),
             A::CommandEnter => match &self.modal {
-                Some(Modal::Palette) => {
-                    let t = self.palette_target(self.palette_sel);
-                    let sel = match t {
-                        Some(Target::Pr(i)) => Some(Sel::Pr(i)),
-                        Some(Target::Issue(i)) => Some(Sel::Issue(i)),
-                        _ => None,
-                    };
-                    match sel.and_then(|s| self.url(s)).map(str::to_owned) {
-                        Some(u) => {
-                            self.modal = None;
-                            self.copy(u)
-                        }
-                        None => Task::none(),
-                    }
-                }
                 Some(Modal::Ai(_)) => self.update(Message::AiSubmit),
                 _ => Task::none(),
             },
-            A::Open => match self.current_sel() {
-                Some(s @ (Sel::Pr(_) | Sel::Issue(_))) if self.page == Page::Github => {
-                    self.update(Message::Open(s))
-                }
-                Some(s @ Sel::Mail(_)) if self.page == Page::Overview => {
-                    self.page = Page::Mail;
-                    self.select(s)
-                }
-                _ => Task::none(),
-            },
-            A::Next => self.step(1),
-            A::Prev => self.step(-1),
             A::Ai => {
                 let s = self.current_sel();
                 self.open_ai(s)
             }
-            A::PrevWeek | A::NextWeek if self.page == Page::Calendar => {
-                self.update(Message::WeekShift(if action == A::NextWeek {
-                    1
-                } else {
-                    -1
-                }))
-            }
-            A::PrevWeek | A::NextWeek => Task::none(),
-            A::MarkUnread if self.page == Page::Mail => self.update(Message::MarkUnread),
-            A::MarkUnread => Task::none(),
         }
     }
 
@@ -1612,68 +1237,31 @@ impl App {
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
-                if let SyncEvent::AgentResult(res) = &e
-                    && res.kind == daily_core::AgentKind::DraftReply
-                    && res.status.is_final()
-                {
-                    let result = if res.status.is_failure() {
-                        Err(res
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "The agent could not draft a reply.".into()))
-                    } else {
-                        res.draft
-                            .clone()
-                            .filter(|d| !d.trim().is_empty())
-                            .ok_or_else(|| "The agent sent no draft.".into())
-                    };
-                    let _ = self.update(Message::AgentDrafted {
-                        request_id: res.request_id.clone(),
-                        result,
-                    });
-                }
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
-                let mail_changed = matches!(
-                    e,
-                    SyncEvent::Mail(_)
-                        | SyncEvent::MailUpserted { .. }
-                        | SyncEvent::Removed {
-                            feed: daily_core::Feed::Mail,
-                            ..
-                        }
-                );
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
                 if let SyncEvent::AgentResult(r) = &e {
                     match r.kind {
-                        // Fix and Act answers both carry a proposal for a card.
-                        daily_core::AgentKind::Fix => {
-                            self.fixes.apply(fix::Update::from(r));
-                        }
                         daily_core::AgentKind::Ask => {
                             if let Some(Modal::Ai(sheet)) = &mut self.modal {
                                 sheet.on_agent(r);
                             }
                         }
+                        // Fix, Act, Do it …: the answer lands on its card by id.
                         _ => {
-                            // Kinds added later (e.g. act) land on their card by id.
                             self.fixes.apply(fix::Update::from(r));
                         }
                     }
                 }
                 match e {
                     SyncEvent::AgentRequest {
-                        request_id,
-                        kind,
-                        state,
+                        request_id, state, ..
                     } => {
                         self.tray.on_delivery(&request_id, &state);
                         self.reload_tray();
-                        self.activity
-                            .on_request(&request_id, kind, state, chrono::Utc::now());
                         return Task::none();
                     }
                     SyncEvent::AgentResult(r) => {
@@ -1694,17 +1282,12 @@ impl App {
                         self.tray.on_result(&r);
                         self.reload_tray();
                         self.sync_tray_cards();
-                        self.activity.on_result(r, chrono::Utc::now());
                         return Task::none();
                     }
                     _ => {}
                 }
                 self.snap.apply(e);
                 self.rebuild();
-                if mail_changed && self.page == Page::Mail {
-                    // The bus carries the bounded snapshot list; reload the full one.
-                    return load_mail();
-                }
             }
             Message::Bus(Bus::Update(s)) => self.update = s,
             Message::Bus(Bus::AgentContact) => self.first_run.on_agent_contact(),
@@ -1727,10 +1310,6 @@ impl App {
                     self.first_run.on_setup_changed(true);
                     self.clock.keep_until(t + Duration::from_secs(1));
                 }
-                if startup::bench_scroll() {
-                    self.page = Page::Mail;
-                    return load_mail();
-                }
             }
             Message::Frame(t) => {
                 self.clock.tick(t);
@@ -1745,15 +1324,7 @@ impl App {
             Message::Notify(ev) => return self.on_notify(ev),
             Message::Tick => {
                 self.tray.prune(Instant::now());
-                let was_current = self.week_start == derived::monday_of(self.now.date_naive());
-                let was_today = self.cal_day == self.now.date_naive();
                 self.now = Local::now();
-                if was_current {
-                    self.week_start = derived::monday_of(self.now.date_naive());
-                }
-                if was_today {
-                    self.cal_day = self.now.date_naive();
-                }
                 self.notice = None;
                 self.rebuild();
             }
@@ -1763,63 +1334,13 @@ impl App {
                 let _ = self.handles.update.send(UpdateAction::Install);
             }
 
-            Message::Select(s) => return self.select(s),
-            Message::DoOpen(n) => {
-                let Some(r) = self.derived.do_next.get(n) else {
-                    return Task::none();
-                };
-                if let Some(s) = r.sel {
-                    return self.update(Message::Show(s));
-                }
-                if let Some(u) = &r.url {
-                    jobs::open_url(u);
-                }
-            }
+            // Items have no page of their own: show the original.
             Message::Show(s) => {
-                return self.run_target(match s {
-                    Sel::Mail(i) => Target::Mail(i),
-                    Sel::Event(i) => Target::Event(i),
-                    Sel::Pr(i) => Target::Pr(i),
-                    Sel::Issue(i) => Target::Issue(i),
-                });
-            }
-            Message::Open(s) => {
                 if let Some(u) = self.url(s) {
                     jobs::open_url(u);
                 }
             }
-            Message::CopyLink(s) => {
-                if let Some(u) = self.url(s).map(str::to_owned) {
-                    return self.copy(u);
-                }
-            }
 
-            Message::MailFilter(f) => {
-                self.mail_filter = f;
-                self.mail_scroll = vlist::Scroll {
-                    offset_y: 0.0,
-                    ..self.mail_scroll
-                };
-                return operation::scroll_to(
-                    mail::LIST_ID,
-                    operation::AbsoluteOffset {
-                        x: None,
-                        y: Some(0.0),
-                    },
-                );
-            }
-            Message::MailScrolled(s) => self.mail_scroll = s,
-            Message::MailLoaded(Ok(v)) => {
-                // The full list replaces the snapshot's bounded one; derived is
-                // rebuilt once here, never per frame.
-                self.snap.mail = v;
-                self.rebuild();
-                if startup::bench_scroll() && self.scroll_bench.is_none() {
-                    self.scroll_bench = Some(bench::ScrollBench::default());
-                }
-            }
-            Message::MailLoaded(Err(e)) => self.load_error = Some(e),
-            Message::BenchFrame(t) => return bench::frame(self, t),
             Message::MailBody(id, r) => {
                 if self.sel_mail.as_deref() == Some(id.as_str()) {
                     self.mail_render = match &r {
@@ -1831,47 +1352,10 @@ impl App {
                     self.mail_body = Some((id, r));
                 }
             }
-            Message::DraftEdit(a) => self.draft.perform(a),
             Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
             Message::OpenEvidence(mi, si) => return self.open_evidence(mi, si),
             Message::CloseEvidence => self.evidence = None,
-            Message::MarkUnread => {
-                if let Some(id) = self.sel_mail.clone() {
-                    self.set_read(&id, false);
-                }
-            }
-            Message::AgentDraft => self.request_draft(),
-            Message::AgentDrafted { request_id, result } => {
-                let Some(req) = self
-                    .draft_req
-                    .as_mut()
-                    .filter(|d| d.request_id == request_id)
-                else {
-                    // Not ours (or superseded by a newer request).
-                    return Task::none();
-                };
-                match result {
-                    Ok(text) => {
-                        if self.draft_for.as_deref() == Some(req.mail_id.as_str()) {
-                            self.draft = text_editor::Content::with_text(
-                                &daily_core::text::decode_entities(&text),
-                            );
-                            self.draft_source = DraftSource::Agent;
-                        }
-                        self.draft_req = None;
-                    }
-                    Err(e) => req.error = Some(e),
-                }
-            }
             Message::OpenLink(u) => jobs::open_url(&u),
-            Message::CopyDraft => {
-                let t = self.draft.text();
-                if !t.trim().is_empty() {
-                    return self.copy(t);
-                }
-            }
-
-            Message::FixFor(subj) => return self.fix_for(subj),
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
             Message::Tray(m) => return self.tray_msg(m),
@@ -1899,47 +1383,6 @@ impl App {
                 }
                 self.sync_tray_cards();
             }
-            Message::ArcOpen(i) => {
-                if let Some(u) = arc::url(self, i) {
-                    jobs::open_url(u);
-                }
-            }
-            Message::GhTab(t) => {
-                if self.gh_tab != t {
-                    self.gh_tab = t;
-                    self.sel_gh = None;
-                }
-            }
-
-            Message::WeekShift(d) => {
-                self.week_start += chrono::Duration::weeks(i64::from(d));
-                self.cal_day += chrono::Duration::weeks(i64::from(d));
-                self.rebuild();
-            }
-            Message::WeekToday => {
-                self.cal_day = self.now.date_naive();
-                self.week_start = derived::monday_of(self.cal_day);
-                self.rebuild();
-            }
-            Message::CalDay(d) => {
-                self.cal_day = d;
-                let wk = derived::monday_of(d);
-                if wk != self.week_start {
-                    self.week_start = wk;
-                    self.rebuild();
-                }
-            }
-            Message::OpenVideo(i) => {
-                if let Some(u) = self
-                    .snap
-                    .events
-                    .get(i as usize)
-                    .and_then(|e| e.video_url.as_deref())
-                {
-                    jobs::open_url(u);
-                }
-            }
-
             Message::PaletteOpen => return self.open_palette(),
             Message::PaletteQuery(q) => {
                 self.results = self.derived.search(&q);
@@ -1955,7 +1398,6 @@ impl App {
             Message::HelpOpen => self.modal = Some(Modal::Help),
             Message::CloseModal => self.close_modal(),
 
-            Message::AiFor(s) => return self.open_ai(Some(s)),
             Message::AiMode(m) => {
                 if let Some(Modal::Ai(sheet)) = &mut self.modal {
                     sheet.set_mode(m);
@@ -2007,15 +1449,9 @@ impl App {
             }
             Message::AiEvent(seq, e) => {
                 if let jobs::AiEvent::Draft {
-                    text,
-                    insight: Some(ins),
+                    insight: Some(ins), ..
                 } = &e
                 {
-                    if let ItemRef::Mail(id) = &ins.item
-                        && self.draft_for.as_deref() == Some(id.as_str())
-                    {
-                        self.draft = text_editor::Content::with_text(text);
-                    }
                     self.snap.apply(SyncEvent::Insights(vec![ins.clone()]));
                     self.rebuild();
                 }
@@ -2078,20 +1514,6 @@ fn trace_bus(e: &SyncEvent) {
     );
 }
 
-/// Most mail the Mail page holds in memory (paged from the store).
-const MAIL_PAGE_MAX: usize = 20_000;
-
-fn load_mail() -> Task<Message> {
-    Task::perform(
-        async {
-            daily_store::Store::open(&daily_store::default_path())
-                .and_then(|s| s.mail_page(None, MAIL_PAGE_MAX))
-                .map_err(|e| e.to_string())
-        },
-        Message::MailLoaded,
-    )
-}
-
 fn update(app: &mut App, msg: Message) -> Task<Message> {
     // Idle tracking for the opt-in auto-restart into a staged update.
     if !matches!(
@@ -2102,10 +1524,8 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
             | Message::Frame(_)
             | Message::Focus(_)
             | Message::Notify(crate::notify::UiEvent::Badge(_))
-            | Message::BenchFrame(_)
             | Message::Handshake(_)
             | Message::AgentOpened(..)
-            | Message::MailLoaded(_)
             | Message::MailBody(..)
     ) {
         runtime::update::note_user_input();
@@ -2114,10 +1534,6 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
     let modal_before = app.modal.is_some();
     let task = app.update(msg);
     app.after_update(before, modal_before);
-    if app.page == Page::Mail && before != Page::Mail {
-        // Entering the Mail page (click, shortcut, palette): load every cached mail.
-        return Task::batch([task, load_mail()]);
-    }
     task
 }
 
@@ -2132,12 +1548,7 @@ fn subscription(app: &App) -> Subscription<Message> {
         Subscription::run(notify_stream),
         iced::event::listen_with(on_event),
     ];
-    if app.scroll_bench.is_some() {
-        Subscription::batch(
-            base.into_iter()
-                .chain([iced::window::frames().map(Message::BenchFrame)]),
-        )
-    } else if app.drawn && app.clock.animating() {
+    if app.drawn && app.clock.animating() {
         Subscription::batch(
             base.into_iter()
                 .chain([iced::window::frames().map(Message::Frame)]),
@@ -2389,22 +1800,12 @@ mod tests {
     }
 
     #[test]
-    fn selecting_mail_loads_its_draft() {
-        let mut a = app();
-        let _ = a.update(Message::Select(Sel::Mail(0)));
-        assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-1"));
-        assert!(a.draft.text().starts_with("Hi Anna"));
-        let _ = a.update(Message::Select(Sel::Mail(1)));
-        assert!(a.draft.text().trim().is_empty());
-    }
-
-    #[test]
-    fn opening_mail_reads_it_optimistically_and_u_marks_unread() {
+    fn opening_mail_evidence_reads_it_optimistically() {
         let mut a = app();
         let id = a.snap.mail[0].id.clone();
         a.snap.mail[0].unread = true;
         a.rebuild();
-        let _ = a.update(Message::Select(Sel::Mail(0)));
+        let _ = a.select(Sel::Mail(0));
         assert!(!a.snap.mail[0].unread);
         assert!(
             crate::agent_req::sent()
@@ -2414,51 +1815,9 @@ mod tests {
         // A stale refresh (still unread at the source) does not flip it back.
         let mut stale = a.snap.mail.clone();
         stale[0].unread = true;
-        let _ = a.update(Message::MailLoaded(Ok(stale)));
+        a.snap.mail = stale;
+        a.rebuild();
         assert!(!a.snap.mail[0].unread);
-        // `u` in the mail page marks it unread again and queues that.
-        a.page = Page::Mail;
-        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('u'))));
-        assert!(a.snap.mail[0].unread);
-        assert!(
-            crate::agent_req::sent()
-                .iter()
-                .any(|(_, r)| *r == crate::agent_req::Req::MarkUnread(vec![id.clone()]))
-        );
-    }
-
-    #[test]
-    fn agent_draft_pending_then_result_or_error() {
-        let mut a = app();
-        let _ = a.update(Message::Select(Sel::Mail(1)));
-        let _ = a.update(Message::AgentDraft);
-        let rid = a.draft_pending().expect("pending").request_id.clone();
-        // Somebody else's result is ignored.
-        let _ = a.update(Message::AgentDrafted {
-            request_id: "other".into(),
-            result: Ok("nope".into()),
-        });
-        assert!(a.draft_pending().is_some());
-        // Failure: error state, retry makes a new pending request.
-        let _ = a.update(Message::AgentDrafted {
-            request_id: rid.clone(),
-            result: Err("busy".into()),
-        });
-        assert!(a.draft_pending().is_none());
-        assert_eq!(
-            a.draft_req.as_ref().and_then(|d| d.error.as_deref()),
-            Some("busy")
-        );
-        let _ = a.update(Message::AgentDraft);
-        let rid2 = a.draft_pending().expect("pending again").request_id.clone();
-        assert_ne!(rid, rid2);
-        let _ = a.update(Message::AgentDrafted {
-            request_id: rid2,
-            result: Ok("Hej Anna,\n\nlåter bra.".into()), // english-check: allow-swedish-fixture
-        });
-        assert!(a.draft_req.is_none());
-        assert_eq!(a.draft_source, DraftSource::Agent);
-        assert!(a.draft.text().starts_with("Hej Anna"));
     }
 
     #[test]
@@ -2485,10 +1844,10 @@ mod tests {
     #[test]
     fn activity_opens_the_tray_over_the_current_page() {
         let mut a = app();
-        a.page = Page::Mail;
+        a.page = Page::Settings;
         // Through the app's update (with its after-update hook), as iced runs it.
         let _ = super::update(&mut a, Message::Navigate(Page::Activity));
-        assert_eq!(a.page, Page::Mail);
+        assert_eq!(a.page, Page::Settings);
         assert!(a.tray_open());
     }
 
@@ -2501,54 +1860,29 @@ mod tests {
         let _ = a.update(Message::PaletteSubmit);
         assert!(a.modal.is_none());
         assert_eq!(a.page, Page::Settings);
-        let _ = a.update(Message::PaletteOpen);
-        let _ = a.update(Message::PaletteQuery("open raw sources".into()));
-        let _ = a.update(Message::PaletteSubmit);
-        assert_eq!(a.page, Page::Mail);
     }
 
     #[test]
-    fn keyboard_navigation_and_j_k() {
+    fn keyboard_goes_to_nav_pages_only() {
         let mut a = app();
-        let t = keys::Press {
-            key: keys::K::Char('g'),
-            command: false,
-            other_modifier: false,
-            captured: false,
-            repeat: false,
+        let g = |a: &mut App, c: char| {
+            let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('g'))));
+            let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char(c))));
         };
-        let _ = a.update(Message::Key(t));
-        let _ = a.update(Message::Key(keys::Press {
-            key: keys::K::Char('m'),
-            ..t
-        }));
-        assert_eq!(a.page, Page::Mail);
-        let _ = a.update(Message::Key(keys::Press {
-            key: keys::K::Char('j'),
-            ..t
-        }));
-        assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-1"));
-        let _ = a.update(Message::Key(keys::Press {
-            key: keys::K::Char('j'),
-            ..t
-        }));
-        assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-2"));
-        let _ = a.update(Message::Key(keys::Press {
-            key: keys::K::Char('a'),
-            ..t
-        }));
-        let Some(Modal::Ai(sheet)) = &a.modal else {
-            panic!("AI sheet should open")
-        };
-        // Fixture mail 2 needs a reply: the sheet opens in draft mode.
-        assert_eq!(sheet.mode, ai_sheet::Mode::Draft);
+        g(&mut a, 's');
+        assert_eq!(a.page, Page::Settings);
+        g(&mut a, 'o');
+        assert_eq!(a.page, Page::Ongoing);
+        // The old list shortcuts (g m, g k, g p, g r, g d) go nowhere.
+        for c in ['m', 'k', 'p', 'r', 'd'] {
+            g(&mut a, c);
+            assert_eq!(a.page, Page::Ongoing);
+        }
     }
-
     #[test]
-    fn ai_draft_result_lands_in_editor() {
+    fn ai_draft_result_saves_on_the_insight() {
         let mut a = app();
-        let _ = a.update(Message::Select(Sel::Mail(0)));
-        let _ = a.update(Message::AiFor(Sel::Mail(0)));
+        let _ = a.open_ai(Some(Sel::Mail(0)));
         let _ = a.update(Message::AiSubmit);
         let seq = a.ai_seq;
         let _ = a.update(Message::AiEvent(seq, jobs::AiEvent::Partial("New ".into())));
@@ -2566,7 +1900,7 @@ mod tests {
                 insight: Some(ins),
             },
         ));
-        assert_eq!(a.draft.text().trim(), "New draft");
+        assert_eq!(a.snap.insights[0].draft.as_deref(), Some("New draft"));
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!()
         };
@@ -2576,7 +1910,7 @@ mod tests {
     #[test]
     fn ai_plan_proposes_and_never_acts() {
         let mut a = app();
-        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.open_ai(Some(Sel::Pr(0)));
         let _ = a.update(Message::AiSubmit);
         // The question went to the agent as `ask`, about this PR.
         let Some(fix::Outgoing::Ask {
@@ -2611,7 +1945,7 @@ mod tests {
     #[test]
     fn ask_answer_for_another_request_is_ignored() {
         let mut a = app();
-        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.open_ai(Some(Sel::Pr(0)));
         let _ = a.update(Message::AiSubmit);
         a.agent_out.clear();
         a.agent_out.push(fix::Outgoing::Ask {
@@ -2738,24 +2072,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_button_queues_a_fix_and_shows_the_card() {
-        let mut a = app();
-        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
-        assert!(matches!(
-            a.agent_out.last(),
-            Some(fix::Outgoing::Fix { .. })
-        ));
-        let Some(Modal::Ai(sheet)) = &a.modal else {
-            panic!()
-        };
-        assert_eq!(sheet.fix, Some(0));
-        // A second press reuses the live fix.
-        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
-        assert_eq!(a.agent_out.len(), 1);
-        assert!(a.clock.continuous || a.fixes.animating());
-    }
-
-    #[test]
     fn palette_ai_action_opens_unfocused_sheet() {
         let mut a = app();
         let _ = a.update(Message::PaletteOpen);
@@ -2767,7 +2083,7 @@ mod tests {
     #[test]
     fn view_builds_for_every_page_and_modal() {
         let mut a = app();
-        for p in Page::ALL {
+        for p in [Page::Ongoing, Page::Activity, Page::Ai, Page::Settings] {
             a.page = p;
             let _ = view(&a);
         }
@@ -2775,7 +2091,7 @@ mod tests {
         let _ = view(&a);
         a.modal = Some(Modal::Help);
         let _ = view(&a);
-        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.open_ai(Some(Sel::Pr(0)));
         let _ = view(&a);
         a.modal = None;
         let _ = view(&a);

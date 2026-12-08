@@ -5,7 +5,6 @@ use super::snap::demo_app;
 use super::*;
 use crate::jobs::AiEvent;
 use daily_ai::{ActionKind, ActionPlan, ProposedAction};
-use daily_core::{SourceKind, SourceState};
 
 fn with(mut a: App, f: impl FnOnce(&mut App)) -> App {
     f(&mut a);
@@ -107,144 +106,6 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
 }
 
 /// Fabricated Arc projects and sites (demo "now" is Tue 8 Dec 2026).
-pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
-    use super::arc::{ArcItem, ArcKind, parse_due};
-    let it = |id: &str,
-              kind: ArcKind,
-              name: &str,
-              status: &str,
-              phase: Option<&str>,
-              next: Option<&str>,
-              due: Option<&str>,
-              owner: Option<&str>,
-              site: Option<&str>| ArcItem {
-        id: id.into(),
-        kind,
-        name: name.into(),
-        status: Some(status.into()),
-        phase: phase.map(Into::into),
-        next_step: next.map(Into::into),
-        due: due.and_then(parse_due).map(|d| d.0),
-        due_all_day: true,
-        owner: owner.map(Into::into),
-        site: site.map(Into::into),
-        updated_at: None,
-        url: format!("https://arc.example.invalid/items/{id}"),
-    };
-    let mut v = vec![
-        it(
-            "p-101",
-            ArcKind::Project,
-            "Northwind battery pilot",
-            "Active",
-            Some("Installation"),
-            Some("Confirm inverter delivery window"),
-            Some("2026-12-10"),
-            Some("Maya Chen"),
-            Some("Northwind HQ, Gothenburg"),
-        ),
-        it(
-            "p-102",
-            ArcKind::Project,
-            "Harbor Street solar retrofit",
-            "Blocked",
-            Some("Permits"),
-            Some("Answer the grid operator&#39;s questions"),
-            Some("2026-12-04"),
-            Some("Jonas Berg"),
-            Some("Harbor Street 12"),
-        ),
-        it(
-            "p-103",
-            ArcKind::Project,
-            "Fleet charging rollout",
-            "Active",
-            Some("Design"),
-            Some("Pick charger vendor"),
-            Some("2026-12-18"),
-            Some("Sofia Lind"),
-            None,
-        ),
-        it(
-            "p-104",
-            ArcKind::Project,
-            "Q1 demand-response program",
-            "Planned",
-            Some("Proposal"),
-            Some("Draft budget &amp; timeline"),
-            Some("2027-01-15"),
-            Some("Alex Park"),
-            None,
-        ),
-        it(
-            "p-099",
-            ArcKind::Project,
-            "Pilot data export",
-            "Done",
-            Some("Closed"),
-            None,
-            Some("2026-11-20"),
-            Some("Tom Lindqvist"),
-            None,
-        ),
-        it(
-            "s-201",
-            ArcKind::Site,
-            "Northwind HQ",
-            "Online",
-            Some("Monitoring"),
-            Some("Firmware update scheduled"),
-            Some("2026-12-14"),
-            Some("Ops"),
-            Some("Gothenburg"),
-        ),
-        it(
-            "s-202",
-            ArcKind::Site,
-            "Harbor Street 12",
-            "Fault",
-            Some("Inverter offline"),
-            Some("Send technician"),
-            Some("2026-12-08"),
-            Some("Ops"),
-            Some("Malmo"),
-        ),
-        it(
-            "s-203",
-            ArcKind::Site,
-            "Lakeside depot",
-            "Online",
-            Some("Monitoring"),
-            None,
-            None,
-            Some("Ops"),
-            Some("Lakeside"),
-        ),
-    ];
-    if long {
-        for a in &mut v {
-            a.name = format!(
-                "{} &ndash; extended scope with the second building and the parking garage",
-                a.name
-            );
-            if let Some(n) = &mut a.next_step {
-                n.push_str(
-                    " and loop in the electrical contractor before the site visit on Thursday",
-                );
-            }
-            a.owner = a
-                .owner
-                .take()
-                .map(|o| format!("{o} (programme lead, energy services)"));
-            a.phase = a
-                .phase
-                .take()
-                .map(|p| format!("{p} / waiting on third-party approval"));
-        }
-    }
-    v
-}
-
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / sent /
 /// failed, 2 = running / sending / proposed.
 fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
@@ -379,24 +240,23 @@ fn push_result(
 }
 
 /// The tray after work was set in motion and the panels were closed:
-/// an Act on an Arc site still running, an answered question, and
+/// an Act on a matter still running, an answered question, and
 /// (with `needs_you`) a Fix whose proposal waits for approval.
 fn tray_app(needs_you: bool, open: bool) -> App {
     use daily_core::{AgentKind as K, ResultStatus as R};
     let mut a = base();
     a.agent_name = Some("Master Chief".into());
-    a.snap.arc = arc_items(false);
-    a.page = Page::Arc;
+    a.page = Page::Ongoing;
     // 1. Ask a question, close the panel, the answer lands later.
     let _ = a.open_ai(None);
     let _ = a.update(Message::AiSuggest(1));
     let _ = a.update(Message::AiSubmit);
     a.close_modal();
-    // 2. Act on an Arc site, close the panel at once.
-    let _ = a.update(Message::ActFor(super::FixSubject::Arc(5)));
+    // 2. Act on a matter, close the panel at once.
+    let _ = a.update(Message::ActFor(super::FixSubject::Matter(1)));
     type_into(
         &mut a,
-        "Add a note that the inverter firmware update is moved to Monday",
+        "Send Westbrook Grid the updated single-line diagram today",
     );
     let _ = a.update(Message::Fix(super::fix::Msg::ComposeSend));
     a.close_modal();
@@ -416,11 +276,11 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         &ids[1],
         K::Act,
         R::Running,
-        Some("Opening the site in Arc…"),
+        Some("Drafting the mail to Westbrook Grid…"),
         None,
     );
     if needs_you {
-        let _ = a.update(Message::FixFor(super::FixSubject::Item(Sel::Pr(0))));
+        let _ = a.fix_for(super::FixSubject::Item(Sel::Pr(0)));
         a.close_modal();
         let rid = a
             .fixes
@@ -454,7 +314,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             r,
         ))));
         // A failed one, too.
-        let _ = a.update(Message::FixFor(super::FixSubject::Arc(1)));
+        let _ = a.fix_for(super::FixSubject::Item(Sel::Pr(1)));
         a.close_modal();
         let fid = a
             .tray
@@ -541,9 +401,9 @@ pub fn matter() -> daily_core::matters::Matter {
 /// latest mail in the thread): "Already replied", dimmed, no Approve & send.
 pub fn replied_app() -> App {
     let mut a = base();
-    a.page = Page::Mail;
+    a.page = Page::Ongoing;
     a.agent_name = Some("Master Chief".into());
-    let _ = a.update(Message::FixFor(super::FixSubject::Item(Sel::Mail(0))));
+    let _ = a.fix_for(super::FixSubject::Item(Sel::Mail(0)));
     let rid = a.fixes.list[0].request_id.clone();
     let mut u = fix_update(&rid, false, 0);
     for x in &mut u.actions {
@@ -605,9 +465,9 @@ fn fix_app(long: bool, stage: Option<u8>) -> App {
     } else {
         base()
     };
-    a.page = Page::Github;
+    a.page = Page::Ongoing;
     a.agent_name = Some("Master Chief".into());
-    let _ = a.update(Message::FixFor(super::FixSubject::Item(Sel::Pr(0))));
+    let _ = a.fix_for(super::FixSubject::Item(Sel::Pr(0)));
     if let Some(st) = stage {
         let rid = a.fixes.list[0].request_id.clone();
         a.fixes.apply(fix_update(&rid, long, st));
@@ -676,7 +536,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "Act: the prompt box for a PR, instruction typed",
             with(base(), |a| {
                 a.agent_name = Some("Master Chief".into());
-                a.page = Page::Github;
+                a.page = Page::Ongoing;
                 let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Pr(0))));
                 type_into(
                     a,
@@ -689,7 +549,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "Act: the instruction went to the agent",
             with(base(), |a| {
                 a.agent_name = Some("Master Chief".into());
-                a.page = Page::Github;
+                a.page = Page::Ongoing;
                 let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Pr(0))));
                 type_into(a, "Rebase on main and rerun the staging check");
                 let _ = a.update(Message::Fix(super::fix::Msg::ComposeSend));
@@ -727,72 +587,6 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             fix_app(false, Some(2)),
         ),
         (
-            "arc",
-            "Arc: projects and sites grouped by kind and status",
-            with(base(), |a| {
-                a.page = Page::Arc;
-                a.snap.arc = arc_items(false);
-            }),
-        ),
-        (
-            "arc-long",
-            "Arc with very long names, steps and owners",
-            with(base(), |a| {
-                a.page = Page::Arc;
-                a.snap.arc = arc_items(true);
-            }),
-        ),
-        (
-            "arc-empty",
-            "Arc before the agent pushed anything",
-            with(base(), |a| a.page = Page::Arc),
-        ),
-        (
-            "github-mine",
-            "GitHub, My PRs tab, failing PR selected",
-            with(base(), |a| {
-                a.page = Page::Github;
-                let _ = a.select(Sel::Pr(4));
-            }),
-        ),
-        (
-            "github-issues",
-            "GitHub, Issues tab, issue selected",
-            with(base(), |a| {
-                a.page = Page::Github;
-                let _ = a.select(Sel::Issue(0));
-            }),
-        ),
-        (
-            "github-empty",
-            "GitHub, no reviews waiting (designed empty state)",
-            with(base(), |a| {
-                a.page = Page::Github;
-                a.snap
-                    .pull_requests
-                    .retain(|p| p.role == daily_core::PrRole::Authored);
-                a.rebuild();
-            }),
-        ),
-        (
-            "github-setup",
-            "GitHub, gh not signed in (error state)",
-            with(base(), |a| {
-                a.page = Page::Github;
-                a.snap.pull_requests.clear();
-                a.snap.issues.clear();
-                for s in &mut a.snap.sources {
-                    if s.kind == SourceKind::Github {
-                        s.state = SourceState::SetupNeeded {
-                            tool: "gh".into(),
-                            hint: "Run gh auth login".into(),
-                        };
-                    }
-                }
-                a.rebuild();
-            }),
-        ),
-        (
             "palette-open",
             "Command palette, empty query (all groups)",
             with(base(), |a| {
@@ -820,7 +614,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "ai-sheet-streaming",
             "Let AI fix it, draft reply streaming in",
             with(base(), |a| {
-                a.page = Page::Mail;
+                a.page = Page::Ongoing;
                 let _ = a.select(Sel::Mail(0));
                 let _ = a.open_ai(Some(Sel::Mail(0)));
                 let _ = a.update(Message::AiSubmit);
@@ -837,7 +631,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "AI panel: the ask went to the agent, waiting for the answer",
             with(base(), |a| {
                 a.agent_name = Some("Master Chief".into());
-                a.page = Page::Github;
+                a.page = Page::Ongoing;
                 let _ = a.open_ai(Some(Sel::Pr(0)));
                 let _ = a.update(Message::AiSuggest(0));
                 let _ = a.update(Message::AiSubmit);
@@ -922,37 +716,9 @@ fn long_screens() -> Vec<(&'static str, App)> {
         ("fix-proposal", fix_app(true, Some(0))),
         ("fix-running-done", fix_app(true, Some(1))),
         (
-            "arc-long",
-            with(base(), |a| {
-                a.page = Page::Arc;
-                a.snap.arc = arc_items(true);
-            }),
-        ),
-        (
-            "github-review",
-            with(base(), |a| {
-                a.page = Page::Github;
-                let _ = a.select(Sel::Pr(0));
-            }),
-        ),
-        (
-            "github-mine",
-            with(base(), |a| {
-                a.page = Page::Github;
-                let _ = a.select(Sel::Pr(5));
-            }),
-        ),
-        (
-            "github-issues",
-            with(base(), |a| {
-                a.page = Page::Github;
-                let _ = a.select(Sel::Issue(0));
-            }),
-        ),
-        (
             "ai-sheet-plan",
             with(base(), |a| {
-                a.page = Page::Calendar;
+                a.page = Page::Ongoing;
                 let _ = a.open_ai(Some(Sel::Pr(0)));
                 let _ = a.update(Message::AiSubmit);
                 answer_ask(a, &plan());

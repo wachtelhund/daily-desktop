@@ -1,16 +1,13 @@
 //! Redesigned pages (v0.2.0): Mail and Calendar, plus the small building
 //! blocks they share. Styling comes only from `theme`.
 
-pub mod calendar;
 pub mod evidence;
-pub mod mail;
 pub mod mail_body;
 
-use crate::theme::{self, color, size, size_extra, space};
+use crate::theme::{self, color, size_extra};
 use crate::ui::Message;
-use crate::ui::widgets::mono;
-use iced::widget::{column, container, responsive, row, text};
-use iced::{Alignment, Color, Element, Font, Length};
+use iced::widget::{container, responsive, text};
+use iced::{Color, Element, Font, Length};
 use std::borrow::Cow;
 
 pub use daily_core::text::decode_entities as dec;
@@ -87,23 +84,6 @@ pub fn fit<'a>(s: &'a str, size: f32, font: Font, color: Color) -> Element<'a, M
     .into()
 }
 
-/// [`fit`] for text built in the view (owned).
-pub fn fit_owned<'a>(s: String, size: f32, font: Font, color: Color) -> Element<'a, Message> {
-    container(responsive(move |avail| {
-        let d = dec(&s);
-        text(ellipsize(&d, avail.width, size, font).into_owned())
-            .size(size)
-            .font(font)
-            .color(color)
-            .wrapping(text::Wrapping::None)
-            .into()
-    }))
-    .width(Length::Fill)
-    .height(Length::Fixed((size * 1.3).ceil()))
-    .clip(true)
-    .into()
-}
-
 /// Small-caps section label ("WHY IT MATTERS").
 pub fn label<'a>(s: &'a str) -> text::Text<'a> {
     text(s)
@@ -143,46 +123,6 @@ pub fn avatar<'a>(name: &str, d: f32) -> Element<'a, Message> {
     .into()
 }
 
-/// A glowing status dot of `d` px.
-pub fn dot<'a>(c: iced::Color, d: f32) -> Element<'a, Message> {
-    container(iced::widget::space())
-        .width(Length::Fixed(d))
-        .height(Length::Fixed(d))
-        .style(theme::dot(c))
-        .into()
-}
-
-/// A status dot with a tighter, quieter glow (dense rows).
-pub fn dot_soft<'a>(c: iced::Color, d: f32) -> Element<'a, Message> {
-    container(iced::widget::space())
-        .width(Length::Fixed(d))
-        .height(Length::Fixed(d))
-        .style(theme::dot_soft(c))
-        .into()
-}
-
-/// AI priority badge: dot + uppercase label; urgent/high glow.
-pub fn priority_badge<'a>(p: daily_core::Priority) -> Element<'a, Message> {
-    container(
-        row![
-            dot(theme::priority_color(p), 6.0),
-            text(match p {
-                daily_core::Priority::Urgent => "URGENT",
-                daily_core::Priority::High => "HIGH",
-                daily_core::Priority::Normal => "NORMAL",
-                daily_core::Priority::Low => "LOW",
-            })
-            .size(size_extra::LABEL)
-            .font(theme::SANS_BOLD),
-        ]
-        .spacing(space::XS + 2.0)
-        .align_y(Alignment::Center),
-    )
-    .padding([space::XXS + 1.0, space::SM])
-    .style(theme::priority_badge(p))
-    .into()
-}
-
 /// Horizontal hairline.
 pub fn hline<'a>() -> Element<'a, Message> {
     container(iced::widget::space())
@@ -190,39 +130,6 @@ pub fn hline<'a>() -> Element<'a, Message> {
         .height(Length::Fixed(1.0))
         .style(theme::divider)
         .into()
-}
-
-/// A designed empty state: ringed glyph, title, explanation, optional command.
-pub fn empty_state<'a>(
-    glyph: &'a str,
-    accent: iced::Color,
-    title: &'a str,
-    body: &'a str,
-    command: Option<&'a str>,
-) -> Element<'a, Message> {
-    let mut c = column![
-        container(text(glyph).size(size::HEADLINE).color(accent))
-            .center_x(Length::Fixed(72.0))
-            .center_y(Length::Fixed(72.0))
-            .style(theme::emblem(accent)),
-        iced::widget::space().height(space::SM),
-        text(title).size(size::TITLE).font(theme::SANS_SEMIBOLD),
-        text(body)
-            .size(size::SMALL)
-            .color(color::TEXT_MUTED)
-            .align_x(Alignment::Center),
-    ]
-    .spacing(space::SM)
-    .max_width(380.0)
-    .align_x(Alignment::Center);
-    if let Some(cmd) = command {
-        c = c.push(
-            container(mono(cmd).size(size::SMALL))
-                .padding([space::SM, space::MD])
-                .style(theme::code),
-        );
-    }
-    container(c).center(Length::Fill).into()
 }
 
 #[cfg(test)]

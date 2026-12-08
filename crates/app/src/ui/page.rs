@@ -1,7 +1,6 @@
 //! Page convention: how a page plugs into the shell.
 //!
-//! Each page is a module under `ui/` (overview, mail, calendar, github,
-//! ai_page) exposing two functions that [`parts`] dispatches to:
+//! Each page is a module under `ui/` (ongoing, settings, ai_page) exposing two functions that [`parts`] dispatches to:
 //!
 //! ```ignore
 //! /// The standard page header (big title, subtitle, actions). `None` lets a
@@ -16,9 +15,7 @@
 //! `Message` variants grouped per page in `ui/mod.rs`. Build bodies from
 //! `ui/widgets.rs` and `theme`; animate through `crate::motion`.
 
-use super::{
-    App, Message, Page, ai_page, arc, calendar, github, mail, ongoing, overview, settings,
-};
+use super::{App, Message, Page, ai_page, ongoing, settings};
 use iced::Element;
 use std::borrow::Cow;
 
@@ -40,11 +37,6 @@ pub fn parts(app: &App) -> (Option<Header<'_>>, Element<'_, Message>) {
         Page::Ongoing => (ongoing::header(app), ongoing::view(app)),
         // Never current (see `App::after_update`); the tray panel shows instead.
         Page::Activity => (ongoing::header(app), ongoing::view(app)),
-        Page::Overview => (overview::header(app), overview::view(app)),
-        Page::Mail => (None, mail::view(app)),
-        Page::Calendar => (None, calendar::view(app)),
-        Page::Github => (github::header(app), github::view(app)),
-        Page::Arc => (None, arc::view(app)),
         Page::Ai => (ai_page::header(app), ai_page::view(app)),
         Page::Settings => (settings::header(app), settings::view(app)),
     }
