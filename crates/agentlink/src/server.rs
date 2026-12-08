@@ -17,7 +17,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a live app gets to answer the liveness ping before its socket counts as stale.
 const LIVENESS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A single request line larger than this is refused.
-const MAX_LINE: usize = 64 * 1024;
+const MAX_LINE: usize = crate::ingest::MAX_PAYLOAD_BYTES + 64 * 1024;
 
 /// `~/.daily/daily.sock` (follows `DAILY_HOME`).
 pub fn socket_path() -> PathBuf {
@@ -203,7 +203,7 @@ mod tests {
         serve(&path, handler).unwrap();
         let mut s = UnixStream::connect(&path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut big = vec![b'x'; MAX_LINE + 10];
+        let mut big = vec![b' '; MAX_LINE + 10];
         big.push(b'\n');
         let _ = s.write_all(&big);
         let mut l = String::new();

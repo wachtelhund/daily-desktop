@@ -54,8 +54,9 @@ pub trait SyncTask: Send {
 /// `changes` lets tasks react to writes (the AI task listens for new input).
 pub fn tasks(fixtures: bool, changes: Option<&Changes>) -> Vec<Box<dyn SyncTask>> {
     vec![
-        mail::task(fixtures),
-        calendar::task(fixtures),
+        // Mail and calendar go through their provider (agent-bridge by default).
+        crate::providers::routed(SourceKind::Mail, mail::task(fixtures), fixtures),
+        crate::providers::routed(SourceKind::Calendar, calendar::task(fixtures), fixtures),
         github::task(fixtures),
         ai::task(fixtures, changes),
     ]

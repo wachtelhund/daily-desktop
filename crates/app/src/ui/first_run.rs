@@ -184,7 +184,7 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
         let detail = if state == SourceState::Off {
             "waiting".to_owned()
         } else {
-            state.describe_en()
+            state.describe()
         };
         let detail_color = match state {
             SourceState::Error { .. } => color::ORANGE,
@@ -197,7 +197,7 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
                     .width(Length::Fixed(layout::DOT))
                     .height(Length::Fixed(layout::DOT))
                     .style(theme::status_dot(m.color, m.filled, m.active)),
-                text(kind.label_en())
+                text(kind.label())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
                 text(detail).size(size::SMALL).color(detail_color),

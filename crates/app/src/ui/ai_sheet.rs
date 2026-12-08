@@ -264,7 +264,7 @@ pub fn view(s: &Sheet) -> Element<'_, Message> {
     let mut chips = row![].spacing(space::SM);
     for &a in s.actions {
         chips = chips.push(
-            button(text(a.label_sv()).size(size::SMALL))
+            button(text(a.label()).size(size::SMALL))
                 .padding([space::XS, space::MD])
                 .style(theme::chip(s.action == a))
                 .on_press(Message::AiPick(a)),

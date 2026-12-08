@@ -1,15 +1,18 @@
 //! AI jobs: their inputs, typed outputs, and validation of model answers.
 //!
-//! Parsing is lenient about form (fences, prose, Swedish priority words,
+//! Parsing is lenient about form (fences, prose, any-case priority words,
 //! wrapped arrays) and strict about content: unknown ids and refs are
-//! dropped, scores are clamped, lists are capped, empty answers are errors.
+//! dropped, scores are clamped, lists are capped, empty answers are errors,
+//! and answers that are not in English are rejected (they get one rewrite).
 
 use crate::error::{AiError, AiResult};
+use crate::input::{EventInput, MailInput, event_inputs, mail_inputs};
+use crate::language::looks_non_english;
 use crate::parse::{extract_json_value, truncate_chars};
 use chrono::Utc;
 use daily_core::{
-    AiContext, Brief, BriefPriority, CalendarEvent, Insight, Issue, ItemRef, MailItem, Priority,
-    PullRequest, Timestamp,
+    AiContext, AiTask, Brief, BriefPriority, Insight, Issue, ItemRef, Priority, PullRequest,
+    Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,8 +21,8 @@ use std::collections::HashSet;
 /// Owned context for queued jobs (the borrowed [`AiContext`] cannot cross threads).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
-    pub mail: Vec<MailItem>,
-    pub events: Vec<CalendarEvent>,
+    pub mail: Vec<MailInput>,
+    pub events: Vec<EventInput>,
     pub pull_requests: Vec<PullRequest>,
     pub issues: Vec<Issue>,
     pub now: Timestamp,
@@ -28,8 +31,8 @@ pub struct Context {
 impl Context {
     pub fn from_ai_context(c: &AiContext<'_>) -> Self {
         Self {
-            mail: c.mail.to_vec(),
-            events: c.events.to_vec(),
+            mail: mail_inputs(c.mail),
+            events: event_inputs(c.events),
             pull_requests: c.pull_requests.to_vec(),
             issues: c.issues.to_vec(),
             now: c.now.unwrap_or_else(Utc::now),
@@ -74,23 +77,24 @@ pub fn item_ref_str(r: &ItemRef) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     /// Score + reason per mail (batched internally).
-    Prioritize { mail: Vec<MailItem> },
-    /// Summary / key points for one mail.
-    MailInsight { mail: MailItem, body: String },
-    /// Swedish reply draft (plain text, streamed).
+    Prioritize { mail: Vec<MailInput> },
+    /// Summary / key points for one mail (uses its body when present).
+    MailInsight { mail: MailInput },
+    /// Reply draft (plain text, streamed). English unless `instructions` ask otherwise.
     DraftReply {
-        mail: MailItem,
-        body: String,
+        mail: MailInput,
         instructions: Option<String>,
     },
     /// The overview brief for today.
     DayOverview { ctx: Context },
-    /// "Låt AI fixa": free-text task -> proposed actions. Never executes anything.
+    /// "Let AI fix it": free-text task -> proposed actions. Never executes anything.
     Fix {
         task: String,
         focus: Option<ItemRef>,
         ctx: Context,
     },
+    /// One item from the AI sheet (summarise / draft / review / fix), plain text.
+    Assist { task: AiTask },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,6 +105,7 @@ pub enum JobKind {
     DraftReply,
     DayOverview,
     Fix,
+    Assist,
 }
 
 impl JobKind {
@@ -111,17 +116,19 @@ impl JobKind {
             Self::DraftReply => "draft_reply",
             Self::DayOverview => "day_overview",
             Self::Fix => "fix",
+            Self::Assist => "assist",
         }
     }
 
-    /// Swedish label for status chips.
-    pub fn label_sv(self) -> &'static str {
+    /// Label for status chips.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Prioritize => "Prioriterar mejl",
-            Self::MailInsight => "Sammanfattar",
-            Self::DraftReply => "Utkast till svar",
-            Self::DayOverview => "Dagens översikt",
-            Self::Fix => "Låt AI fixa",
+            Self::Prioritize => "Prioritising mail",
+            Self::MailInsight => "Summarising",
+            Self::DraftReply => "Drafting reply",
+            Self::DayOverview => "Today in brief",
+            Self::Fix => "Let AI fix it",
+            Self::Assist => "AI assist",
         }
     }
 
@@ -139,6 +146,7 @@ impl Job {
             Job::DraftReply { .. } => JobKind::DraftReply,
             Job::DayOverview { .. } => JobKind::DayOverview,
             Job::Fix { .. } => JobKind::Fix,
+            Job::Assist { .. } => JobKind::Assist,
         }
     }
 }
@@ -152,21 +160,32 @@ pub enum JobOutput {
     Draft(String),
     Overview(Brief),
     Plan(ActionPlan),
+    /// Plain-text answer (assist).
+    Text(String),
 }
 
 // ---------------------------------------------------------------------------
 // Priority parsing
 // ---------------------------------------------------------------------------
 
-/// Accepts English and Swedish words, any case.
+/// Any case; a few common synonyms.
 pub fn parse_priority(s: &str) -> Option<Priority> {
     Some(match s.trim().to_lowercase().as_str() {
-        "urgent" | "brådskande" | "akut" | "kritisk" => Priority::Urgent,
-        "high" | "hög" | "viktig" => Priority::High,
-        "normal" | "medium" | "medel" => Priority::Normal,
-        "low" | "låg" => Priority::Low,
+        "urgent" | "critical" => Priority::Urgent,
+        "high" | "important" => Priority::High,
+        "normal" | "medium" => Priority::Normal,
+        "low" => Priority::Low,
         _ => return None,
     })
+}
+
+/// Reject an answer whose text reads as another language.
+fn ensure_english<'a>(parts: impl IntoIterator<Item = &'a str>) -> AiResult<()> {
+    let text = parts.into_iter().collect::<Vec<_>>().join(" ");
+    if looks_non_english(&text) {
+        return Err(AiError::Parse("answer is not in English".into()));
+    }
+    Ok(())
 }
 
 /// The documented score bands.
@@ -209,7 +228,7 @@ const MAX_TEXT: usize = 2_000;
 // Prioritisation
 // ---------------------------------------------------------------------------
 
-/// AI priority for one mail: 0–100 score, band, and a short Swedish reason.
+/// AI priority for one mail: 0-100 score, band, and a short English reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailPriority {
     pub id: String,
@@ -232,7 +251,7 @@ impl MailPriority {
 
 /// Validate a prioritisation answer against the mail that was sent. Ids that
 /// were not asked about are dropped; duplicates keep the first.
-pub fn parse_priorities(text: &str, mail: &[MailItem]) -> AiResult<Vec<MailPriority>> {
+pub fn parse_priorities(text: &str, mail: &[MailInput]) -> AiResult<Vec<MailPriority>> {
     let v = extract_json_value(text)?;
     let rows = match &v {
         Value::Array(a) => a,
@@ -258,14 +277,14 @@ pub fn parse_priorities(text: &str, mail: &[MailItem]) -> AiResult<Vec<MailPrior
             .get("score")
             .and_then(|s| s.as_f64().or_else(|| s.as_str()?.trim().parse().ok()))
             .map(|s| s.clamp(0.0, 100.0).round() as u8);
-        let prio = str_field(r, &["priority", "prioritet"]).and_then(parse_priority);
+        let prio = str_field(r, &["priority"]).and_then(parse_priority);
         let (score, priority) = match (score, prio) {
             (Some(s), Some(p)) => (s, p),
             (Some(s), None) => (s, priority_for_score(s)),
             (None, Some(p)) => (score_for_priority(p), p),
             (None, None) => continue,
         };
-        let why = str_field(r, &["why", "reason", "motivering"]).unwrap_or("");
+        let why = str_field(r, &["why", "reason"]).unwrap_or("");
         out.push(MailPriority {
             id: id.to_owned(),
             score,
@@ -276,6 +295,7 @@ pub fn parse_priorities(text: &str, mail: &[MailItem]) -> AiResult<Vec<MailPrior
     if out.is_empty() && !mail.is_empty() {
         return Err(AiError::Parse("no usable priorities".into()));
     }
+    ensure_english(out.iter().map(|p| p.why.as_str()))?;
     Ok(out)
 }
 
@@ -293,7 +313,7 @@ pub struct MailInsight {
 }
 
 impl MailInsight {
-    /// As the shared [`Insight`] the overview shows ("Varför" = summary).
+    /// As the shared [`Insight`] the overview shows ("why" = summary).
     pub fn into_insight(self, mail_id: &str, created: Timestamp) -> Insight {
         Insight {
             item: ItemRef::Mail(mail_id.to_owned()),
@@ -307,9 +327,9 @@ impl MailInsight {
 
 pub fn parse_mail_insight(text: &str) -> AiResult<MailInsight> {
     let v = extract_json_value(text)?;
-    let summary = str_field(&v, &["summary", "sammanfattning"])
+    let summary = str_field(&v, &["summary"])
         .ok_or_else(|| AiError::Parse("insight without summary".into()))?;
-    let key_points = v
+    let key_points: Vec<String> = v
         .get("key_points")
         .and_then(Value::as_array)
         .map(|a| {
@@ -322,6 +342,12 @@ pub fn parse_mail_insight(text: &str) -> AiResult<MailInsight> {
                 .collect()
         })
         .unwrap_or_default();
+    let suggested_action = opt_text(&v, "suggested_action", MAX_WHY);
+    ensure_english(
+        std::iter::once(summary)
+            .chain(key_points.iter().map(String::as_str))
+            .chain(suggested_action.as_deref()),
+    )?;
     Ok(MailInsight {
         summary: truncate_chars(summary, MAX_TEXT).to_owned(),
         key_points,
@@ -329,7 +355,7 @@ pub fn parse_mail_insight(text: &str) -> AiResult<MailInsight> {
             .get("needs_reply")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        suggested_action: opt_text(&v, "suggested_action", MAX_WHY),
+        suggested_action,
         priority: str_field(&v, &["priority"])
             .and_then(parse_priority)
             .unwrap_or(Priority::Normal),
@@ -341,7 +367,7 @@ pub fn parse_mail_insight(text: &str) -> AiResult<MailInsight> {
 // ---------------------------------------------------------------------------
 
 /// Clean a plain-text draft: drop code fences, wrapping quotes and a leading
-/// "Ämne:" line the model sometimes adds anyway.
+/// "Subject:" line the model sometimes adds anyway.
 pub fn clean_draft(text: &str) -> AiResult<String> {
     let mut s = text.trim();
     if let Some(rest) = s.strip_prefix("```") {
@@ -352,7 +378,7 @@ pub fn clean_draft(text: &str) -> AiResult<String> {
         s = s[1..s.len() - 1].trim();
     }
     if let Some((first, rest)) = s.split_once('\n')
-        && first.trim_start().to_lowercase().starts_with("ämne:")
+        && first.trim_start().to_lowercase().starts_with("subject:")
     {
         s = rest.trim();
     }
@@ -360,6 +386,16 @@ pub fn clean_draft(text: &str) -> AiResult<String> {
         return Err(AiError::Parse("empty draft".into()));
     }
     Ok(s.to_owned())
+}
+
+/// [`clean_draft`] plus the English check, unless the user asked for something
+/// else (any instructions disable the check: they may name a language).
+pub fn parse_text(text: &str, user_instructions: Option<&str>) -> AiResult<String> {
+    let s = clean_draft(text)?;
+    if user_instructions.is_none_or(|i| i.trim().is_empty()) {
+        ensure_english([s.as_str()])?;
+    }
+    Ok(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +406,7 @@ pub fn parse_overview(text: &str, ctx: &Context) -> AiResult<Brief> {
     let v = extract_json_value(text)?;
     let body = str_field(&v, &["text", "brief"])
         .ok_or_else(|| AiError::Parse("brief without text".into()))?;
-    let priorities = v
+    let priorities: Vec<BriefPriority> = v
         .get("priorities")
         .and_then(Value::as_array)
         .map(|a| {
@@ -387,6 +423,11 @@ pub fn parse_overview(text: &str, ctx: &Context) -> AiResult<Brief> {
                 .collect()
         })
         .unwrap_or_default();
+    ensure_english(std::iter::once(body).chain(
+        priorities.iter().flat_map(|p: &BriefPriority| {
+            std::iter::once(p.title.as_str()).chain(p.why.as_deref())
+        }),
+    ))?;
     Ok(Brief {
         text: truncate_chars(body, MAX_TEXT).to_owned(),
         priorities,
@@ -395,7 +436,7 @@ pub fn parse_overview(text: &str, ctx: &Context) -> AiResult<Brief> {
 }
 
 // ---------------------------------------------------------------------------
-// "Låt AI fixa"
+// "Let AI fix it"
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,23 +453,23 @@ pub enum ActionKind {
 impl ActionKind {
     fn parse(s: &str) -> Self {
         match s.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
-            "reply" | "svara" => Self::Reply,
-            "schedule" | "boka" => Self::Schedule,
-            "review" | "granska" => Self::Review,
-            "follow_up" | "followup" | "påminn" => Self::FollowUp,
-            "read" | "läs" => Self::Read,
+            "reply" | "respond" => Self::Reply,
+            "schedule" | "book" => Self::Schedule,
+            "review" => Self::Review,
+            "follow_up" | "followup" | "remind" => Self::FollowUp,
+            "read" => Self::Read,
             _ => Self::Other,
         }
     }
 
-    pub fn label_sv(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Reply => "Svara",
-            Self::Schedule => "Boka",
-            Self::Review => "Granska",
-            Self::FollowUp => "Följ upp",
-            Self::Read => "Läs",
-            Self::Other => "Övrigt",
+            Self::Reply => "Reply",
+            Self::Schedule => "Schedule",
+            Self::Review => "Review",
+            Self::FollowUp => "Follow up",
+            Self::Read => "Read",
+            Self::Other => "Other",
         }
     }
 }
@@ -445,7 +486,7 @@ pub struct ProposedAction {
     pub draft: Option<String>,
 }
 
-/// Answer to "Låt AI fixa": a proposal, never executed automatically.
+/// Answer to "Let AI fix it": a proposal, never executed automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionPlan {
     pub summary: String,
@@ -481,6 +522,10 @@ pub fn parse_plan(text: &str, ctx: &Context) -> AiResult<ActionPlan> {
     if summary.is_empty() && actions.is_empty() {
         return Err(AiError::Parse("empty plan".into()));
     }
+    // Drafts are excluded: the user's task may ask for another language.
+    ensure_english(std::iter::once(summary).chain(actions.iter().flat_map(
+        |a: &ProposedAction| std::iter::once(a.title.as_str()).chain(a.detail.as_deref()),
+    )))?;
     Ok(ActionPlan {
         summary: truncate_chars(summary, MAX_TEXT).to_owned(),
         actions,
@@ -494,25 +539,29 @@ mod tests {
 
     fn ctx() -> Context {
         Context {
-            mail: fixtures::mail(),
-            events: fixtures::events(),
+            mail: mail_inputs(&fixtures::mail()),
+            events: event_inputs(&fixtures::events()),
             pull_requests: fixtures::pull_requests(),
             issues: fixtures::issues(),
             now: fixtures::now(),
         }
     }
 
+    /// "Waits for your reply." / "Anna wants you to check the contract before Friday."
+    const SV_WHY: &str = "V\u{e4}ntar p\u{e5} ditt svar.";
+    const SV_SUMMARY: &str = "Anna vill att du tittar p\u{e5} avtalet innan fredag.";
+
     #[test]
     fn priorities_are_validated() {
-        let mail = fixtures::mail();
+        let mail = ctx().mail;
         let (a, b) = (&mail[0].id, &mail[1].id);
         let text = format!(
             r#"```json
 {{"items":[
- {{"id":"{a}","score":97,"priority":"urgent","why":"Deadline fredag"}},
- {{"id":"mail:{b}","score":"20","priority":"LÅG","why":"Lunch"}},
- {{"id":"{a}","score":1,"priority":"low","why":"dubblett"}},
- {{"id":"okänd","score":50,"priority":"normal","why":"x"}},
+ {{"id":"{a}","score":97,"priority":"urgent","why":"Deadline on Friday"}},
+ {{"id":"mail:{b}","score":"20","priority":"LOW","why":"Lunch invite"}},
+ {{"id":"{a}","score":1,"priority":"low","why":"duplicate"}},
+ {{"id":"unknown","score":50,"priority":"normal","why":"x"}},
  {{"id":"{b}2","score":120}}
 ]}}
 ```"#
@@ -527,7 +576,7 @@ mod tests {
 
     #[test]
     fn priorities_fill_missing_band_or_score() {
-        let mail = fixtures::mail();
+        let mail = ctx().mail;
         let text = format!(
             r#"[{{"id":"{}","score":150}},{{"id":"{}","priority":"high"}}]"#,
             mail[0].id, mail[1].id
@@ -537,6 +586,35 @@ mod tests {
         assert_eq!((v[1].score, v[1].priority), (70, Priority::High));
         assert!(parse_priorities("[]", &mail).is_err());
         assert!(parse_priorities("[]", &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn non_english_answers_are_rejected() {
+        let mail = ctx().mail;
+        let prio = format!(
+            r#"[{{"id":"{}","score":80,"priority":"high","why":"{SV_WHY}"}}]"#,
+            mail[0].id
+        );
+        assert!(matches!(
+            parse_priorities(&prio, &mail),
+            Err(AiError::Parse(_))
+        ));
+        let insight = format!(
+            r#"{{"summary":"{SV_SUMMARY}","key_points":[],"needs_reply":true,"suggested_action":null,"priority":"high"}}"#
+        );
+        assert!(parse_mail_insight(&insight).is_err());
+        let brief = format!(r#"{{"text":"{SV_SUMMARY}","priorities":[]}}"#);
+        assert!(parse_overview(&brief, &ctx()).is_err());
+        let plan = format!(r#"{{"summary":"{SV_SUMMARY}","actions":[]}}"#);
+        assert!(parse_plan(&plan, &ctx()).is_err());
+        assert!(parse_text(SV_SUMMARY, None).is_err());
+        // The user asked for something specific: their call.
+        assert!(parse_text(SV_SUMMARY, Some("reply in Swedish")).is_ok());
+        // Plan drafts may be in the language the task asked for.
+        let plan = format!(
+            r#"{{"summary":"Reply to Anna.","actions":[{{"kind":"reply","title":"Reply to Anna","draft":"{SV_SUMMARY}"}}]}}"#
+        );
+        assert!(parse_plan(&plan, &ctx()).is_ok());
     }
 
     #[test]
@@ -550,10 +628,10 @@ mod tests {
     #[test]
     fn insight_parses_and_converts() {
         let i = parse_mail_insight(
-            r#"{"summary":"Anna vill ha svar.","key_points":["Fredag"," ",1],"needs_reply":true,"suggested_action":null,"priority":"hög"}"#,
+            r#"{"summary":"Anna wants an answer.","key_points":["Friday"," ",1],"needs_reply":true,"suggested_action":null,"priority":"High"}"#,
         )
         .unwrap();
-        assert_eq!(i.key_points, ["Fredag"]);
+        assert_eq!(i.key_points, ["Friday"]);
         assert!(i.needs_reply && i.suggested_action.is_none());
         let ins = i.into_insight("m1", fixtures::now());
         assert_eq!(ins.priority, Priority::High);
@@ -563,11 +641,11 @@ mod tests {
 
     #[test]
     fn draft_cleanup() {
-        assert_eq!(clean_draft("```\nHej Anna!\n```").unwrap(), "Hej Anna!");
-        assert_eq!(clean_draft("\"Hej!\"").unwrap(), "Hej!");
+        assert_eq!(clean_draft("```\nHi Anna!\n```").unwrap(), "Hi Anna!");
+        assert_eq!(clean_draft("\"Hi!\"").unwrap(), "Hi!");
         assert_eq!(
-            clean_draft("Ämne: Sv: Avtal\nHej Anna,\nTack!").unwrap(),
-            "Hej Anna,\nTack!"
+            clean_draft("Subject: Re: Contract\nHi Anna,\nThanks!").unwrap(),
+            "Hi Anna,\nThanks!"
         );
         assert!(clean_draft("  ").is_err());
     }
@@ -577,7 +655,7 @@ mod tests {
         let c = ctx();
         let mail_id = &c.mail[0].id;
         let text = format!(
-            r#"{{"text":"Lugn dag.","priorities":[{{"title":"Svara Anna","why":"Deadline","ref":"mail:{mail_id}"}},{{"title":"X","why":null,"ref":"mail:påhittad"}},{{"title":"","ref":null}},{{"title":"3"}},{{"title":"4"}}]}}"#
+            r#"{{"text":"A calm day.","priorities":[{{"title":"Reply to Anna","why":"Deadline","ref":"mail:{mail_id}"}},{{"title":"X","why":null,"ref":"mail:made-up"}},{{"title":"","ref":null}},{{"title":"3"}},{{"title":"4"}}]}}"#
         );
         let b = parse_overview(&text, &c).unwrap();
         assert_eq!(b.priorities.len(), 3);
@@ -591,12 +669,12 @@ mod tests {
         let c = ctx();
         let pr = &c.pull_requests[0].id;
         let mut actions = vec![format!(
-            r#"{{"kind":"review","title":"Granska PR","detail":null,"ref":"pr:{pr}","draft":null}}"#
+            r#"{{"kind":"review","title":"Review the PR","detail":null,"ref":"pr:{pr}","draft":null}}"#
         )];
-        actions.push(r#"{"kind":"svara","title":"Svara","draft":"Hej!","ref":"mail:nej"}"#.into());
-        actions.push(r#"{"kind":"teleport","title":"Okänt"}"#.into());
+        actions.push(r#"{"kind":"respond","title":"Reply","draft":"Hi!","ref":"mail:no"}"#.into());
+        actions.push(r#"{"kind":"teleport","title":"Unknown"}"#.into());
         for _ in 0..10 {
-            actions.push(r#"{"kind":"read","title":"Läs"}"#.into());
+            actions.push(r#"{"kind":"read","title":"Read"}"#.into());
         }
         let text = format!(r#"{{"summary":"Plan.","actions":[{}]}}"#, actions.join(","));
         let p = parse_plan(&text, &c).unwrap();
@@ -605,6 +683,7 @@ mod tests {
         assert_eq!(p.actions[1].kind, ActionKind::Reply);
         assert_eq!(p.actions[1].item, None);
         assert_eq!(p.actions[2].kind, ActionKind::Other);
+        assert_eq!(p.actions[0].kind.label(), "Review");
         assert!(parse_plan(r#"{"summary":"","actions":[]}"#, &c).is_err());
     }
 

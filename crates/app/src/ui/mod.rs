@@ -665,7 +665,15 @@ impl App {
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
-                let mail_changed = matches!(e, SyncEvent::Mail(_));
+                let mail_changed = matches!(
+                    e,
+                    SyncEvent::Mail(_)
+                        | SyncEvent::MailUpserted { .. }
+                        | SyncEvent::Removed {
+                            feed: daily_core::Feed::Mail,
+                            ..
+                        }
+                );
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }

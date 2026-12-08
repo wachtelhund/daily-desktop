@@ -213,6 +213,13 @@ impl CalendarSource for EventKitCalendar {
     }
 }
 
+/// The `macos-local` calendar provider (opt-in: `daily sources enable calendar --provider macos-local`).
+impl daily_core::CalendarProvider for EventKitCalendar {
+    fn provider(&self) -> daily_core::ProviderId {
+        daily_core::ProviderId::MacosLocal
+    }
+}
+
 /// Non-macOS builds: EventKit does not exist; the source is never configured.
 #[cfg(not(target_os = "macos"))]
 #[derive(Debug, Default, Clone, Copy)]
