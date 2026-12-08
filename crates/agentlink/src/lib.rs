@@ -23,6 +23,7 @@ pub mod protocol;
 pub mod server;
 pub mod setup;
 pub mod state;
+pub mod webhook;
 
 pub use protocol::{METHODS, Request, Response, UpdateAction};
 pub use server::{ControlHandler, SOCKET_NAME, request, serve, socket_path};
