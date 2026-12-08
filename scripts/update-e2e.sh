@@ -74,13 +74,18 @@ if [ "$rename" = 1 ]; then
   # ---------------------------------------------------------------- rename
   OLD=0.4.1 NEW=0.5.0
   echo "== build Daily $OLD from $from_ref and Nod $NEW from this tree (temp dir: $T)"
+  # The old ref builds in its own checkout AND its own target dir: cargo leaves
+  # a path crate's location out of its artifact hash, so a shared target dir
+  # would mix the two trees' workspace crates.
   git worktree add --detach "$T/old" "$from_ref" >/dev/null 2>&1
-  (cd "$T/old" && CARGO_TARGET_DIR="$OLDPWD/target" DAILY_BUILD_VERSION=$OLD \
+  (cd "$T/old" && unset CARGO_TARGET_DIR && DAILY_BUILD_VERSION=$OLD \
     DIST_DIR="$T/dist-old" scripts/release.sh "$OLD" >/dev/null)
   DAILY_BUILD_VERSION=$NEW DIST_DIR="$T/dist" scripts/release.sh "$NEW" >/dev/null
   mkdir -p "$T/releases/v$NEW"
   mv "$T"/dist/*-$NEW-aarch64.zip* "$T/releases/v$NEW/"
   ditto -x -k "$T/dist-old/Daily-$OLD-aarch64.zip" "$T/Applications"
+  # A spare copy of the old app for the data-migration check below.
+  mkdir -p "$T/old-app" && ditto -x -k "$T/dist-old/Daily-$OLD-aarch64.zip" "$T/old-app"
 
   export DAILY_INSTALL_PATH="$T/Applications/Daily.app"
   DAPP="$DAILY_INSTALL_PATH" NAPP="$T/Applications/Nod.app"
@@ -96,6 +101,40 @@ if [ "$rename" = 1 ]; then
   expect "Daily.app/.../nod" "$(ver "$DAPP/Contents/MacOS/nod")" "$NEW"
   expect "bundle name" "$(plutil -extract CFBundleName raw -o - "$DAPP/Contents/Info.plist")" "Nod"
   codesign --verify --strict --deep "$DAPP" && pass "installed bundle signature valid"
+  # Data migration ~/.daily -> ~/.nod and Application Support/Daily -> Nod, in
+  # a temp HOME without the DAILY_* overrides: the old app leaves its data,
+  # the new binary (called by its old name) moves it on first start.
+  H="$T/home-mig"
+  mkdir -p "$H"
+  inhome() { env -u DAILY_DATA_DIR -u DAILY_HOME -u DAILY_INSTALL_PATH -u DAILY_UPDATE_DIR \
+    -u NOD_DATA_DIR -u NOD_HOME HOME="$H" DAILY_NO_UPDATE_CHECK=1 "$@"; }
+  inhome "$T/old-app/Daily.app/Contents/MacOS/daily" --json dev seed-fixtures >/dev/null
+  mkdir -p "$H/.daily" && chmod 700 "$H/.daily"
+  printf '{"webhook_url": "https://example.com/nod-e2e-hook"}\n' > "$H/.daily/agent.json"
+  secret=$(openssl rand -hex 32)
+  (umask 077 && printf '%s' "$secret" > "$H/.daily/agent-webhook-secret")
+  db="$H/Library/Application Support/Daily/daily.sqlite"
+  sqlite3 "$db" "INSERT INTO outbox (request_id, kind, body, created_at, next_attempt_at)
+    VALUES ('e2e-1', 'test', '{}', 1, 4102444800);"
+  out=$(inhome "$T/old-app/Daily.app/Contents/MacOS/daily" --json agent outbox)
+  expect "old app sees its outbox" "$(jq -r .pending <<<"$out")" "1"
+  out=$(inhome "$DAPP/Contents/MacOS/daily" --json agent outbox)
+  expect "Nod reads the moved outbox" "$(jq -r .pending <<<"$out")" "1"
+  [ -L "$H/.daily" ] && pass "~/.daily is a symlink -> $(readlink "$H/.daily")" || fail "~/.daily not migrated"
+  [ -L "$H/Library/Application Support/Daily" ] && [ -d "$H/Library/Application Support/Nod" ] \
+    && pass "Application Support/Daily -> Nod" || fail "Application Support not migrated"
+  expect "~/.nod mode" "$(stat -f %Lp "$H/.nod")" "700"
+  expect "secret mode" "$(stat -f %Lp "$H/.nod/agent-webhook-secret")" "600"
+  [ "$(cat "$H/.nod/agent-webhook-secret")" = "$secret" ] && pass "secret unchanged" || fail "secret changed"
+  expect "agent.json kept" "$(jq -r .webhook_url "$H/.nod/agent.json")" "https://example.com/nod-e2e-hook"
+  expect "outbox row in Nod db" \
+    "$(sqlite3 "$H/Library/Application Support/Nod/daily.sqlite" "SELECT count(*) FROM outbox")" "1"
+  out=$(inhome "$DAPP/Contents/MacOS/nod" --json agent outbox)
+  expect "second start is a no-op" "$(jq -r .pending <<<"$out")" "1"
+  # The old app still finds everything through the symlinks.
+  out=$(inhome "$T/old-app/Daily.app/Contents/MacOS/daily" --json agent outbox)
+  expect "old path through the links" "$(jq -r .pending <<<"$out")" "1"
+
   # Rollback with the NEW updater (still inside Daily.app), then forget it.
   out=$("$DAPP/Contents/MacOS/nod" --json update rollback)
   expect "rollback to Daily" "$(jq -r .rolled_back.to <<<"$out")" "$OLD"
@@ -123,6 +162,14 @@ if [ "$rename" = 1 ]; then
     expect "Daily.app/.../daily after the move" "$(ver "$DAPP/Contents/MacOS/daily")" "$NEW"
     out=$("$NAPP/Contents/MacOS/nod" --json update status)
     expect "install path" "$(jq -r .details.install_path <<<"$out" | sed 's#.*/##')" "Nod.app"
+    # Rollback after the move: the running Nod swaps Nod.app <-> Nod.app.previous
+    # and restarts; Daily 0.4.1 comes back behind both paths.
+    "$NAPP/Contents/MacOS/nod" --json update rollback >/dev/null || true
+    wait_for 90 ".app_running and .version == \"$OLD\"" legacy status \
+      || fail "Daily $OLD is not running after rollback: $(legacy status)"
+    pass "rolled back: Daily $OLD running"
+    expect "Nod.app after rollback" "$(installed "$NAPP")" "$OLD"
+    expect "Daily.app/.../daily after rollback" "$(ver "$DAPP/Contents/MacOS/daily")" "$OLD"
   fi
   echo "update-e2e (rename): OK"
   exit 0
