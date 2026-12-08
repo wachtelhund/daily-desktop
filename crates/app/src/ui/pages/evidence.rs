@@ -154,9 +154,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
             )
         }
         None => muted(if s.url.as_deref().is_some_and(crate::jobs::is_openable) {
-            "Daily has no local copy of this source. Your agent read it; open the original to see it."
+            "Nod has no local copy of this source. Your agent read it; open the original to see it."
         } else {
-            "Daily has no local copy of this source and no link to it. Your agent read it; ask it with Act on the matter."
+            "Nod has no local copy of this source and no link to it. Your agent read it; ask it with Act on the matter."
         })
         .into(),
     };

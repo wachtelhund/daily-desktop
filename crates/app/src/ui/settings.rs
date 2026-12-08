@@ -101,7 +101,7 @@ fn agent(app: &App) -> Element<'_, Message> {
             .spacing(space::LG)
             .align_y(Alignment::Center),
             faint(
-                "Ask your agent to save its webhook in ~/.daily/agent.json. Daily signs every \
+                "Ask your agent to save its webhook in ~/.nod/agent.json. Nod signs every \
                  request; mail is sent only when you approve.",
             )
             .size(size::CAPTION),
