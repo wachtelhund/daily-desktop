@@ -8,6 +8,7 @@
 //! owners add their own states (selected item, open sheet, empty state …).
 
 use super::*;
+use crate::theme::size;
 use daily_core::{Permission, SourceKind, SourceState};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};

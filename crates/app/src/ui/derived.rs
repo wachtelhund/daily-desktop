@@ -34,11 +34,11 @@ pub fn mail_time(t: DateTime<Local>, now: DateTime<Local>) -> String {
 pub fn ago(t: DateTime<Local>, now: DateTime<Local>) -> String {
     let m = (now - t).num_minutes();
     match m {
-        ..=0 => "nyss".to_owned(),
-        1..=59 => format!("{m} min"),
-        60..=1439 => format!("{} h", m / 60),
-        1440..=2879 => "i går".to_owned(),
-        _ => format!("{} d", m / 1440),
+        ..=0 => "just now".to_owned(),
+        1..=59 => format!("{m}m ago"),
+        60..=1439 => format!("{}h ago", m / 60),
+        1440..=2879 => "yesterday".to_owned(),
+        _ => format!("{}d ago", m / 1440),
     }
 }
 
@@ -111,6 +111,7 @@ pub struct GhRow {
 
 #[derive(Default)]
 pub struct Kpis {
+    pub unread: usize,
     pub meetings: usize,
     pub to_answer: usize,
     pub reviews: usize,
@@ -461,6 +462,7 @@ impl Derived {
         let prs_authored = by_role(PrRole::Authored);
 
         let kpi = Kpis {
+            unread: snap.mail.iter().filter(|m| m.unread).count(),
             meetings: today_events
                 .iter()
                 .filter(|&&i| !snap.events[i as usize].all_day)
@@ -638,9 +640,9 @@ mod tests {
         assert_eq!(mail_time(local(2026, 12, 7, 9, 5), now), "i går");
         assert_eq!(mail_time(local(2026, 12, 4, 9, 5), now), "fre");
         assert_eq!(mail_time(local(2026, 11, 20, 9, 5), now), "20 nov");
-        assert_eq!(ago(local(2026, 12, 8, 11, 48), now), "12 min");
-        assert_eq!(ago(local(2026, 12, 8, 9, 0), now), "3 h");
-        assert_eq!(ago(local(2026, 12, 3, 9, 0), now), "5 d");
+        assert_eq!(ago(local(2026, 12, 8, 11, 48), now), "12m ago");
+        assert_eq!(ago(local(2026, 12, 8, 9, 0), now), "3h ago");
+        assert_eq!(ago(local(2026, 12, 3, 9, 0), now), "5d ago");
     }
 
     #[test]
@@ -711,7 +713,7 @@ mod tests {
         assert!(empty.len() >= Page::ALL.len() + 2);
         let hits = d.search("avtal");
         assert_eq!(d.palette[hits[0] as usize].target, Target::Mail(0));
-        let hits = d.search("kal");
+        let hits = d.search("cal");
         assert_eq!(
             d.palette[hits[0] as usize].target,
             Target::Page(Page::Calendar),
