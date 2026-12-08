@@ -51,7 +51,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<SourcesCmd>,
     },
-    /// Push data the agent fetched (schema v1): `daily ingest mail|calendar|arc|agent --json <file|->`.
+    /// Push data the agent fetched (schema v1): `daily ingest mail|calendar|arc|agent|matters --json <file|->`.
     Ingest {
         #[arg(value_enum)]
         feed: FeedArg,
@@ -180,6 +180,8 @@ pub enum FeedArg {
     Arc,
     /// The agent's results for requests Daily sent to its webhook.
     Agent,
+    /// What is going on: matters abstracted by the agent (Daily's home).
+    Matters,
 }
 
 #[derive(Subcommand)]
@@ -357,6 +359,9 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         Request::IngestAgent { batch } => {
             crate::ingest::ingest_agent(&open_store()?, &batch, &|_| {})
         }
+        Request::IngestMatters { batch } => {
+            crate::ingest::ingest_matters(&mut open_store()?, &batch, &|_| {})
+        }
         Request::AgentStatus => {
             let mut v = crate::agent::status_json(&open_store()?)?;
             v["app_running"] = json!(false);
@@ -487,6 +492,7 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
                 FeedArg::Calendar => Request::IngestCalendar { batch },
                 FeedArg::Arc => Request::IngestArc { batch },
                 FeedArg::Agent => Request::IngestAgent { batch },
+                FeedArg::Matters => Request::IngestMatters { batch },
             };
             out(Kind::Ingest, dispatch(req)?)
         }

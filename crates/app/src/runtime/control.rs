@@ -197,6 +197,9 @@ impl Control {
             Request::IngestAgent { batch } => {
                 crate::ingest::ingest_agent(&store, &batch, &|e| self.emit(e))
             }
+            Request::IngestMatters { batch } => {
+                crate::ingest::ingest_matters(&mut store, &batch, &|e| self.emit(e))
+            }
             Request::AgentStatus => {
                 let mut v = crate::agent::status_json(&store)?;
                 v["app_running"] = json!(true);
