@@ -192,6 +192,9 @@ fn kind_label(k: AgentKind) -> &'static str {
         AgentKind::Act => "Act",
         AgentKind::Approve => "Approve",
         AgentKind::Dismiss => "Dismiss",
+        AgentKind::DoIt => "Do it for me",
+        AgentKind::StepDone => "Step done",
+        AgentKind::StepUndone => "Step undone",
     }
 }
 
@@ -209,6 +212,7 @@ fn title(snap: &Snapshot, e: &Entry) -> String {
                 .map(|x| &x.title),
             AgentItemType::Issue => snap.issues.iter().find(|x| x.id == id).map(|x| &x.title),
             AgentItemType::Arc => snap.arc.iter().find(|x| x.id == id).map(|x| &x.name),
+            AgentItemType::Matter => snap.matters.iter().find(|x| x.id == id).map(|x| &x.title),
         }
     });
     match found {
@@ -387,6 +391,7 @@ pub mod tests {
             actions: Vec::new(),
             proposal: None,
             item: None,
+            matter_id: None,
             received_at: chrono::Utc::now(),
         }
     }

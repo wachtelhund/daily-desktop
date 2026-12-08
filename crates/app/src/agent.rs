@@ -24,6 +24,7 @@
 
 use chrono::{DateTime, Utc};
 use daily_agentlink::webhook::{self, AgentConfig, RequestBody, Secret};
+use daily_core::matters::{ActivityCounts, ActivityEntry, ActivityState, Matter, MatterRef};
 use daily_core::{
     AgentDelivery, AgentItem, AgentItemType, AgentKind, AgentResult, Error, Result, SyncEvent,
 };
@@ -66,6 +67,11 @@ pub enum Request {
     },
     /// "Act" on any item: what the user typed; answered with a proposal like `fix`.
     Act { item: AgentItem, prompt: String },
+    /// "Do it for me" on a matter (`step_id: None`) or one of its steps.
+    DoIt {
+        matter: MatterRef,
+        prompt: Option<String>,
+    },
     /// Approve one action of a proposal (`request_id` = the fix request).
     Approve {
         request_id: String,
@@ -86,6 +92,7 @@ impl Request {
             Self::DraftReply { .. } => AgentKind::DraftReply,
             Self::Fix { .. } => AgentKind::Fix,
             Self::Act { .. } => AgentKind::Act,
+            Self::DoIt { .. } => AgentKind::DoIt,
             Self::Approve { .. } => AgentKind::Approve,
             Self::Dismiss { .. } => AgentKind::Dismiss,
         }
@@ -114,6 +121,10 @@ impl Request {
             Self::Act { item, prompt } => {
                 b.item = Some(item);
                 b.prompt = Some(prompt);
+            }
+            Self::DoIt { matter, prompt } => {
+                b.matter = Some(matter);
+                b.prompt = prompt.filter(|p| !p.trim().is_empty());
             }
             Self::Approve {
                 request_id,
@@ -219,7 +230,9 @@ pub fn pending(request_id: &str) -> Option<Pending> {
 pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<String> {
     let id = webhook::new_request_id()?;
     let kind = req.kind();
-    let body = req.body(id.clone());
+    let title = title_for(store, &req);
+    let mut body = req.body(id.clone());
+    body.title = Some(title.clone());
     body.validate()?;
     store.outbox_push(&OutboxEntry {
         request_id: id.clone(),
@@ -230,8 +243,319 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         next_attempt_at: now.timestamp(),
         delivered_at: None,
         last_error: None,
+        title,
+        seen_at: None,
     })?;
     Ok(id)
+}
+
+// ---------------------------------------------------------------------------
+// Titles (v0.4.0): every request carries a human title for the activity tray
+// ---------------------------------------------------------------------------
+
+/// The first `n` words of `s`, capitalised, with "…" when cut.
+fn first_words(s: &str, n: usize) -> String {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut out = words.iter().take(n).copied().collect::<Vec<_>>().join(" ");
+    let out_trim = out.trim_end_matches(['.', ',', ':', ';']).to_owned();
+    out = out_trim;
+    if let Some(c) = out.chars().next() {
+        out = c.to_uppercase().chain(out.chars().skip(1)).collect();
+    }
+    if words.len() > n {
+        out.push('…');
+    }
+    out
+}
+
+fn clip(s: &str, n: usize) -> String {
+    let t: String = s.chars().take(n).collect();
+    if s.chars().count() > n {
+        format!("{}…", t.trim_end())
+    } else {
+        t
+    }
+}
+
+/// The title of an item Daily knows (mail subject, event/PR/issue title, Arc name, matter title).
+pub fn item_title(store: &Store, item: &AgentItem) -> Option<String> {
+    use daily_core::{ArcItem, CalendarEvent, Issue, MailItem, PullRequest};
+    let id = [item.id.as_str()];
+    let t = match item.kind {
+        AgentItemType::Mail => store
+            .get_many::<MailItem>(&id)
+            .ok()?
+            .pop()
+            .map(|m| m.subject),
+        AgentItemType::Event => store
+            .get_many::<CalendarEvent>(&id)
+            .ok()?
+            .pop()
+            .map(|e| e.title),
+        AgentItemType::Pr => store
+            .get_many::<PullRequest>(&id)
+            .ok()?
+            .pop()
+            .map(|p| p.title),
+        AgentItemType::Issue => store.get_many::<Issue>(&id).ok()?.pop().map(|i| i.title),
+        AgentItemType::Arc => store.get_many::<ArcItem>(&id).ok()?.pop().map(|a| a.name),
+        AgentItemType::Matter => store.get_many::<Matter>(&id).ok()?.pop().map(|m| m.title),
+    };
+    t.filter(|t| !t.trim().is_empty())
+}
+
+fn matter_and_step(store: &Store, m: &MatterRef) -> (Option<String>, Option<String>) {
+    let matter = store
+        .get_many::<Matter>(&[m.id.as_str()])
+        .ok()
+        .and_then(|mut v| v.pop());
+    let step = m.step_id.as_ref().and_then(|sid| {
+        matter
+            .as_ref()?
+            .next_steps
+            .iter()
+            .find(|s| &s.id == sid)
+            .map(|s| s.text.clone())
+    });
+    (matter.map(|m| m.title), step)
+}
+
+fn stored_result(store: &Store, request_id: &str) -> Option<AgentResult> {
+    store
+        .agent_result(request_id)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+}
+
+/// The human title of a request, from its kind, the item or matter title and the prompt.
+pub fn title_for(store: &Store, req: &Request) -> String {
+    const MAX: usize = 120;
+    let of_item = |it: &AgentItem| {
+        item_title(store, it).unwrap_or_else(|| match it.kind {
+            AgentItemType::Mail => "a mail".into(),
+            AgentItemType::Event => "an event".into(),
+            AgentItemType::Pr => "a pull request".into(),
+            AgentItemType::Issue => "an issue".into(),
+            AgentItemType::Arc => "an Arc item".into(),
+            AgentItemType::Matter => "a matter".into(),
+        })
+    };
+    let t = match req {
+        Request::DraftReply { mail_id, .. } => {
+            let from = store
+                .get_many::<daily_core::MailItem>(&[mail_id.as_str()])
+                .ok()
+                .and_then(|mut v| v.pop())
+                .map(|m| {
+                    if m.from_name.trim().is_empty() {
+                        m.from_addr
+                    } else {
+                        m.from_name
+                    }
+                });
+            match from {
+                Some(f) => format!("Drafting reply to {f}"),
+                None => "Drafting a reply".into(),
+            }
+        }
+        Request::Ask { prompt, item } => match item {
+            Some(it) => format!("{} · {}", first_words(prompt, 6), of_item(it)),
+            None => format!("Asking: {}", first_words(prompt, 8)),
+        },
+        Request::Fix { item, .. } => format!("Fixing: {}", of_item(item)),
+        Request::Act { item, prompt } => {
+            format!("{} · {}", first_words(prompt, 6), of_item(item))
+        }
+        Request::DoIt { matter, .. } => {
+            let (title, step) = matter_and_step(store, matter);
+            match (step, title) {
+                (Some(s), _) => format!("Do it for me: {}", first_words(&s, 10)),
+                (None, Some(t)) => format!("Do it for me: {t}"),
+                (None, None) => "Do it for me".into(),
+            }
+        }
+        Request::Approve {
+            request_id,
+            action_id,
+            ..
+        } => {
+            let action = stored_result(store, request_id).and_then(|r| {
+                r.proposal?
+                    .actions
+                    .into_iter()
+                    .find(|a| &a.action_id == action_id)
+                    .map(|a| a.title)
+            });
+            match action {
+                Some(a) => format!("Approved: {a}"),
+                None => "Approved an action".into(),
+            }
+        }
+        Request::Dismiss { request_id, .. } => {
+            let what = store
+                .outbox_get(request_id)
+                .ok()
+                .flatten()
+                .map(|e| e.title)
+                .filter(|t| !t.is_empty());
+            match what {
+                Some(t) => format!("Dismissed: {t}"),
+                None => "Dismissed a proposal".into(),
+            }
+        }
+    };
+    clip(&t, MAX)
+}
+
+// ---------------------------------------------------------------------------
+// Activity (v0.4.0): every request with a title and a state, across restarts
+// ---------------------------------------------------------------------------
+
+/// Finished requests stay in the activity list this long.
+pub const ACTIVITY_KEEP_HOURS: i64 = 24;
+
+/// The activity state of a request from its delivery and the agent's latest result.
+pub fn activity_state(e: &OutboxEntry, r: Option<&AgentResult>) -> ActivityState {
+    use daily_core::{ActionStatus as A, ResultStatus as S};
+    let Some(r) = r else {
+        return if e.delivered_at.is_some() {
+            ActivityState::Sent
+        } else {
+            ActivityState::Queued
+        };
+    };
+    let actions = r
+        .proposal
+        .as_ref()
+        .map(|p| p.actions.as_slice())
+        .unwrap_or_default();
+    let in_motion = actions
+        .iter()
+        .any(|a| matches!(a.status, A::Approved | A::Running | A::Sending));
+    match r.status {
+        S::NeedsYou => ActivityState::NeedsYou,
+        S::Pending | S::Running => ActivityState::Running,
+        S::Failed | S::Error => ActivityState::Failed,
+        S::Done | S::Ok if in_motion => ActivityState::Running,
+        // A proposal waiting for the user's approval needs them.
+        S::Done | S::Ok if actions.iter().any(|a| a.status == A::Proposed) => {
+            ActivityState::NeedsYou
+        }
+        S::Done | S::Ok => ActivityState::Done,
+    }
+}
+
+/// Every request worth showing at `now`, newest first: everything in flight or needing the user,
+/// plus what finished in the last 24 h. Read marks and step ticks are not listed.
+pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntry>> {
+    let since = now.timestamp() - 7 * 24 * 3600;
+    let keep_from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
+    let mut out = Vec::new();
+    for e in store.outbox_recent(since, 500)? {
+        let Some(kind) = kind_of(&e) else { continue };
+        if kind.is_bookkeeping() {
+            continue;
+        }
+        let r = stored_result(store, &e.request_id);
+        let state = activity_state(&e, r.as_ref());
+        let finished_at = r
+            .as_ref()
+            .filter(|_| state.is_finished() || state == ActivityState::NeedsYou)
+            .map(|r| r.received_at);
+        if state.is_finished() && finished_at.is_some_and(|f| f < keep_from) {
+            continue;
+        }
+        let body: Option<RequestBody> = serde_json::from_str(&e.body).ok();
+        let item = item_of(&e);
+        let matter_id = r
+            .as_ref()
+            .and_then(|r| r.matter_id.clone())
+            .or_else(|| {
+                body.as_ref()
+                    .and_then(|b| b.matter.as_ref().map(|m| m.id.clone()))
+            })
+            .or_else(|| {
+                item.as_ref()
+                    .filter(|i| i.kind == AgentItemType::Matter)
+                    .map(|i| i.id.clone())
+            });
+        let link = r.as_ref().and_then(|r| {
+            r.link.clone().or_else(|| {
+                r.proposal
+                    .as_ref()?
+                    .actions
+                    .iter()
+                    .rev()
+                    .find_map(|a| a.link.clone())
+            })
+        });
+        let summary = r.as_ref().and_then(|r| {
+            r.summary
+                .clone()
+                .or_else(|| r.proposal.as_ref().map(|p| p.summary.clone()))
+                .or_else(|| r.error.clone())
+                .filter(|s| !s.is_empty())
+        });
+        let seen = match (finished_at, e.seen_at) {
+            (Some(f), Some(s)) => s >= f.timestamp(),
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        out.push(ActivityEntry {
+            request_id: e.request_id.clone(),
+            title: if e.title.is_empty() {
+                kind.as_str().replace('_', " ")
+            } else {
+                e.title.clone()
+            },
+            kind,
+            created_at: ts(e.created_at),
+            state,
+            finished_at,
+            delivery_error: e.last_error.clone().filter(|_| e.delivered_at.is_none()),
+            link,
+            summary,
+            item,
+            matter_id,
+            has_proposal: r.as_ref().is_some_and(|r| r.proposal.is_some()),
+            seen,
+        });
+    }
+    Ok(out)
+}
+
+/// The activity list for the views (newest first).
+pub fn activity() -> Vec<ActivityEntry> {
+    open()
+        .and_then(|s| activity_in(&s, Utc::now()))
+        .unwrap_or_default()
+}
+
+/// Counts for the tray pill and the dock badge (`unseen` = finished + needs_you not seen yet).
+pub fn activity_counts() -> ActivityCounts {
+    ActivityCounts::of(&activity())
+}
+
+/// The user opened the tray (`None`: all) or one entry: they are seen now.
+pub fn mark_seen(request_ids: Option<&[String]>) -> Result<()> {
+    open()?.outbox_mark_seen(request_ids, Utc::now().timestamp())?;
+    Ok(())
+}
+
+/// Tick or untick a matter's next step: local at once, sent to the agent in a batch.
+pub fn tick_step(matter_id: &str, step_id: &str, done: bool) -> Result<()> {
+    open()?.tick_step(matter_id, step_id, done, Utc::now().timestamp())?;
+    wake();
+    Ok(())
+}
+
+/// A matter with the user's local step ticks applied (for detail views).
+pub fn matter(id: &str) -> Option<Matter> {
+    let store = open().ok()?;
+    let mut m = store.get_many::<Matter>(&[id]).ok()?;
+    store.apply_step_ticks(&mut m).ok()?;
+    m.pop()
 }
 
 pub fn mark_in(store: &Store, mail_ids: &[String], read: bool, now: DateTime<Utc>) -> Result<()> {
@@ -424,6 +748,13 @@ impl Worker {
                     let id = webhook::new_request_id()?;
                     let mut b = RequestBody::new(id.clone(), kind);
                     b.mail_ids = chunk.to_vec();
+                    let title = format!(
+                        "Marking {} mail{} {}",
+                        chunk.len(),
+                        if chunk.len() == 1 { "" } else { "s" },
+                        if read { "read" } else { "unread" }
+                    );
+                    b.title = Some(title.clone());
                     b.validate()?;
                     out.push(OutboxEntry {
                         request_id: id,
@@ -435,6 +766,8 @@ impl Worker {
                         next_attempt_at: now,
                         delivered_at: None,
                         last_error: None,
+                        title,
+                        seen_at: None,
                     });
                 }
             }

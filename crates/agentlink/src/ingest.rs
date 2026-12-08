@@ -1226,6 +1226,7 @@ pub fn merge_result(
         actions: Vec::new(),
         proposal: None,
         item: None,
+        matter_id: None,
         received_at: now,
     });
     if r.kind != u.kind {

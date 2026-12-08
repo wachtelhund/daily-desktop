@@ -97,6 +97,7 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
             .collect(),
         proposal: None,
         item: None,
+        matter_id: None,
         received_at: chrono::Utc::now(),
     };
     let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(

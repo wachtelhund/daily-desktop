@@ -709,6 +709,7 @@ fn base_snapshot() -> Snapshot {
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
         arc: arc(),
+        matters: Vec::new(),
     }
 }
 

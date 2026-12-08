@@ -28,6 +28,7 @@ fn glyph(k: Kind) -> &'static str {
         Kind::Pr => "⑂",
         Kind::Issue => "◎",
         Kind::Arc => "◭",
+        Kind::Matter => "◆",
     }
 }
 
