@@ -6,4 +6,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -p daily-app
-exec ./target/release/daily "$@"
+exec ./target/release/nod "$@"

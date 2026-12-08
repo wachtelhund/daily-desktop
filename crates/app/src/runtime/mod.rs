@@ -49,7 +49,7 @@ pub fn fixtures_mode() -> bool {
     std::env::var("DAILY_FIXTURES").is_ok_and(|v| v == "1")
 }
 
-/// `~/.daily/daily.sock` (follows `DAILY_HOME`).
+/// `~/.nod/nod.sock` (follows `DAILY_HOME`).
 pub fn socket_path() -> PathBuf {
     daily_agentlink::socket_path()
 }

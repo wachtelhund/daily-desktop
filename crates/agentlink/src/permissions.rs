@@ -1,4 +1,4 @@
-//! macOS privacy permissions (TCC) and source probes. Daily never bypasses TCC: it only reports
+//! macOS privacy permissions (TCC) and source probes. Nod never bypasses TCC: it only reports
 //! what is missing, shows the system prompt where macOS has one, and opens the right System
 //! Settings pane so the user can click.
 //!
@@ -69,7 +69,7 @@ fn how(p: Permission, binary: &str) -> String {
             "Enable the calendar source; macOS then asks once and the user clicks Allow (or toggles {binary} under Privacy & Security > Calendars)."
         ),
         Permission::FullDiskAccess => format!(
-            "The user adds {binary} under System Settings > Privacy & Security > Full Disk Access and turns it on, then restarts Daily."
+            "The user adds {binary} under System Settings > Privacy & Security > Full Disk Access and turns it on, then restarts Nod."
         ),
         Permission::Automation => format!(
             "Only for the Mail fallback: macOS asks the first time {binary} controls Mail; the user clicks OK."
@@ -224,7 +224,7 @@ pub fn test_source(
             if run("claude", &["--version"]) {
                 (
                     true,
-                    "claude CLI found (Daily calls `claude -p` with a timeout)".to_owned(),
+                    "claude CLI found (Nod calls `claude -p` with a timeout)".to_owned(),
                     None,
                 )
             } else {
@@ -238,7 +238,7 @@ pub fn test_source(
         // Pushed by the agent; app::link answers the freshness check before this is reached.
         SourceKind::Arc => (
             false,
-            "nothing pushed yet: run `daily ingest arc --json <file>`".to_owned(),
+            "nothing pushed yet: run `nod ingest arc --json <file>`".to_owned(),
             None,
         ),
         SourceKind::Mail => match probe_full_disk_access(home) {
@@ -260,7 +260,7 @@ pub fn test_source(
             Grant::Granted => (true, "calendar access granted".to_owned(), None),
             Grant::Denied => (
                 false,
-                "calendar access denied: the user enables Daily under Privacy & Security > Calendars"
+                "calendar access denied: the user enables Nod under Privacy & Security > Calendars"
                     .to_owned(),
                 Some(Permission::Calendar),
             ),
