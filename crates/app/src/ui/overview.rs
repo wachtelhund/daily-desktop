@@ -211,7 +211,7 @@ fn do_row<'a>(app: &'a App, n: usize, r: &'a DoRow) -> Element<'a, Message> {
     )
     .padding([space::XS, space::MD])
     .style(theme::button_fix)
-    .on_press_maybe((!fixing).then(|| Message::Fix(r.item.kind, r.item.id.clone())));
+    .on_press_maybe(r.fix.filter(|_| !fixing).map(Message::FixFor));
     let body = row![
         rank,
         icon,

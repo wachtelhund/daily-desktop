@@ -143,12 +143,14 @@ impl Feed {
         &mut self,
         id: &str,
         kind: AgentKind,
-        item: AgentItem,
+        item: Option<AgentItem>,
         state: AgentDelivery,
         now: Timestamp,
     ) {
         let e = self.slot(id, kind, now);
-        e.item = Some(item);
+        if item.is_some() {
+            e.item = item;
+        }
         e.delivery = Some(state);
     }
 

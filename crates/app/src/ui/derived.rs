@@ -388,6 +388,8 @@ pub struct DoRow {
     pub sel: Option<super::Sel>,
     /// the link a click opens (Arc items).
     pub url: Option<String>,
+    /// What its Fix button is for.
+    pub fix: Option<super::FixSubject>,
     /// "12m ago", "in 10 min", "Due Fri 11 Dec".
     pub when: String,
 }
@@ -447,10 +449,19 @@ fn do_rows(snap: &Snapshot, now: DateTime<Local>) -> Vec<DoRow> {
                     .map(|a| a.url.clone()),
                 _ => None,
             };
+            let fix = match item.kind {
+                DoKind::Arc => snap
+                    .arc
+                    .iter()
+                    .position(|a| a.id == item.id)
+                    .map(|i| super::FixSubject::Arc(i as u32)),
+                _ => sel.map(super::FixSubject::Item),
+            };
             DoRow {
                 item,
                 sel,
                 url,
+                fix,
                 when: when.unwrap_or_default(),
             }
         })
