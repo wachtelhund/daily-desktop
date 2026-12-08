@@ -7,6 +7,7 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
+mod activity;
 mod ai_page;
 mod ai_sheet;
 mod anim;
@@ -210,6 +211,8 @@ pub struct App {
     scroll_bench: Option<bench::ScrollBench>,
     /// `--bench-anim` state.
     anim_bench: Option<bench::AnimBench>,
+    /// Live agent requests and results (Home rail).
+    activity: activity::Feed,
     mail_body: Option<(String, Result<String, String>)>,
     draft: text_editor::Content,
     draft_for: Option<String>,
@@ -260,6 +263,8 @@ pub enum Message {
     Fix(daily_core::rank::DoKind, String),
     /// Click on a Do-next row (index into `derived.do_next`).
     DoOpen(usize),
+    /// Open an https link (agent results, actions).
+    OpenLink(String),
     /// Go to the item's page and select it.
     Show(Sel),
     Open(Sel),
@@ -375,6 +380,7 @@ impl App {
             mail_scroll: vlist::Scroll::default(),
             scroll_bench: None,
             anim_bench: None,
+            activity: activity::Feed::default(),
             mail_body: None,
             draft: text_editor::Content::new(),
             draft_for: None,
@@ -405,8 +411,10 @@ impl App {
             self.modal_since = t;
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
-        // Ambient motion (grid drift, breathing dots) only on the first-run screen.
-        self.clock.continuous = self.first_run.is_first_run();
+        // Ambient motion: first-run grid drift and breathing dots, and the
+        // pulse of agent requests still running on Home.
+        self.clock.continuous =
+            self.first_run.is_first_run() || (self.page == Page::Overview && self.activity.live());
     }
 
     /// Progress of the page's view transition.
@@ -775,6 +783,22 @@ impl App {
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
+                match e {
+                    SyncEvent::AgentRequest {
+                        request_id,
+                        kind,
+                        state,
+                    } => {
+                        self.activity
+                            .on_request(&request_id, kind, state, chrono::Utc::now());
+                        return Task::none();
+                    }
+                    SyncEvent::AgentResult(r) => {
+                        self.activity.on_result(r, chrono::Utc::now());
+                        return Task::none();
+                    }
+                    _ => {}
+                }
                 self.snap.apply(e);
                 self.rebuild();
                 if mail_changed && self.page == Page::Mail {
@@ -835,6 +859,7 @@ impl App {
             }
 
             Message::Select(s) => return self.select(s),
+            Message::OpenLink(u) => jobs::open_url(&u),
             Message::DoOpen(n) => {
                 let Some(r) = self.derived.do_next.get(n) else {
                     return Task::none();

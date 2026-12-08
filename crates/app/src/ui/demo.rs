@@ -604,6 +604,11 @@ pub fn set_long(on: bool) {
     LONG.with(|l| l.set(on));
 }
 
+/// Whether the long-text set is on (this thread).
+pub fn is_long() -> bool {
+    LONG.with(std::cell::Cell::get)
+}
+
 /// The demo data, or [`long_snapshot`] after `set_long(true)`.
 pub fn snapshot() -> Snapshot {
     if LONG.with(std::cell::Cell::get) {

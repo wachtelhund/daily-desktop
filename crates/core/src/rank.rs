@@ -486,7 +486,10 @@ mod tests {
         // UTC+1: local midnight on 8 Dec is 23:00 UTC on 7 Dec.
         let tz = chrono::FixedOffset::east_opt(3600).unwrap();
         let local_now = tz.with_ymd_and_hms(2026, 12, 8, 9, 41, 0).unwrap();
-        let due = tz.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap().with_timezone(&Utc);
+        let due = tz
+            .with_ymd_and_hms(2026, 12, 8, 0, 0, 0)
+            .unwrap()
+            .with_timezone(&Utc);
         let e = arc_entry("a", "Site", None, Some(due), &local_now).unwrap();
         assert_eq!(e.why, "Due today");
     }

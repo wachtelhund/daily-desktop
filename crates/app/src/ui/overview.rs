@@ -265,14 +265,7 @@ fn do_next(app: &App) -> Element<'_, Message> {
 // --- Agent activity ---------------------------------------------------------------------
 
 fn activity(app: &App) -> Element<'_, Message> {
-    let _ = app;
-    let body: Element<'_, Message> = column![
-        muted("No agent activity yet."),
-        faint("Press Fix on anything in Do next. Your agent's proposals, approvals and runs show up here live."),
-    ]
-    .spacing(space::SM)
-    .into();
-    section("AGENT ACTIVITY", None, body).into()
+    super::activity::view(&app.activity, &app.snap, app.now, &app.clock)
 }
 
 // --- Page ------------------------------------------------------------------------------
@@ -300,9 +293,13 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .spacing(space::LG)
             .into()
         } else {
-            column![do_next(app), enter(3, activity(app))]
-                .spacing(space::LG)
-                .into()
+            // Stacked: running agent work goes first, or it would sit below a long list.
+            let (first, second) = if app.activity.live() {
+                (enter(2, activity(app)), do_next(app))
+            } else {
+                (do_next(app), enter(3, activity(app)))
+            };
+            column![first, second].spacing(space::LG).into()
         };
         column![enter(0, stats_el), enter(1, brief(app)), main]
             .spacing(space::LG)
