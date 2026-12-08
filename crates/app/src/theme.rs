@@ -301,7 +301,7 @@ pub const MONO_BOLD: Font = Font {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Daily Synthwave",
+        "Nod Synthwave",
         iced::theme::Palette {
             background: color::BG,
             text: color::TEXT,

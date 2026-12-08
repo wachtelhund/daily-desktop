@@ -62,7 +62,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             SourceKind::Mail => SourceState::Ok,
             SourceKind::Calendar => SourceState::PermissionNeeded {
                 permission: Permission::Calendar,
-                binary: "Daily.app".into(),
+                binary: "Nod.app".into(),
             },
             SourceKind::Github => SourceState::Syncing,
             SourceKind::Ai | SourceKind::Arc => SourceState::Off,

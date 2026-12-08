@@ -646,7 +646,7 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   checks, swap, rollback, watchdog without marker, crash loop, Daily → Nod swap and self-move).
   `scripts/update-e2e.sh [--fast] [--gui]` builds 0.0.1 and 0.0.2 and runs the whole flow against a local
   release directory in a temp dir; `--gui` also lets a running 0.0.1 update itself to a healthy 0.0.2.
-  `--rename [--from-ref REF]` builds the pre-rename app from REF as Daily.app 0.4.1 and lets its own
+  `--rename [--from-ref REF]` builds the pre-rename app from REF (own checkout and target dir) as Daily.app 0.4.1, checks the ~/.daily and Application Support data move in a temp HOME, and lets its own
   updater install Nod 0.5.0 (with `--gui`: through to the self-move and the `Daily.app` symlink).
 - **Acceptance** (operator): on the mini, release v0.0.1, install it, publish v0.0.2, and confirm that v0.0.1
   updates itself to v0.0.2.

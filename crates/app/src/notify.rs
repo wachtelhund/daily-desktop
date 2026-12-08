@@ -237,8 +237,8 @@ pub fn status_json(store: &Store) -> Result<Value> {
     Ok(json!({
         "notifications": if enabled { "on" } else { "off" },
         "badge": if enabled { daily_notify::badge_count(f.unseen_finished, f.needs_you) } else { 0 },
-        "banners": "inside Daily.app only (macOS asks for permission on the first one); the dock badge works in any build",
-        "change": "daily notifications on|off",
+        "banners": "inside Nod.app only (macOS asks for permission on the first one); the dock badge works in any build",
+        "change": "nod notifications on|off",
     }))
 }
 
