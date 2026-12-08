@@ -393,6 +393,7 @@ pub mod tests {
             item: None,
             matter_id: None,
             received_at: chrono::Utc::now(),
+            error_code: None,
         }
     }
 
@@ -415,6 +416,10 @@ pub mod tests {
             status,
             link: link.map(Into::into),
             error: None,
+            error_code: None,
+            exec: None,
+            wire: None,
+            reply_guard: None,
         }
     }
 
@@ -430,6 +435,7 @@ pub mod tests {
         r.proposal = Some(Proposal {
             summary: "s".into(),
             actions: vec![action("a", "Forward", ActionStatus::Running, None)],
+            proposed_at: None,
         });
         f.on_result(r.clone(), now);
         assert_eq!(

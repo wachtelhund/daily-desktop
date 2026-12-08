@@ -294,6 +294,9 @@ mod tests {
             matter_id: None,
             has_proposal: false,
             seen,
+            expired: false,
+            retried_as: None,
+            retry_of: None,
         }
     }
 

@@ -1329,6 +1329,10 @@ struct ActionV1 {
     link: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    error_code: Option<String>,
+    #[serde(default)]
+    exec: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1360,6 +1364,8 @@ struct AgentV1 {
     proposal: Option<ProposalV1>,
     #[serde(default)]
     matter_id: Option<String>,
+    #[serde(default)]
+    error_code: Option<String>,
 }
 
 /// One action update: fields the agent sent (absent = keep what Daily has).
@@ -1377,6 +1383,10 @@ pub struct ActionUpdate {
     pub status: Option<ActionStatus>,
     pub link: Option<String>,
     pub error: Option<String>,
+    pub error_code: Option<String>,
+    pub exec: Option<Value>,
+    /// The action object as received, minus status/link/error/error_code.
+    pub wire: Map<String, Value>,
 }
 
 /// One result update, merged over what Daily has for `request_id` ([`merge_result`]).
@@ -1393,6 +1403,7 @@ pub struct AgentUpdate {
     pub proposal_summary: Option<String>,
     pub proposal_actions: Option<Vec<ActionUpdate>>,
     pub matter_id: Option<String>,
+    pub error_code: Option<String>,
 }
 
 /// A validated `daily ingest agent` payload.
@@ -1418,6 +1429,46 @@ fn long_text(e: &mut Errs, path: &str, t: Option<String>) -> Option<String> {
         e.push(path, format!("longer than {} KiB", MAX_DRAFT_BYTES / 1024));
     }
     Some(t)
+}
+
+/// Largest `exec` object (serialized) and deepest nesting.
+pub const MAX_EXEC_BYTES: usize = 32 * 1024;
+pub const MAX_EXEC_DEPTH: usize = 8;
+
+fn depth(v: &Value) -> usize {
+    match v {
+        Value::Object(m) => 1 + m.values().map(depth).max().unwrap_or(0),
+        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// `exec` is opaque: only its shape is checked (object, size, depth).
+fn check_exec(e: &mut Errs, path: &str, v: &Value) {
+    if !v.is_object() {
+        e.push(path, "must be a JSON object");
+    } else if serde_json::to_vec(v).map_or(usize::MAX, |b| b.len()) > MAX_EXEC_BYTES {
+        e.push(path, format!("larger than {} KiB", MAX_EXEC_BYTES / 1024));
+    } else if depth(v) > MAX_EXEC_DEPTH {
+        e.push(path, format!("nested deeper than {MAX_EXEC_DEPTH} levels"));
+    }
+}
+
+/// A short machine-readable code such as `proposal_expired`.
+fn code(e: &mut Errs, path: &str, c: Option<String>) -> Option<String> {
+    let c = c?;
+    if c.is_empty()
+        || c.len() > 64
+        || !c
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+    {
+        e.push(
+            path,
+            "use a short snake_case code such as \"proposal_expired\"",
+        );
+    }
+    Some(c)
 }
 
 /// Validate a `daily ingest agent` payload. Whether each `request_id` is known is checked by
@@ -1449,6 +1500,11 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     let mut ids = HashSet::new();
     let mut items = Vec::new();
     for (i, raw) in env.items.into_iter().enumerate() {
+        let raw_actions: Vec<Value> = raw
+            .pointer("/proposal/actions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let a: AgentV1 = match serde_json::from_value(raw) {
             Ok(a) => a,
             Err(err) => {
@@ -1512,6 +1568,17 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                 };
                 let to = people("to", x.to);
                 let cc = people("cc", x.cc);
+                if let Some(ex) = &x.exec {
+                    check_exec(&mut e, &format!("{q}.exec"), ex);
+                }
+                let mut wire = raw_actions
+                    .get(j)
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for k in ["status", "link", "error", "error_code"] {
+                    wire.remove(k);
+                }
                 out.push(ActionUpdate {
                     action_id: x.action_id,
                     kind: x.kind,
@@ -1531,6 +1598,9 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                     status: x.status,
                     link: x.link,
                     error: short(x.error, MAX_TEXT_CHARS),
+                    error_code: code(&mut e, &format!("{q}.error_code"), x.error_code),
+                    exec: x.exec,
+                    wire,
                 });
             }
             proposal_actions = Some(out);
@@ -1546,6 +1616,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             actions,
             proposal_summary,
             proposal_actions,
+            error_code: code(&mut e, &p("error_code"), a.error_code),
             matter_id: a
                 .matter_id
                 .filter(|m| !m.trim().is_empty() && m.len() <= MAX_ID_LEN),
@@ -1578,6 +1649,7 @@ pub fn merge_result(
         proposal: None,
         item: None,
         matter_id: None,
+        error_code: None,
         received_at: now,
     });
     if r.kind != u.kind {
@@ -1608,10 +1680,16 @@ pub fn merge_result(
     if u.matter_id.is_some() {
         r.matter_id = u.matter_id;
     }
+    if u.error_code.is_some() {
+        r.error_code = u.error_code;
+    } else if !r.status.is_failure() {
+        r.error_code = None;
+    }
     if u.proposal_summary.is_some() || u.proposal_actions.is_some() {
         let mut p = r.proposal.take().unwrap_or(Proposal {
             summary: String::new(),
             actions: Vec::new(),
+            proposed_at: Some(now),
         });
         if let Some(s) = u.proposal_summary {
             p.summary = s;
@@ -1652,6 +1730,16 @@ pub fn merge_result(
                     if x.error.is_some() {
                         a.error = x.error;
                     }
+                    if x.error_code.is_some() {
+                        a.error_code = x.error_code;
+                    }
+                    if x.exec.is_some() {
+                        a.exec = x.exec;
+                    }
+                    let w = a.wire.get_or_insert_with(Map::new);
+                    for (k, v) in x.wire {
+                        w.insert(k, v);
+                    }
                 }
                 None => {
                     let (Some(kind), Some(title), Some(preview)) = (x.kind, x.title, x.preview)
@@ -1685,9 +1773,13 @@ pub fn merge_result(
                         cc: x.cc.unwrap_or_default(),
                         subject: x.subject,
                         target: x.target,
+                        exec: x.exec,
                         status: x.status.unwrap_or(ActionStatus::Proposed),
                         link: x.link,
                         error: x.error,
+                        error_code: x.error_code,
+                        wire: Some(x.wire),
+                        reply_guard: None,
                     });
                 }
             }
@@ -1716,6 +1808,7 @@ pub fn sample_agent() -> Value {
                     "preview": "Forward \"Delivery date?\" to ada@example.com with a one-line note.",
                     "editable_text": "Hi Ada, could you confirm the delivery date? Thanks!",
                     "to": [{"name": "Ada Example", "email": "ada@example.com"}],
+                    "exec": {"thread_id": "thr-77", "message_id": "msg-18c2f0a1"},
                     "status": "proposed"
                 }]
             }
@@ -2185,5 +2278,111 @@ mod tests {
         assert!(!m.needs_reply && !m.unread);
         assert_eq!(m.received.to_rfc3339(), "2026-12-08T09:00:00+00:00");
         assert!(b.bodies.is_empty());
+    }
+
+    #[test]
+    fn matters_parse_and_validate() {
+        let b = parse_matters(&sample_matters()).unwrap();
+        assert_eq!(b.mode, Mode::Replace);
+        let m = &b.items[0];
+        assert_eq!(m.state, MatterState::Waiting);
+        assert_eq!(m.progress_permille, Some(400));
+        assert_eq!(m.progress(), Some(0.4));
+        assert!(m.due_all_day);
+        assert_eq!(m.next_steps.len(), 2);
+        assert!(m.next_steps[0].do_it && !m.next_steps[1].do_it);
+        assert_eq!(m.sources[0].kind, MatterSourceType::Thread);
+        assert!(m.do_it.is_some());
+
+        // Agent order: priority, then newest update.
+        let mut v = sample_matters();
+        let mut second = v["items"][0].clone();
+        second["id"] = json!("m-two");
+        second["priority"] = json!(1);
+        second["updated_at"] = json!("2026-12-08T09:30:00Z");
+        let mut third = v["items"][0].clone();
+        third["id"] = json!("m-three");
+        third["priority"] = json!(3);
+        v["items"].as_array_mut().unwrap().push(third);
+        v["items"].as_array_mut().unwrap().push(second);
+        let ids: Vec<String> = parse_matters(&v)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["m-two", "m-example-grid", "m-three"]);
+
+        let errs = |f: &dyn Fn(&mut Value)| {
+            let mut v = sample_matters();
+            f(&mut v);
+            parse_matters(&v).unwrap_err().errors
+        };
+        let e = errs(&|v| v["items"][0]["secret_field"] = json!(1));
+        assert!(e[0].contains("unknown field"), "{e:?}");
+        let e = errs(&|v| v["generated"] = json!(1));
+        assert!(e[0].contains("unknown field"), "{e:?}");
+        let e = errs(&|v| v["items"][0]["progress"] = json!(1.5));
+        assert!(e.contains(&"items[0].progress: must be between 0.0 and 1.0".to_owned()));
+        let e = errs(&|v| v["items"][0]["sources"][0]["url"] = json!("http://x.example.invalid/"));
+        assert!(e.contains(&"items[0].sources[0].url: must be an https:// URL".to_owned()));
+        let e = errs(&|v| v["items"][0]["title"] = json!("x".repeat(201)));
+        assert!(e.contains(&"items[0].title: longer than 200 characters".to_owned()));
+        let e = errs(&|v| v["items"][0]["status"] = json!("   "));
+        assert!(e.contains(&"items[0].status: must not be empty".to_owned()));
+        let e = errs(&|v| v["items"][0]["next_steps"][1]["id"] = json!("s1"));
+        assert!(e[0].contains("duplicate id"), "{e:?}");
+        let e = errs(&|v| v["items"][0]["state"] = json!("paused"));
+        assert!(e[0].starts_with("items[0]"), "{e:?}");
+        let e = errs(&|v| {
+            v["items"][0]["next_steps"] = json!(
+                (0..21)
+                    .map(|i| json!({"id": format!("s{i}"), "text": "t"}))
+                    .collect::<Vec<_>>()
+            )
+        });
+        assert!(e.contains(&"items[0].next_steps: at most 20 steps".to_owned()));
+        let e = errs(&|v| v["items"][0]["updated_at"] = json!("yesterday"));
+        assert!(e[0].contains("RFC 3339"), "{e:?}");
+    }
+
+    #[test]
+    fn agent_results_carry_matter_and_needs_you() {
+        let v = json!({"schema": "v1", "items": [{
+            "request_id": "r1", "kind": "do_it", "status": "needs_you",
+            "matter_id": "m-example-grid", "summary": "Which date?"}]});
+        let b = parse_agent(&v).unwrap();
+        let r = merge_result(None, b.items[0].clone(), Utc::now()).unwrap();
+        assert_eq!(r.status, ResultStatus::NeedsYou);
+        assert!(!r.status.is_final());
+        assert_eq!(r.matter_id.as_deref(), Some("m-example-grid"));
+    }
+
+    #[test]
+    fn exec_is_opaque_but_bounded() {
+        let with = |exec: Value, code: &str| {
+            json!({"schema": "v1", "items": [{
+                "request_id": "r1", "kind": "fix", "status": "failed", "error_code": code,
+                "proposal": {"actions": [{"action_id": "a1", "type": "other", "title": "t",
+                    "preview": "p", "exec": exec, "error_code": code}]}}]})
+        };
+        let ok = parse_agent(&with(
+            json!({"any": {"shape": [1, 2, {"x": null}]}}),
+            "proposal_expired",
+        ))
+        .unwrap();
+        let x = &ok.items[0].proposal_actions.as_ref().unwrap()[0];
+        assert_eq!(x.exec, Some(json!({"any": {"shape": [1, 2, {"x": null}]}})));
+        assert!(x.wire.contains_key("exec") && !x.wire.contains_key("error_code"));
+        assert_eq!(ok.items[0].error_code.as_deref(), Some("proposal_expired"));
+        let err = |v: Value| parse_agent(&v).unwrap_err().errors.join("; ");
+        assert!(err(with(json!([1]), "x")).contains("exec: must be a JSON object"));
+        let mut deep = json!(1);
+        for _ in 0..9 {
+            deep = json!({ "d": deep });
+        }
+        assert!(err(with(deep, "x")).contains("nested deeper than 8"));
+        assert!(err(with(json!({"b": "x".repeat(33 * 1024)}), "x")).contains("larger than 32 KiB"));
+        assert!(err(with(json!({}), "Proposal Expired")).contains("snake_case"));
     }
 }

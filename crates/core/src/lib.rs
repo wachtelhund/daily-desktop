@@ -647,11 +647,87 @@ pub struct ProposalAction {
     pub subject: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<AgentItem>,
+    /// Opaque JSON object the agent needs to execute the action (recipients, thread ids, Arc
+    /// entity, ...). Daily stores it verbatim and sends it back on `approve`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<serde_json::Value>,
     pub status: ActionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Machine-readable error, e.g. [`PROPOSAL_EXPIRED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    /// The action object exactly as the agent sent it (all fields incl. `exec`, minus
+    /// status/link/error/error_code; later updates merged key by key). Sent verbatim as
+    /// `approve.action`, so each agent run can execute it without seeing the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Set by Daily (never by the agent): this reply must not be sent; the views show
+    /// "Already replied" (disabled) instead of "Approve & send", and approve is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_guard: Option<ReplyGuard>,
+}
+
+/// Why a proposed reply is blocked ("Already replied").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyGuard {
+    /// The thread's latest known message is from the user (an address in the local "me" list).
+    RepliedByYou,
+    /// The thread has a message newer than the proposal: it was written without seeing it.
+    NewerMessage,
+}
+
+impl ReplyGuard {
+    /// The label the views show on the disabled action.
+    pub fn label(self) -> &'static str {
+        "Already replied"
+    }
+
+    /// A one-line explanation (tooltip / secondary text).
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::RepliedByYou => "You already sent the latest message in this thread.",
+            Self::NewerMessage => "The thread has a newer message than this proposal.",
+        }
+    }
+
+    /// The dedupe check for a reply/send action on a thread: `latest` is the thread's newest
+    /// known message, `me` the user's own addresses (lowercase), `proposed_at` when the proposal
+    /// arrived.
+    pub fn check(
+        latest: Option<&MailItem>,
+        me: &[String],
+        proposed_at: DateTime<Utc>,
+    ) -> Option<Self> {
+        let m = latest?;
+        let from = m.from_addr.trim().to_ascii_lowercase();
+        if !from.is_empty() && me.contains(&from) {
+            Some(Self::RepliedByYou)
+        } else if m.received > proposed_at {
+            Some(Self::NewerMessage)
+        } else {
+            None
+        }
+    }
+}
+
+impl ProposalActionType {
+    /// Replies to an existing thread (the dedupe guard applies).
+    pub fn replies(self) -> bool {
+        matches!(self, Self::ReplyMail | Self::SendMail)
+    }
+}
+
+/// `error_code` for an approve the agent can no longer execute: Daily offers "Run Fix again".
+pub const PROPOSAL_EXPIRED: &str = "proposal_expired";
+
+/// Does this error (code or text) say the proposal expired?
+pub fn is_expired_error(code: Option<&str>, text: Option<&str>) -> bool {
+    code == Some(PROPOSAL_EXPIRED)
+        || text.is_some_and(|t| t.to_ascii_lowercase().contains("proposal expired"))
 }
 
 /// The agent's plan for a `fix` request.
@@ -659,6 +735,9 @@ pub struct ProposalAction {
 pub struct Proposal {
     pub summary: String,
     pub actions: Vec<ProposalAction>,
+    /// When Daily first received this proposal (for the reply dedupe guard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_at: Option<DateTime<Utc>>,
 }
 
 /// The agent's answer to one request (`daily ingest agent`), merged over earlier pushes for the
@@ -686,7 +765,25 @@ pub struct AgentResult {
     /// The matter the result belongs to (agent-reported, or the request's matter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matter_id: Option<String>,
+    /// Machine-readable error, e.g. [`PROPOSAL_EXPIRED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub received_at: DateTime<Utc>,
+}
+
+impl AgentResult {
+    /// The agent said the proposal (or one of its actions) expired: the user can run the
+    /// original fix/act/do_it again.
+    pub fn is_expired(&self) -> bool {
+        (self.status.is_failure()
+            && is_expired_error(self.error_code.as_deref(), self.error.as_deref()))
+            || self.proposal.as_ref().is_some_and(|p| {
+                p.actions.iter().any(|a| {
+                    a.status == ActionStatus::Failed
+                        && is_expired_error(a.error_code.as_deref(), a.error.as_deref())
+                })
+            })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -697,6 +794,10 @@ pub struct AgentResult {
 /// the worker has already persisted the data to `store` before sending.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a few events per second at most; boxing AgentResult would change every UI match"
+)]
 pub enum SyncEvent {
     SourceStatus(SourceStatus),
     Mail(Vec<MailItem>),
@@ -1182,5 +1283,51 @@ mod tests {
         let e = SyncEvent::SetupChanged { complete: true };
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(j, r#"{"event":"setup_changed","complete":true}"#);
+    }
+}
+
+#[cfg(test)]
+mod reply_guard_tests {
+    use super::*;
+
+    fn mail(from: &str, at: DateTime<Utc>) -> MailItem {
+        MailItem {
+            id: "m".into(),
+            thread_id: Some("t".into()),
+            from_name: String::new(),
+            from_addr: from.into(),
+            subject: "s".into(),
+            snippet: String::new(),
+            received: at,
+            unread: false,
+            flagged: false,
+            needs_reply: false,
+            mailbox: "INBOX".into(),
+        }
+    }
+
+    #[test]
+    fn already_replied_check() {
+        let t = Utc::now();
+        let me = vec!["you@example.invalid".to_owned()];
+        let older = t - chrono::Duration::minutes(5);
+        let newer = t + chrono::Duration::minutes(5);
+        assert_eq!(ReplyGuard::check(None, &me, t), None);
+        assert_eq!(
+            ReplyGuard::check(Some(&mail("sam@example.invalid", older)), &me, t),
+            None
+        );
+        assert_eq!(
+            ReplyGuard::check(Some(&mail(" You@Example.invalid ", older)), &me, t),
+            Some(ReplyGuard::RepliedByYou)
+        );
+        assert_eq!(
+            ReplyGuard::check(Some(&mail("sam@example.invalid", newer)), &me, t),
+            Some(ReplyGuard::NewerMessage)
+        );
+        assert_eq!(ReplyGuard::RepliedByYou.label(), "Already replied");
+        assert!(
+            ProposalActionType::SendMail.replies() && !ProposalActionType::ForwardMail.replies()
+        );
     }
 }

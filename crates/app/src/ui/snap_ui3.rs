@@ -99,6 +99,7 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
         item: None,
         matter_id: None,
         received_at: chrono::Utc::now(),
+        error_code: None,
     };
     let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
         r,
@@ -283,6 +284,10 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             status: st(S::Done),
             link: (stage == 1).then(|| "https://example.invalid/pr/42/commits".into()),
             error: None,
+            error_code: None,
+            exec: None,
+            wire: None,
+            reply_guard: None,
         },
         Action {
             action_id: "a2".into(),
@@ -305,6 +310,10 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             status: st(S::Sent),
             link: (stage == 1).then(|| "https://example.invalid/mail/thread/7".into()),
             error: None,
+            error_code: None,
+            exec: None,
+            wire: None,
+            reply_guard: None,
         },
         Action {
             action_id: "a3".into(),
@@ -320,6 +329,10 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             link: None,
             error: (stage == 1)
                 .then(|| "Arc returned 403: the agent has no write access to this project.".into()),
+            error_code: None,
+            exec: None,
+            wire: None,
+            reply_guard: None,
         },
     ];
     if stage == 0 && !long {

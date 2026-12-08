@@ -131,10 +131,12 @@ impl Request {
                 action_id,
                 edited_text,
             } => {
+                // `action` is filled in from the stored proposal by `request_in`.
                 b.approve = Some(webhook::Approve {
                     request_id,
                     action_id,
                     edited_text,
+                    action: None,
                 });
             }
             Self::Dismiss {
@@ -233,9 +235,36 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let title = title_for(store, &req);
     let mut body = req.body(id.clone());
     body.title = Some(title.clone());
+    if let Some(a) = body.approve.as_mut() {
+        if let Some(mut r) = stored_result(store, &a.request_id) {
+            apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
+            let guard = r.proposal.as_ref().and_then(|p| {
+                p.actions
+                    .iter()
+                    .find(|x| x.action_id == a.action_id)
+                    .and_then(|x| x.reply_guard)
+            });
+            if let Some(g) = guard {
+                return Err(Error::Command(format!("Already replied: {}", g.reason())));
+            }
+        }
+        a.action = stored_action(store, &a.request_id, &a.action_id);
+    }
+    push_body(store, &id, kind, body, title, now)?;
+    Ok(id)
+}
+
+fn push_body(
+    store: &Store,
+    id: &str,
+    kind: AgentKind,
+    body: RequestBody,
+    title: String,
+    now: DateTime<Utc>,
+) -> Result<()> {
     body.validate()?;
     store.outbox_push(&OutboxEntry {
-        request_id: id.clone(),
+        request_id: id.to_owned(),
         kind: kind.as_str().to_owned(),
         body: String::from_utf8(body.to_bytes()?).map_err(|e| Error::Parse(e.to_string()))?,
         created_at: now.timestamp(),
@@ -246,6 +275,191 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         title,
         seen_at: None,
     })?;
+    Ok(())
+}
+
+/// The full action object for `approve.action`: what the agent sent, verbatim (incl. `exec`,
+/// minus status/link/error). For results stored before Daily kept that, the typed fields;
+/// `None` (sent as `null`) when the proposal or action is unknown.
+pub fn stored_action(store: &Store, request_id: &str, action_id: &str) -> Option<Value> {
+    let a = stored_result(store, request_id)?
+        .proposal?
+        .actions
+        .into_iter()
+        .find(|a| a.action_id == action_id)?;
+    if let Some(w) = a.wire.as_ref().filter(|w| w.len() > 1) {
+        return Some(Value::Object(w.clone()));
+    }
+    let mut v = serde_json::to_value(&a).ok()?;
+    let o = v.as_object_mut()?;
+    for k in ["status", "link", "error", "error_code", "wire"] {
+        o.remove(k);
+    }
+    Some(v)
+}
+
+// ---------------------------------------------------------------------------
+// Reply dedupe guard (v0.4.0): never propose a reply the user already sent
+// ---------------------------------------------------------------------------
+
+/// The newest known message of the thread a reply/send action is about: `exec.thread_id`, else
+/// the thread of the action's target mail or the request's mail.
+fn thread_latest(
+    store: &Store,
+    r: &AgentResult,
+    a: &daily_core::ProposalAction,
+) -> Option<daily_core::MailItem> {
+    let mail_ref = |it: &Option<AgentItem>| {
+        it.as_ref()
+            .filter(|i| i.kind == AgentItemType::Mail)
+            .map(|i| i.id.clone())
+    };
+    let mail = mail_ref(&a.target)
+        .or_else(|| mail_ref(&r.item))
+        .and_then(|id| {
+            store
+                .get_many::<daily_core::MailItem>(&[id.as_str()])
+                .ok()?
+                .pop()
+        });
+    let thread = a
+        .exec
+        .as_ref()
+        .and_then(|e| e.get("thread_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| mail.as_ref().and_then(|m| m.thread_id.clone()));
+    let latest = thread.and_then(|t| store.latest_in_thread(&t).ok().flatten());
+    match (latest, mail) {
+        (Some(l), Some(m)) => Some(if m.received > l.received { m } else { l }),
+        (l, m) => l.or(m),
+    }
+}
+
+/// Recompute "Already replied" on the proposed reply/send actions of `r` (`me` = the user's
+/// addresses). Returns whether anything changed.
+pub fn apply_reply_guards(store: &Store, me: &[String], r: &mut AgentResult) -> bool {
+    let Some(p) = r.proposal.as_ref() else {
+        return false;
+    };
+    let at = p.proposed_at.unwrap_or(r.received_at);
+    let guards: Vec<Option<daily_core::ReplyGuard>> = p
+        .actions
+        .iter()
+        .map(|a| {
+            if a.kind.replies() && a.status == daily_core::ActionStatus::Proposed {
+                daily_core::ReplyGuard::check(thread_latest(store, r, a).as_ref(), me, at)
+            } else {
+                a.reply_guard
+            }
+        })
+        .collect();
+    let mut changed = false;
+    if let Some(p) = r.proposal.as_mut() {
+        for (a, g) in p.actions.iter_mut().zip(guards) {
+            if a.reply_guard != g {
+                a.reply_guard = g;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Recheck the last week's proposals after new mail (or a new "me" list): store and return the
+/// results whose guard changed, and record them as an agent push so the open app hears it.
+pub fn refresh_reply_guards(store: &Store, now: DateTime<Utc>) -> Result<Vec<AgentResult>> {
+    let me = crate::providers::mail_me(store);
+    let mut out = Vec::new();
+    for j in store.agent_results_since(now.timestamp() - 7 * 24 * 3600)? {
+        let Ok(mut r) = serde_json::from_str::<AgentResult>(&j) else {
+            continue;
+        };
+        if r.proposal.is_none() {
+            continue;
+        }
+        if apply_reply_guards(store, &me, &mut r) {
+            store.put_agent_result(
+                &r.request_id,
+                &serde_json::to_string(&r)?,
+                r.received_at.timestamp(),
+            )?;
+            out.push(r);
+        }
+    }
+    if !out.is_empty() {
+        // pid 0: never "ours", so the open app's watcher re-reads these results whichever
+        // process changed them (re-emitting a result is idempotent).
+        let push = crate::ingest::AgentPush {
+            at: now,
+            writer_pid: 0,
+            request_ids: out.iter().map(|r| r.request_id.clone()).collect(),
+        };
+        store.set_kv(
+            crate::ingest::AGENT_PUSH_KEY,
+            &serde_json::to_string(&push)?,
+        )?;
+    }
+    Ok(out)
+}
+
+/// kv: `agent.retry.<old request id>` = the request that re-ran it.
+const RETRY_KEY: &str = "agent.retry.";
+
+/// The fix/act/do_it request behind `request_id` (itself, or the proposal an approve/dismiss
+/// was about).
+fn original_of(store: &Store, request_id: &str) -> Result<OutboxEntry> {
+    let e = store
+        .outbox_get(request_id)?
+        .ok_or_else(|| Error::Parse(format!("unknown request {request_id}")))?;
+    let kind = kind_of(&e).ok_or_else(|| Error::Parse("unknown request kind".into()))?;
+    if kind.proposes() {
+        return Ok(e);
+    }
+    let b: RequestBody = serde_json::from_str(&e.body)?;
+    let orig = b
+        .approve
+        .map(|a| a.request_id)
+        .or(b.dismiss.map(|d| d.request_id))
+        .ok_or_else(|| Error::Parse(format!("{} requests cannot be run again", kind.as_str())))?;
+    let o = store
+        .outbox_get(&orig)?
+        .ok_or_else(|| Error::Parse("the original request is no longer known".into()))?;
+    if kind_of(&o).is_some_and(AgentKind::proposes) {
+        Ok(o)
+    } else {
+        Err(Error::Parse(
+            "the original request cannot be run again".into(),
+        ))
+    }
+}
+
+/// "Run Fix again": re-send the ORIGINAL fix/act/do_it request behind `request_id` (an expired
+/// approve, or the proposal itself) with the same item/matter/prompt and a new request id.
+/// Returns the new request id; the activity list links old -> new (`retried_as`).
+pub fn retry_in(store: &Store, request_id: &str, now: DateTime<Utc>) -> Result<String> {
+    let orig = original_of(store, request_id)?;
+    let kind = kind_of(&orig).ok_or_else(|| Error::Parse("unknown request kind".into()))?;
+    let mut body: RequestBody = serde_json::from_str(&orig.body)?;
+    let id = webhook::new_request_id()?;
+    body.request_id = id.clone();
+    let title = if orig.title.is_empty() {
+        kind.as_str().replace('_', " ")
+    } else {
+        orig.title.clone()
+    };
+    body.title = Some(title.clone());
+    push_body(store, &id, kind, body, title, now)?;
+    for old in [request_id, orig.request_id.as_str()] {
+        store.set_kv(&format!("{RETRY_KEY}{old}"), &id)?;
+    }
+    Ok(id)
+}
+
+/// [`retry_in`] on the app's store; wakes the delivery worker.
+pub fn retry(request_id: &str) -> Result<String> {
+    let id = retry_in(&open()?, request_id, Utc::now())?;
+    wake();
     Ok(id)
 }
 
@@ -360,12 +574,12 @@ pub fn title_for(store: &Store, req: &Request) -> String {
             }
         }
         Request::Ask { prompt, item } => match item {
-            Some(it) => format!("{} · {}", first_words(prompt, 6), of_item(it)),
+            Some(it) => format!("{} · {}", first_words(prompt, 8), of_item(it)),
             None => format!("Asking: {}", first_words(prompt, 8)),
         },
         Request::Fix { item, .. } => format!("Fixing: {}", of_item(item)),
         Request::Act { item, prompt } => {
-            format!("{} · {}", first_words(prompt, 6), of_item(item))
+            format!("{} · {}", first_words(prompt, 8), of_item(item))
         }
         Request::DoIt { matter, .. } => {
             let (title, step) = matter_and_step(store, matter);
@@ -439,7 +653,11 @@ pub fn activity_state(e: &OutboxEntry, r: Option<&AgentResult>) -> ActivityState
         S::Failed | S::Error => ActivityState::Failed,
         S::Done | S::Ok if in_motion => ActivityState::Running,
         // A proposal waiting for the user's approval needs them.
-        S::Done | S::Ok if actions.iter().any(|a| a.status == A::Proposed) => {
+        S::Done | S::Ok
+            if actions
+                .iter()
+                .any(|a| a.status == A::Proposed && a.reply_guard.is_none()) =>
+        {
             ActivityState::NeedsYou
         }
         S::Done | S::Ok => ActivityState::Done,
@@ -452,21 +670,69 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
     let since = now.timestamp() - 7 * 24 * 3600;
     let keep_from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
     let mut out = Vec::new();
-    for e in store.outbox_recent(since, 500)? {
+    let recent = store.outbox_recent(since, 500)?;
+    // new request id -> the request it re-ran (the original fix/act/do_it wins over an approve).
+    let mut retry_of: std::collections::HashMap<String, String> = Default::default();
+    for e in &recent {
+        if let Some(new) = store.get_kv(&format!("{RETRY_KEY}{}", e.request_id))?
+            && (kind_of(e).is_some_and(AgentKind::proposes) || !retry_of.contains_key(&new))
+        {
+            retry_of.insert(new, e.request_id.clone());
+        }
+    }
+    for e in recent {
         let Some(kind) = kind_of(&e) else { continue };
         if kind.is_bookkeeping() {
             continue;
         }
         let r = stored_result(store, &e.request_id);
-        let state = activity_state(&e, r.as_ref());
+        let body: Option<RequestBody> = serde_json::from_str(&e.body).ok();
+        // An approve the agent answered only through the proposal's action status.
+        let approved = body
+            .as_ref()
+            .and_then(|b| b.approve.as_ref())
+            .and_then(|a| {
+                stored_result(store, &a.request_id)?
+                    .proposal?
+                    .actions
+                    .into_iter()
+                    .find(|x| x.action_id == a.action_id)
+                    .map(|x| (x, a.request_id.clone()))
+            });
+        let mut state = activity_state(&e, r.as_ref());
+        let mut action_failed_at = None;
+        if r.is_none()
+            && let Some((x, orig)) = &approved
+            && e.delivered_at.is_some()
+        {
+            use daily_core::ActionStatus as A;
+            let at = stored_result(store, orig).map(|r| r.received_at);
+            match x.status {
+                A::Approved | A::Running | A::Sending => state = ActivityState::Running,
+                A::Done | A::Sent => {
+                    state = ActivityState::Done;
+                    action_failed_at = at;
+                }
+                A::Failed => {
+                    state = ActivityState::Failed;
+                    action_failed_at = at;
+                }
+                A::Proposed | A::Dismissed => {}
+            }
+        }
+        let expired = r.as_ref().is_some_and(|r| r.is_expired())
+            || approved.as_ref().is_some_and(|(x, _)| {
+                x.status == daily_core::ActionStatus::Failed
+                    && daily_core::is_expired_error(x.error_code.as_deref(), x.error.as_deref())
+            });
         let finished_at = r
             .as_ref()
             .filter(|_| state.is_finished() || state == ActivityState::NeedsYou)
-            .map(|r| r.received_at);
+            .map(|r| r.received_at)
+            .or(action_failed_at);
         if state.is_finished() && finished_at.is_some_and(|f| f < keep_from) {
             continue;
         }
-        let body: Option<RequestBody> = serde_json::from_str(&e.body).ok();
         let item = item_of(&e);
         let matter_id = r
             .as_ref()
@@ -520,6 +786,9 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
             matter_id,
             has_proposal: r.as_ref().is_some_and(|r| r.proposal.is_some()),
             seen,
+            expired,
+            retried_as: store.get_kv(&format!("{RETRY_KEY}{}", e.request_id))?,
+            retry_of: retry_of.remove(&e.request_id),
         });
     }
     Ok(out)
@@ -725,6 +994,7 @@ fn backoff(attempts: u32) -> i64 {
 pub struct Worker {
     send: Box<SendFn>,
     last_flush: i64,
+    last_step_flush: i64,
     /// Requests already reported as waiting for a config (reported once).
     told_unconfigured: HashSet<String>,
 }
@@ -734,11 +1004,83 @@ impl Worker {
         Self {
             send,
             last_flush: 0,
+            last_step_flush: 0,
             told_unconfigured: HashSet::new(),
         }
     }
 
     /// Turn queued marks into mark_read / mark_unread requests (500 ids each).
+    /// Turn queued step ticks into `step_done` / `step_undone` requests, at most every
+    /// [`MARK_FLUSH_SECS`] (last tick per step wins).
+    fn flush_steps(&mut self, store: &mut Store, now: i64, emit: &dyn Fn(SyncEvent)) -> Result<()> {
+        let Some(since) = store.step_marks_since()? else {
+            return Ok(());
+        };
+        if now - self.last_step_flush < MARK_FLUSH_SECS || now - since < MARK_SETTLE_SECS {
+            return Ok(());
+        }
+        let titles: std::collections::HashMap<String, String> = store
+            .matters()?
+            .into_iter()
+            .flat_map(|m| {
+                m.next_steps
+                    .into_iter()
+                    .map(move |s| (format!("{}\u{0}{}", m.id, s.id), s.text))
+            })
+            .collect();
+        let entries = store.take_step_marks(|marks| {
+            let mut out = Vec::new();
+            for (matter, step, done) in marks {
+                let kind = if *done {
+                    AgentKind::StepDone
+                } else {
+                    AgentKind::StepUndone
+                };
+                let id = webhook::new_request_id()?;
+                let mut b = RequestBody::new(id.clone(), kind);
+                b.matter = Some(MatterRef {
+                    id: matter.clone(),
+                    step_id: Some(step.clone()),
+                });
+                let text = titles
+                    .get(&format!("{matter}\u{0}{step}"))
+                    .map(|t| first_words(t, 8))
+                    .unwrap_or_else(|| "a step".into());
+                let title = clip(
+                    &format!("{}: {text}", if *done { "Done" } else { "Not done" }),
+                    120,
+                );
+                b.title = Some(title.clone());
+                b.validate()?;
+                out.push(OutboxEntry {
+                    request_id: id,
+                    kind: kind.as_str().to_owned(),
+                    body: String::from_utf8(b.to_bytes()?)
+                        .map_err(|e| Error::Parse(e.to_string()))?,
+                    created_at: now,
+                    attempts: 0,
+                    next_attempt_at: now,
+                    delivered_at: None,
+                    last_error: None,
+                    title,
+                    seen_at: None,
+                });
+            }
+            Ok(out)
+        })?;
+        self.last_step_flush = now;
+        for e in entries {
+            if let Some(kind) = kind_of(&e) {
+                emit(SyncEvent::AgentRequest {
+                    request_id: e.request_id,
+                    kind,
+                    state: AgentDelivery::Queued,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn flush_marks(&mut self, store: &mut Store, now: i64, emit: &dyn Fn(SyncEvent)) -> Result<()> {
         let Some(since) = store.marks_since()? else {
             return Ok(());
@@ -807,6 +1149,7 @@ impl Worker {
     ) -> Result<Duration> {
         let t = now.timestamp();
         self.flush_marks(store, t, emit)?;
+        self.flush_steps(store, t, emit)?;
         let due = store.outbox_due(t, 25)?;
         let Some(cfg) = cfg else {
             for e in &due {
@@ -865,6 +1208,9 @@ impl Worker {
         }
         if store.marks_since()?.is_some() {
             wait = wait.min((self.last_flush + MARK_FLUSH_SECS - t).max(MARK_SETTLE_SECS));
+        }
+        if store.step_marks_since()?.is_some() {
+            wait = wait.min((self.last_step_flush + MARK_FLUSH_SECS - t).max(MARK_SETTLE_SECS));
         }
         Ok(Duration::from_millis((wait as u64 * 1000).max(200)))
     }
@@ -1258,7 +1604,7 @@ mod tests {
         let v: Value = serde_json::from_str(&e.body).unwrap();
         assert_eq!(
             v["approve"],
-            json!({"request_id": "fix-1", "action_id": "a1", "edited_text": "Hi Ada"})
+            json!({"request_id": "fix-1", "action_id": "a1", "edited_text": "Hi Ada", "action": null})
         );
         let r = request_in(
             &store,
@@ -1297,6 +1643,564 @@ mod tests {
         assert_eq!(v["kind"], "act");
         assert_eq!(v["prompt"], "Move it to Friday");
         assert_eq!(v["item"], json!({"type": "event", "id": "ev-1"}));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn push_matters(store: &mut Store, v: Value) {
+        let b = daily_agentlink::ingest::parse_matters(&v).unwrap();
+        crate::ingest::apply_matters(store, b, Utc::now()).unwrap();
+    }
+
+    #[test]
+    fn step_ticks_survive_pushes_and_are_batched() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let t0 = Utc::now();
+        store
+            .tick_step("m-example-grid", "s1", true, t0.timestamp())
+            .unwrap();
+        store
+            .tick_step("m-example-grid", "s2", true, t0.timestamp())
+            .unwrap();
+        store
+            .tick_step("m-example-grid", "s2", false, t0.timestamp())
+            .unwrap(); // last wins
+        // The agent pushes again with s1 still open: the local tick is kept.
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let m = store.matters().unwrap().pop().unwrap();
+        assert!(m.next_steps[0].done);
+        assert!(!m.next_steps[1].done);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &str| {
+            s.lock()
+                .unwrap()
+                .push(serde_json::from_slice::<Value>(b).unwrap());
+            Ok(200)
+        }));
+        let c = cfg("https://example.invalid/hook");
+        w.step(&mut store, Some(&c), &d, t0, &|_| {}).unwrap();
+        assert!(sent.lock().unwrap().is_empty(), "settles first");
+        let t1 = t0 + chrono::Duration::seconds(MARK_FLUSH_SECS + 1);
+        w.step(&mut store, Some(&c), &d, t1, &|_| {}).unwrap();
+        let v = sent.lock().unwrap().clone();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0]["kind"], "step_done");
+        assert_eq!(
+            v[0]["matter"],
+            json!({"id": "m-example-grid", "step_id": "s1"})
+        );
+        assert_eq!(v[0]["title"], "Done: Send the signed single-line diagram");
+        assert_eq!(v[1]["kind"], "step_undone");
+        // Bookkeeping is not listed in the activity tray.
+        assert!(activity_in(&store, t1).unwrap().is_empty());
+        // A matter that disappears takes its ticks with it.
+        push_matters(
+            &mut store,
+            json!({"schema": "v1", "mode": "replace", "items": []}),
+        );
+        assert!(store.matters().unwrap().is_empty());
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        assert!(!store.matters().unwrap()[0].next_steps[0].done);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn titles_and_activity_states() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let t0 = Utc::now() - chrono::Duration::minutes(10);
+        let mref = |step: Option<&str>| MatterRef {
+            id: "m-example-grid".into(),
+            step_id: step.map(Into::into),
+        };
+        let a = request_in(
+            &store,
+            Request::DoIt {
+                matter: mref(None),
+                prompt: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let b = request_in(
+            &store,
+            Request::DoIt {
+                matter: mref(Some("s1")),
+                prompt: Some("  ".into()),
+            },
+            t0,
+        )
+        .unwrap();
+        let c = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Matter,
+                    id: "m-example-grid".into(),
+                },
+                prompt: "ask the installer for a new date please, before friday".into(),
+            },
+            t0,
+        )
+        .unwrap();
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "what is waiting on me".into(),
+                item: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let body = |id: &str| -> Value {
+            serde_json::from_str(&store.outbox_get(id).unwrap().unwrap().body).unwrap()
+        };
+        assert_eq!(
+            body(&a)["title"],
+            "Do it for me: Example Street depot: grid connection"
+        );
+        assert_eq!(body(&a)["matter"], json!({"id": "m-example-grid"}));
+        assert!(body(&b).get("prompt").is_none());
+        assert_eq!(
+            body(&b)["title"],
+            "Do it for me: Send the signed single-line diagram"
+        );
+        assert_eq!(
+            body(&c)["title"],
+            "Ask the installer for a new date please… · Example Street depot: grid connection"
+        );
+        assert_eq!(body(&ask)["title"], "Asking: What is waiting on me");
+
+        let state = |id: &str, now| {
+            activity_in(&store, now)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .map(|e| (e.state, e.seen))
+        };
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::Queued, true)));
+        store.outbox_delivered(&a, t0.timestamp()).unwrap();
+        store.outbox_delivered(&c, t0.timestamp()).unwrap();
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::Sent, true)));
+
+        let push = |id: &str, kind: &str, status: &str, extra: Value, at| {
+            let mut item = json!({"request_id": id, "kind": kind, "status": status});
+            for (k, v) in extra.as_object().unwrap() {
+                item[k] = v.clone();
+            }
+            let b = daily_agentlink::ingest::parse_agent(&json!({"schema": "v1", "items": [item]}))
+                .unwrap();
+            crate::ingest::apply_agent(&store, b, at).unwrap();
+        };
+        let t1 = t0 + chrono::Duration::minutes(1);
+        push(&a, "do_it", "running", json!({}), t1);
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::Running, true)));
+        push(
+            &a,
+            "do_it",
+            "needs_you",
+            json!({"summary": "Which date suits you?"}),
+            t1,
+        );
+        assert_eq!(
+            state(&a, Utc::now()),
+            Some((ActivityState::NeedsYou, false))
+        );
+        // A proposal waiting for approval needs the user too.
+        push(
+            &c,
+            "act",
+            "done",
+            json!({"proposal": {"summary": "Ask for a date", "actions": [{
+                "action_id": "a1", "type": "send_mail", "title": "Send", "preview": "Mail the installer",
+                "to": [{"email": "installer@example.invalid"}], "editable_text": "Hi"}]}}),
+            t1,
+        );
+        let all = activity_in(&store, Utc::now()).unwrap();
+        let ce = all.iter().find(|e| e.request_id == c).unwrap();
+        assert_eq!(ce.state, ActivityState::NeedsYou);
+        assert!(ce.has_proposal);
+        assert_eq!(ce.matter_id.as_deref(), Some("m-example-grid"));
+        let counts = ActivityCounts::of(&all);
+        assert_eq!((counts.needs_you, counts.queued, counts.unseen), (2, 2, 2));
+
+        // Seen in the tray; a later result makes it unseen again.
+        store
+            .outbox_mark_seen(Some(std::slice::from_ref(&a)), t1.timestamp() + 1)
+            .unwrap();
+        assert_eq!(state(&a, Utc::now()), Some((ActivityState::NeedsYou, true)));
+        let t2 = t1 + chrono::Duration::minutes(1);
+        push(
+            &a,
+            "do_it",
+            "done",
+            json!({"summary": "Sent", "link": "https://mail.example.invalid/t/1"}),
+            t2,
+        );
+        let ae = activity_in(&store, Utc::now())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.request_id == a)
+            .unwrap();
+        assert_eq!((ae.state, ae.seen), (ActivityState::Done, false));
+        assert_eq!(ae.matter_id.as_deref(), Some("m-example-grid"));
+        assert_eq!(ae.link.as_deref(), Some("https://mail.example.invalid/t/1"));
+        assert_eq!(ae.summary.as_deref(), Some("Sent"));
+        assert_eq!(ae.finished_at, Some(t2));
+        // Finished items leave the list after 24 h; in-flight ones stay.
+        let later = t2 + chrono::Duration::hours(25);
+        assert_eq!(state(&a, later), None);
+        assert_eq!(state(&b, later).map(|s| s.0), Some(ActivityState::Queued));
+        store
+            .outbox_mark_seen(None, Utc::now().timestamp() + 5)
+            .unwrap();
+        assert_eq!(
+            ActivityCounts::of(&activity_in(&store, Utc::now()).unwrap()).unseen,
+            0
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn agent_push(store: &Store, items: Value, at: DateTime<Utc>) {
+        let b =
+            daily_agentlink::ingest::parse_agent(&json!({"schema": "v1", "items": items})).unwrap();
+        crate::ingest::apply_agent(store, b, at).unwrap();
+    }
+
+    #[test]
+    fn approve_carries_the_verbatim_action_and_expired_proposals_can_rerun() {
+        let d = temp_dir();
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        let t0 = Utc::now() - chrono::Duration::minutes(5);
+        let item = AgentItem {
+            kind: AgentItemType::Mail,
+            id: "mail-1".into(),
+        };
+        let fix = request_in(
+            &store,
+            Request::Fix {
+                item: item.clone(),
+                prompt: Some("sort out the delivery".into()),
+            },
+            t0,
+        )
+        .unwrap();
+        let action = json!({
+            "action_id": "a1",
+            "type": "reply_mail",
+            "title": "Reply with the date",
+            "preview": "Reply to the supplier: Thursday works.",
+            "editable_text": "Thursday works.",
+            "to": [{"name": "Sam Example", "email": "sam@example.invalid"}],
+            "subject": "Re: Delivery date?",
+            "exec": {"thread_id": "thr-9", "message_id": "msg-3",
+                     "arc": {"entity": "site", "id": "site-77", "note": {"text": "Booked", "tags": ["x"]}}}
+        });
+        let mut proposed = action.clone();
+        proposed["status"] = json!("proposed");
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                    "proposal": {"summary": "Reply", "actions": [proposed]}}]),
+            t0,
+        );
+        // A later status-only update keeps the stored action.
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                    "proposal": {"actions": [{"action_id": "a1", "status": "proposed", "link": "https://mail.example.invalid/t/9"}]}}]),
+            t0,
+        );
+        let approve = |action_id: &str| {
+            request_in(
+                &store,
+                Request::Approve {
+                    request_id: fix.clone(),
+                    action_id: action_id.into(),
+                    edited_text: Some("Thursday 10:00 works.".into()),
+                },
+                t0,
+            )
+            .unwrap()
+        };
+        let ap = approve("a1");
+        let body: Value =
+            serde_json::from_str(&store.outbox_get(&ap).unwrap().unwrap().body).unwrap();
+        assert_eq!(body["approve"]["action"], action, "verbatim, incl. exec");
+        assert_eq!(body["approve"]["request_id"], json!(fix));
+        assert_eq!(body["approve"]["edited_text"], "Thursday 10:00 works.");
+        assert_eq!(body["title"], "Approved: Reply with the date");
+        // Unknown action: still sent, with action null.
+        let unknown = approve("a9");
+        let body: Value =
+            serde_json::from_str(&store.outbox_get(&unknown).unwrap().unwrap().body).unwrap();
+        assert!(body["approve"]["action"].is_null());
+
+        // The agent reports the approved action failed: the proposal expired.
+        store.outbox_delivered(&ap, t0.timestamp()).unwrap();
+        let t1 = t0 + chrono::Duration::minutes(1);
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                    "proposal": {"actions": [{"action_id": "a1", "status": "failed",
+                        "error": "I can no longer see this proposal", "error_code": "proposal_expired"}]}}]),
+            t1,
+        );
+        let find = |id: &str| {
+            activity_in(&store, Utc::now())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .unwrap()
+        };
+        let e = find(&ap);
+        assert_eq!(e.state, ActivityState::Failed);
+        assert!(e.expired);
+        assert!(!find(&unknown).expired);
+
+        // "Run Fix again": the original kind, item and prompt under a new id.
+        let again = retry_in(&store, &ap, t1).unwrap();
+        assert_ne!(again, fix);
+        let b: Value =
+            serde_json::from_str(&store.outbox_get(&again).unwrap().unwrap().body).unwrap();
+        let o: Value =
+            serde_json::from_str(&store.outbox_get(&fix).unwrap().unwrap().body).unwrap();
+        assert_eq!(b["kind"], "fix");
+        assert_eq!(b["item"], json!({"type": "mail", "id": "mail-1"}));
+        assert_eq!(b["prompt"], o["prompt"]);
+        assert_eq!(b["title"], o["title"]);
+        assert_eq!(b["request_id"], json!(again));
+        assert_eq!(find(&ap).retried_as.as_deref(), Some(again.as_str()));
+        assert_eq!(find(&fix).retried_as.as_deref(), Some(again.as_str()));
+        assert_eq!(find(&again).retry_of.as_deref(), Some(fix.as_str()));
+        assert_eq!(find(&again).state, ActivityState::Queued);
+
+        // The other signal: the approve's own result fails with the error text.
+        let act = request_in(
+            &store,
+            Request::Act {
+                item: item.clone(),
+                prompt: "ask for a new date".into(),
+            },
+            t1,
+        )
+        .unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": act, "kind": "act", "status": "done",
+                    "proposal": {"summary": "Ask", "actions": [action]}}]),
+            t1,
+        );
+        let ap2 = request_in(
+            &store,
+            Request::Approve {
+                request_id: act.clone(),
+                action_id: "a1".into(),
+                edited_text: None,
+            },
+            t1,
+        )
+        .unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": ap2, "kind": "approve", "status": "failed",
+                    "error": "Proposal expired. Run it again."}]),
+            t1,
+        );
+        assert!(find(&ap2).expired);
+        let again2 = retry_in(&store, &ap2, t1).unwrap();
+        let b: Value =
+            serde_json::from_str(&store.outbox_get(&again2).unwrap().unwrap().body).unwrap();
+        assert_eq!(b["kind"], "act");
+        assert_eq!(b["prompt"], "ask for a new date");
+        assert_eq!(b["item"], json!({"type": "mail", "id": "mail-1"}));
+        // Only fix/act/do_it (or an approve/dismiss of one) can be re-run.
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "hi".into(),
+                item: None,
+            },
+            t1,
+        )
+        .unwrap();
+        assert!(retry_in(&store, &ask, t1).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn push_mail(store: &mut Store, items: Value, at: DateTime<Utc>) -> Vec<SyncEvent> {
+        let b = daily_agentlink::ingest::parse_mail(
+            &json!({"schema": "v1", "source": "gmail", "mode": "merge", "items": items}),
+        )
+        .unwrap();
+        crate::ingest::apply_mail(store, b, at).unwrap().1
+    }
+
+    fn msg(id: &str, from: &str, date: DateTime<Utc>) -> Value {
+        json!({"id": id, "thread_id": "thr-1", "from": {"email": from},
+               "subject": "Delivery date?", "snippet": "When?", "date": date.to_rfc3339(),
+               "unread": false})
+    }
+
+    fn guard_of(store: &Store, id: &str, action: &str) -> Option<daily_core::ReplyGuard> {
+        stored_result(store, id)?
+            .proposal?
+            .actions
+            .into_iter()
+            .find(|a| a.action_id == action)?
+            .reply_guard
+    }
+
+    #[test]
+    fn proposed_replies_are_blocked_once_the_user_replied() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        assert!(crate::providers::set_mail_me(&store, &["not an address".into()]).is_err());
+        assert_eq!(
+            crate::providers::set_mail_me(
+                &store,
+                &["You@Example.invalid".into(), "you@example.invalid".into()]
+            )
+            .unwrap(),
+            1
+        );
+        let t0 = Utc::now() - chrono::Duration::hours(2);
+        push_mail(
+            &mut store,
+            json!([msg("m1", "sam@example.invalid", t0)]),
+            t0,
+        );
+        let fix = request_in(
+            &store,
+            Request::Fix {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "m1".into(),
+                },
+                prompt: None,
+            },
+            t0,
+        )
+        .unwrap();
+        let t1 = t0 + chrono::Duration::minutes(10);
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done", "proposal": {
+            "summary": "Reply and forward",
+            "actions": [
+                {"action_id": "reply", "type": "reply_mail", "title": "Reply", "preview": "Reply: Thursday",
+                 "to": [{"email": "sam@example.invalid"}], "editable_text": "Thursday."},
+                {"action_id": "fwd", "type": "forward_mail", "title": "Forward", "preview": "To Ada",
+                 "to": [{"email": "ada@example.invalid"}]}
+            ]}}]),
+            t1,
+        );
+        assert_eq!(guard_of(&store, &fix, "reply"), None);
+        let state = |store: &Store| {
+            activity_in(store, Utc::now())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == fix)
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(&store), ActivityState::NeedsYou);
+
+        // The user replies from their own mail client; the agent pushes the sent message.
+        let t2 = t1 + chrono::Duration::minutes(5);
+        let ev = push_mail(
+            &mut store,
+            json!([msg("m2", "YOU@example.invalid", t2)]),
+            t2,
+        );
+        let changed: Vec<&AgentResult> = ev
+            .iter()
+            .filter_map(|e| match e {
+                SyncEvent::AgentResult(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            guard_of(&store, &fix, "reply"),
+            Some(daily_core::ReplyGuard::RepliedByYou)
+        );
+        assert_eq!(
+            guard_of(&store, &fix, "fwd"),
+            None,
+            "forwards are not replies"
+        );
+        // The forward still waits for the user.
+        assert_eq!(state(&store), ActivityState::NeedsYou);
+        let err = request_in(
+            &store,
+            Request::Approve {
+                request_id: fix.clone(),
+                action_id: "reply".into(),
+                edited_text: None,
+            },
+            t2,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Already replied"), "{err}");
+        assert!(
+            request_in(
+                &store,
+                Request::Approve {
+                    request_id: fix.clone(),
+                    action_id: "fwd".into(),
+                    edited_text: None,
+                },
+                t2,
+            )
+            .is_ok()
+        );
+
+        // A second proposal (send_mail via exec.thread_id) made before a newer incoming message.
+        let act = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Event,
+                    id: "ev-1".into(),
+                },
+                prompt: "tell sam".into(),
+            },
+            t2,
+        )
+        .unwrap();
+        let t3 = t2 + chrono::Duration::minutes(1);
+        agent_push(
+            &store,
+            json!([{"request_id": act, "kind": "act", "status": "done", "proposal": {
+                "summary": "Mail Sam",
+                "actions": [{"action_id": "s", "type": "send_mail", "title": "Send", "preview": "Mail Sam",
+                    "to": [{"email": "sam@example.invalid"}], "editable_text": "Hi", "exec": {"thread_id": "thr-1"}}]}}]),
+            t3,
+        );
+        // The thread's latest message is already the user's own.
+        assert_eq!(
+            guard_of(&store, &act, "s"),
+            Some(daily_core::ReplyGuard::RepliedByYou)
+        );
+        // Without the "me" list only a newer message blocks it.
+        crate::providers::set_mail_me(&store, &[]).unwrap();
+        refresh_reply_guards(&store, t3).unwrap();
+        assert_eq!(guard_of(&store, &act, "s"), None);
+        let t4 = t3 + chrono::Duration::minutes(1);
+        push_mail(
+            &mut store,
+            json!([msg("m3", "sam@example.invalid", t4)]),
+            t4,
+        );
+        assert_eq!(
+            guard_of(&store, &act, "s"),
+            Some(daily_core::ReplyGuard::NewerMessage)
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }

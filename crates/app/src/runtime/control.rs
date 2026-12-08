@@ -143,6 +143,7 @@ impl Control {
                 enabled,
                 provider,
                 base_url,
+                me,
             } => {
                 let (s, switched) = crate::link::configure(
                     &mut store,
@@ -150,6 +151,7 @@ impl Control {
                     enabled,
                     provider,
                     base_url.as_deref(),
+                    me.as_deref(),
                 )?;
                 if switched {
                     // The cache was cleared for the new provider.

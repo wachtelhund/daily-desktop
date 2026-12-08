@@ -194,6 +194,15 @@ pub struct ActivityEntry {
     /// The user has seen it since it finished (or needed them).
     #[serde(default)]
     pub seen: bool,
+    /// The agent said the proposal expired: offer "Run Fix again" (`agent::retry`).
+    #[serde(default)]
+    pub expired: bool,
+    /// It was run again as this request (the new proposal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_as: Option<String>,
+    /// The fix/act/do_it or approve request this one re-ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
 }
 
 /// Counts for the tray pill and the dock badge.

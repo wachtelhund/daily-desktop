@@ -240,13 +240,20 @@ pub fn apply_mail(
             ids: removed,
         });
     }
-    if !b.items.is_empty() {
+    let fresh_mail = !b.items.is_empty();
+    if fresh_mail {
         events.push(SyncEvent::MailUpserted {
             items: b.items,
             new,
         });
     }
     events.push(SyncEvent::SourceStatus(status));
+    if fresh_mail {
+        // A reply the user just sent (or a newer message) blocks proposed replies on that thread.
+        for r in crate::agent::refresh_reply_guards(store, now)? {
+            events.push(SyncEvent::AgentResult(r));
+        }
+    }
     Ok((o, events))
 }
 
@@ -556,6 +563,7 @@ pub fn apply_agent(
         if r.matter_id.is_none() {
             r.matter_id = crate::agent::matter_of(&sent);
         }
+        crate::agent::apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
         store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
         if was_new {
             new += 1;

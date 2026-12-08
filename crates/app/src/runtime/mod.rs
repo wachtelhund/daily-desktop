@@ -33,6 +33,10 @@ pub const FIRST_FRAME_MAX_WAIT: Duration = Duration::from_secs(3);
 
 /// Messages from background threads to the UI.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a few messages per second at most; boxing SyncEvent would change every UI match"
+)]
 pub enum Bus {
     Sync(SyncEvent),
     Update(UpdateState),

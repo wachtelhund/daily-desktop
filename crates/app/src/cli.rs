@@ -122,6 +122,13 @@ pub enum SourcesCmd {
         /// arc: the Arc base URL pushed links must start with (`https://<host>/`).
         #[arg(long, value_name = "URL")]
         base_url: Option<String>,
+        /// mail: your own address (repeat for several; replaces the list). Stays on this Mac;
+        /// Daily never proposes a reply you already sent.
+        #[arg(long, value_name = "EMAIL")]
+        me: Vec<String>,
+        /// mail: forget your addresses.
+        #[arg(long)]
+        clear_me: bool,
     },
     /// Check a source can work (tool signed in, permission granted). Exit code 1 if not.
     Test {
@@ -343,6 +350,7 @@ fn direct(req: Request) -> daily_core::Result<Value> {
             enabled,
             provider,
             base_url,
+            me,
         } => {
             let (s, _) = link::configure(
                 &mut open_store()?,
@@ -350,6 +358,7 @@ fn direct(req: Request) -> daily_core::Result<Value> {
                 enabled,
                 provider,
                 base_url.as_deref(),
+                me.as_deref(),
             )?;
             Ok(serde_json::to_value(s)?)
         }
@@ -455,15 +464,24 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
         Cmd::Sources { action } => match action {
             None | Some(SourcesCmd::List) => out(Kind::Sources, dispatch(Request::Sources)?),
             Some(SourcesCmd::Enable { source, provider }) => {
-                set_source(source, true, provider.map(Into::into), None)?
+                set_source(source, true, provider.map(Into::into), None, None)?
             }
-            Some(SourcesCmd::Disable { source }) => set_source(source, false, None, None)?,
+            Some(SourcesCmd::Disable { source }) => set_source(source, false, None, None, None)?,
             Some(SourcesCmd::Configure {
                 source,
                 disable,
                 provider,
                 base_url,
-            }) => set_source(source, !disable, provider.map(Into::into), base_url)?,
+                me,
+                clear_me,
+            }) => {
+                let me = if clear_me {
+                    Some(Vec::new())
+                } else {
+                    Some(me).filter(|m| !m.is_empty())
+                };
+                set_source(source, !disable, provider.map(Into::into), base_url, me)?
+            }
             Some(SourcesCmd::Test { source }) => {
                 let v = dispatch(Request::TestSource { source })?;
                 Out {
@@ -600,6 +618,7 @@ fn set_source(
     enabled: bool,
     provider: Option<ProviderId>,
     base_url: Option<String>,
+    me: Option<Vec<String>>,
 ) -> daily_core::Result<Out> {
     Ok(Out {
         value: dispatch(Request::SetSource {
@@ -607,6 +626,7 @@ fn set_source(
             enabled,
             provider,
             base_url,
+            me,
         })?,
         ok: true,
         kind: Kind::Sources,
