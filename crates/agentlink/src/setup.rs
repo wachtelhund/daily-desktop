@@ -841,6 +841,12 @@ mod tests {
         std::os::unix::fs::symlink("nod", d.join("daily")).unwrap();
         assert_eq!(prefer_nod(&d.join("daily")), d.join("nod"));
         assert_eq!(prefer_nod(&d.join("nod")), d.join("nod"));
+        // Nod.app ships Contents/MacOS/daily as a signed copy of nod, not a link.
+        let c = tmp("bundle-copy");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("nod"), "bin").unwrap();
+        std::fs::write(c.join("daily"), "bin").unwrap();
+        assert_eq!(prefer_nod(&c.join("daily")), c.join("nod"));
         // An old bundle without nod: keep what we have.
         let old = tmp("old");
         assert_eq!(prefer_nod(&old.join("daily")), old.join("daily"));
