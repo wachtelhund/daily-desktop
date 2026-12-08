@@ -14,6 +14,7 @@ mod calendar;
 mod demo;
 mod derived;
 mod first_run;
+mod fuzzy;
 mod github;
 mod keys;
 mod mail;
@@ -21,6 +22,9 @@ mod overview;
 mod palette;
 #[cfg(test)]
 mod snap;
+#[cfg(test)]
+mod snap_ui3;
+mod update_pill;
 mod widgets;
 
 use crate::jobs;
@@ -30,10 +34,10 @@ use crate::theme::{self, color, size, space};
 use crate::vlist;
 use chrono::{DateTime, Local, NaiveDate};
 use daily_agentlink::UpdateAction;
-use daily_core::{AiAction, ItemRef, Snapshot, SyncEvent};
+use daily_core::{ItemRef, Snapshot, SyncEvent};
 use daily_updater::UpdateState;
 use derived::{Derived, MailFilter, Target};
-use iced::widget::{Column, button, column, container, mouse_area, opaque, row, stack, text};
+use iced::widget::{Column, button, container, mouse_area, opaque, row, stack, text};
 use iced::widget::{operation, text_editor};
 use iced::{Alignment, Element, Length, Subscription, Task, keyboard};
 use std::time::{Duration, Instant};
@@ -122,6 +126,7 @@ pub struct App {
 
     // GitHub
     sel_gh: Option<ItemRef>,
+    gh_tab: github::Tab,
 
     // Palette
     query: String,
@@ -167,6 +172,8 @@ pub enum Message {
     DraftEdit(text_editor::Action),
     CopyDraft,
 
+    GhTab(github::Tab),
+
     WeekShift(i32),
     WeekToday,
     OpenVideo(u32),
@@ -179,11 +186,15 @@ pub enum Message {
     CloseModal,
 
     AiFor(Sel),
-    AiPick(AiAction),
-    AiExtra(text_editor::Action),
+    AiMode(ai_sheet::Mode),
+    AiPrompt(text_editor::Action),
+    AiSuggest(usize),
     AiSubmit,
-    AiDone(u64, Result<jobs::AiOutcome, String>),
+    AiStop,
+    AiEvent(u64, jobs::AiEvent),
     AiCopy,
+    AiCopyAction(usize),
+    AiShow(usize),
 }
 
 pub fn run() -> iced::Result {
@@ -249,6 +260,7 @@ impl App {
             week_start,
             sel_event: None,
             sel_gh: None,
+            gh_tab: github::Tab::default(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
@@ -345,6 +357,9 @@ impl App {
                 Task::none()
             }
             Sel::Pr(_) | Sel::Issue(_) => {
+                if let Some(t) = github::tab_of(self, s) {
+                    self.gh_tab = t;
+                }
                 self.sel_gh = self.item_ref(s);
                 Task::none()
             }
@@ -378,7 +393,7 @@ impl App {
                 .map(|&i| Sel::Mail(i))
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
-            Page::Github => github::order(&self.derived),
+            Page::Github => github::order(self),
         };
         if order.is_empty() {
             return Task::none();
@@ -405,19 +420,25 @@ impl App {
         operation::focus(palette::INPUT_ID)
     }
 
-    fn open_ai(&mut self, s: Sel) -> Task<Message> {
-        match ai_sheet::Sheet::new(self, s) {
-            Some(sheet) => {
-                self.modal = Some(Modal::Ai(Box::new(sheet)));
-                operation::focus(ai_sheet::EXTRA_ID)
-            }
-            None => Task::none(),
+    fn open_ai(&mut self, s: Option<Sel>) -> Task<Message> {
+        self.close_modal();
+        let sheet = ai_sheet::Sheet::new(self, s);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// Close any modal; a running AI request is cancelled.
+    fn close_modal(&mut self) {
+        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+            sheet.cancel();
         }
+        self.modal = None;
     }
 
     fn run_target(&mut self, t: Target) -> Task<Message> {
-        self.modal = None;
+        self.close_modal();
         match t {
+            Target::Ai => self.open_ai(None),
             Target::Page(p) => {
                 self.page = p;
                 Task::none()
@@ -493,7 +514,7 @@ impl App {
             }
             A::Refresh => self.refresh(),
             A::Close => {
-                self.modal = None;
+                self.close_modal();
                 Task::none()
             }
             A::Up | A::Down if palette => {
@@ -539,10 +560,10 @@ impl App {
             },
             A::Next => self.step(1),
             A::Prev => self.step(-1),
-            A::Ai => match self.current_sel() {
-                Some(s) => self.open_ai(s),
-                None => Task::none(),
-            },
+            A::Ai => {
+                let s = self.current_sel();
+                self.open_ai(s)
+            }
             A::PrevWeek | A::NextWeek if self.page == Page::Calendar => {
                 self.update(Message::WeekShift(if action == A::NextWeek {
                     1
@@ -680,6 +701,13 @@ impl App {
                 }
             }
 
+            Message::GhTab(t) => {
+                if self.gh_tab != t {
+                    self.gh_tab = t;
+                    self.sel_gh = None;
+                }
+            }
+
             Message::WeekShift(d) => {
                 self.week_start += chrono::Duration::weeks(i64::from(d));
                 self.rebuild();
@@ -712,43 +740,74 @@ impl App {
             }
             Message::PaletteSubmit => return self.update(Message::PaletteRun(self.palette_sel)),
             Message::HelpOpen => self.modal = Some(Modal::Help),
-            Message::CloseModal => self.modal = None,
+            Message::CloseModal => self.close_modal(),
 
-            Message::AiFor(s) => return self.open_ai(s),
-            Message::AiPick(a) => {
+            Message::AiFor(s) => return self.open_ai(Some(s)),
+            Message::AiMode(m) => {
                 if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                    sheet.action = a;
+                    sheet.set_mode(m);
                 }
             }
-            Message::AiExtra(a) => {
+            Message::AiPrompt(a) => {
                 if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                    sheet.extra.perform(a);
+                    sheet.prompt.perform(a);
                 }
+            }
+            Message::AiSuggest(i) => {
+                if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                    sheet.suggest(i);
+                }
+                return operation::focus(ai_sheet::PROMPT_ID);
             }
             Message::AiSubmit => {
                 self.ai_seq += 1;
                 let seq = self.ai_seq;
                 if let Some(Modal::Ai(sheet)) = &mut self.modal
-                    && let Some(job) = sheet.submit(seq)
+                    && let Some(req) = sheet.submit(seq, &self.snap)
                 {
-                    return Task::perform(jobs::ai(job), move |r| Message::AiDone(seq, r));
+                    let (cancel, stream) = jobs::ai_stream(req);
+                    sheet.started(cancel);
+                    return Task::run(stream, move |e| Message::AiEvent(seq, e));
                 }
             }
-            Message::AiDone(seq, r) => {
-                if let Ok(out) = &r
-                    && let Some(ins) = &out.insight
+            Message::AiStop => {
+                if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                    sheet.cancel();
+                }
+            }
+            Message::AiEvent(seq, e) => {
+                if let jobs::AiEvent::Draft {
+                    text,
+                    insight: Some(ins),
+                } = &e
                 {
-                    let ItemRef::Mail(id) = &ins.item else {
-                        unreachable!("drafts are saved on mail insights only")
-                    };
-                    if self.draft_for.as_deref() == Some(id.as_str()) {
-                        self.draft = text_editor::Content::with_text(&out.text);
+                    if let ItemRef::Mail(id) = &ins.item
+                        && self.draft_for.as_deref() == Some(id.as_str())
+                    {
+                        self.draft = text_editor::Content::with_text(text);
                     }
                     self.snap.apply(SyncEvent::Insights(vec![ins.clone()]));
                     self.rebuild();
                 }
                 if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                    sheet.finish(seq, r);
+                    sheet.on_event(seq, e);
+                }
+            }
+            Message::AiCopyAction(i) => {
+                if let Some(Modal::Ai(sheet)) = &self.modal
+                    && let Some(t) = sheet.action_draft(i)
+                {
+                    let t = t.to_owned();
+                    return self.copy(t);
+                }
+            }
+            Message::AiShow(i) => {
+                let target = match &self.modal {
+                    Some(Modal::Ai(sheet)) => sheet.action_item(i).cloned(),
+                    _ => None,
+                };
+                if let Some(s) = target.and_then(|r| self.resolve(&r)) {
+                    return self.update(Message::Show(s));
                 }
             }
             Message::AiCopy => {
@@ -941,17 +1000,20 @@ fn view(app: &App) -> Element<'_, Message> {
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
         return base.into();
     };
-    let (sheet, top) = match modal {
-        Modal::Palette => (palette::view(app), true),
-        Modal::Help => (palette::help(), false),
-        Modal::Ai(s) => (ai_sheet::view(s), false),
+    let sheet = match modal {
+        Modal::Palette => palette::view(app),
+        Modal::Help => palette::help(),
+        Modal::Ai(s) => ai_sheet::view(s),
     };
-    let placed = if top {
-        container(opaque(sheet))
+    let placed = match modal {
+        Modal::Palette => container(opaque(sheet))
             .center_x(Length::Fill)
-            .padding(iced::Padding::ZERO.top(space::XXL * 3.0))
-    } else {
-        container(opaque(sheet)).center(Length::Fill)
+            .padding(iced::Padding::ZERO.top(theme::overlay::PALETTE_TOP)),
+        // The AI sheet docks to the right edge, full height.
+        Modal::Ai(_) => container(opaque(sheet))
+            .align_right(Length::Fill)
+            .padding(space::MD),
+        Modal::Help => container(opaque(sheet)).center(Length::Fill),
     };
     stack![
         base,
@@ -1076,7 +1138,7 @@ fn rail_footer(app: &App) -> Element<'_, Message> {
             );
         }
     }
-    if let Some(ind) = update_indicator(app) {
+    if let Some(ind) = update_pill::view(&app.update) {
         col = col.push(ind);
     }
     col = col.push(
@@ -1085,33 +1147,6 @@ fn rail_footer(app: &App) -> Element<'_, Message> {
             .color(color::TEXT_MUTED),
     );
     col.into()
-}
-
-/// The small "update ready" indicator (key accent: soft cyan glow).
-fn update_indicator(app: &App) -> Option<Element<'_, Message>> {
-    let (label, version, ready) = match &app.update {
-        UpdateState::Available { version } => ("Ny version", version, false),
-        UpdateState::Downloading { version } => ("Laddar ner", version, false),
-        UpdateState::Ready { version } => ("Uppdatering redo", version, true),
-        _ => return None,
-    };
-    let mut c = column![
-        row![
-            text(label).size(size::CAPTION),
-            mono(format!("v{version}")).size(size::CAPTION)
-        ]
-        .spacing(space::XS)
-    ]
-    .spacing(space::XS);
-    if ready {
-        c = c.push(widgets::ghost("Starta om", Some(Message::Restart)));
-    }
-    Some(
-        container(c)
-            .padding([space::XS, space::MD])
-            .style(theme::indicator)
-            .into(),
-    )
 }
 
 #[cfg(test)]
@@ -1193,7 +1228,8 @@ mod tests {
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!("AI sheet should open")
         };
-        assert_eq!(sheet.action, AiAction::DraftReply);
+        // Fixture mail 2 needs a reply: the sheet opens in draft mode.
+        assert_eq!(sheet.mode, ai_sheet::Mode::Draft);
     }
 
     #[test]
@@ -1202,18 +1238,70 @@ mod tests {
         let _ = a.update(Message::Select(Sel::Mail(0)));
         let _ = a.update(Message::AiFor(Sel::Mail(0)));
         let _ = a.update(Message::AiSubmit);
-        let mut ins = fixtures::insights()[0].clone();
-        ins.draft = Some("Nytt utkast".into());
-        let out = jobs::AiOutcome {
-            text: "Nytt utkast".into(),
-            insight: Some(ins),
-        };
-        let _ = a.update(Message::AiDone(a.ai_seq, Ok(out)));
-        assert_eq!(a.draft.text().trim(), "Nytt utkast");
+        let seq = a.ai_seq;
+        let _ = a.update(Message::AiEvent(seq, jobs::AiEvent::Partial("New ".into())));
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!()
         };
-        assert_eq!(sheet.result_text(), Some("Nytt utkast"));
+        assert!(sheet.is_working());
+        assert_eq!(sheet.result_text(), None, "not done while streaming");
+        let mut ins = fixtures::insights()[0].clone();
+        ins.draft = Some("New draft".into());
+        let _ = a.update(Message::AiEvent(
+            seq,
+            jobs::AiEvent::Draft {
+                text: "New draft".into(),
+                insight: Some(ins),
+            },
+        ));
+        assert_eq!(a.draft.text().trim(), "New draft");
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.result_text(), Some("New draft"));
+    }
+
+    #[test]
+    fn ai_plan_proposes_and_never_acts() {
+        let mut a = app();
+        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.update(Message::AiSubmit);
+        let seq = a.ai_seq;
+        let plan = daily_ai::ActionPlan {
+            summary: "Review first.".into(),
+            actions: vec![daily_ai::ProposedAction {
+                kind: daily_ai::ActionKind::Review,
+                title: "Review the PR".into(),
+                detail: None,
+                item: a.item_ref(Sel::Pr(0)),
+                draft: Some("LGTM".into()),
+            }],
+        };
+        let page = a.page;
+        let _ = a.update(Message::AiEvent(seq, jobs::AiEvent::Plan(plan)));
+        // Nothing happened on its own: same page, sheet still open.
+        assert_eq!(a.page, page);
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
+        // A stale event from an older run is ignored.
+        let _ = a.update(Message::AiEvent(seq - 1, jobs::AiEvent::Failed("old".into())));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.result_text(), Some("Review first."));
+        assert_eq!(sheet.action_draft(0), Some("LGTM"));
+        // The user picks "Show item": now it navigates.
+        let _ = a.update(Message::AiShow(0));
+        assert_eq!(a.page, Page::Github);
+        assert!(a.modal.is_none());
+    }
+
+    #[test]
+    fn palette_ai_action_opens_unfocused_sheet() {
+        let mut a = app();
+        let _ = a.update(Message::PaletteOpen);
+        let _ = a.update(Message::PaletteQuery("let ai".into()));
+        let _ = a.update(Message::PaletteSubmit);
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
     }
 
     #[test]

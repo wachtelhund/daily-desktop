@@ -33,6 +33,12 @@ fn with(mut a: App, f: impl FnOnce(&mut App)) -> App {
 
 /// Every screen: (file name, what it shows, state).
 pub fn screens() -> Vec<(&'static str, &'static str, App)> {
+    let mut v = core_screens();
+    v.extend(super::snap_ui3::screens());
+    v
+}
+
+fn core_screens() -> Vec<(&'static str, &'static str, App)> {
     let first_run = {
         let mut s = demo::snapshot();
         s.setup_complete = false;
@@ -107,7 +113,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             with(demo_app(demo::snapshot()), |a| {
                 a.page = Page::Mail;
                 let _ = a.select(Sel::Mail(0));
-                let _ = a.open_ai(Sel::Mail(0));
+                let _ = a.open_ai(Some(Sel::Mail(0)));
             }),
         ),
         (

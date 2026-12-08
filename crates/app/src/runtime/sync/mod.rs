@@ -12,7 +12,7 @@
 //! 4. return the item count. Errors become the source's status
 //!    (`Error` / `PermissionNeeded` / `SetupNeeded`); cached data stays on screen.
 
-mod ai;
+pub(crate) mod ai;
 mod calendar;
 mod github;
 mod mail;

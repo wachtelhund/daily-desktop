@@ -82,9 +82,6 @@ pub mod layout {
     pub const HOUR: f32 = 48.0;
     /// Width of the hour labels left of the week grid.
     pub const HOUR_LABEL: f32 = 48.0;
-    /// Command palette / AI sheet / help widths.
-    pub const PALETTE_W: f32 = 620.0;
-    pub const SHEET_W: f32 = 460.0;
     pub const HELP_W: f32 = 520.0;
     /// Detail panel beside the week grid and the GitHub lists.
     pub const DETAIL_W: f32 = 320.0;
@@ -96,8 +93,6 @@ pub mod layout {
     pub const EDITOR_H: f32 = 160.0;
     /// Diameter of a neon status dot (first-run checklist).
     pub const DOT: f32 = 8.0;
-    /// Height of the AI sheet's "anything to add" editor.
-    pub const EXTRA_H: f32 = 96.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,17 +269,6 @@ pub fn pill(c: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The update-ready indicator: a key accent, so it carries a soft glow.
-pub fn indicator(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(alpha(color::CYAN, 0.10))),
-        border: border(color::CYAN, radius::PILL),
-        shadow: glow(color::CYAN, glow::ALPHA),
-        text_color: Some(color::CYAN),
-        ..Default::default()
-    }
-}
-
 /// The primary call to action (e.g. "Connect your local agent").
 pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
     let (bg, a) = match status {
@@ -454,18 +438,6 @@ pub fn backdrop(_: &Theme) -> container::Style {
     }
 }
 
-/// A modal sheet (palette, AI sheet, help). Raised surface; the sheet itself is
-/// the active element, so its edge carries the soft magenta glow.
-pub fn sheet(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::BG_RAISED)),
-        border: border(alpha(color::MAGENTA, 0.6), radius::LG),
-        shadow: glow(color::MAGENTA, glow::ALPHA),
-        text_color: Some(color::TEXT),
-        ..Default::default()
-    }
-}
-
 /// Inset panel inside a card (AI insight, reading pane).
 pub fn inset(_: &Theme) -> container::Style {
     container::Style {
@@ -627,8 +599,8 @@ pub mod overlay {
     pub const NUMBER_W: f32 = 52.0;
     /// Palette panel width.
     pub const PALETTE_W: f32 = 680.0;
-    /// Max height of the palette results.
-    pub const PALETTE_RESULTS_H: f32 = 440.0;
+    /// Page title size (28-32 px per the redesign spec).
+    pub const PAGE_TITLE: f32 = 30.0;
     /// Top offset of the palette from the window edge.
     pub const PALETTE_TOP: f32 = 120.0;
 }

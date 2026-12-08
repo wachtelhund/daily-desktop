@@ -86,7 +86,7 @@ pub fn task(fixtures: bool, changes: Option<&Changes>) -> Box<dyn SyncTask> {
 }
 
 /// The real CLI with Daily's model defaults (env vars win).
-fn claude_cli() -> ClaudeCli {
+pub(crate) fn claude_cli() -> ClaudeCli {
     let mut cli = ClaudeCli::default();
     cli.model.get_or_insert_with(|| DEFAULT_MODEL.into());
     cli.fast_model

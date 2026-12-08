@@ -38,10 +38,6 @@ pub fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
     r.into()
 }
 
-pub fn card<'a>(title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    card_with(title, None, body)
-}
-
 /// A card whose title is clickable (navigates to the full page).
 pub fn card_with<'a>(
     title: &'a str,
@@ -116,12 +112,12 @@ pub fn rows<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Elemen
     Column::with_children(items).spacing(space::XS).into()
 }
 
-/// The magenta "Låt AI fixa" call to action.
+/// The magenta "Let AI fix it" call to action.
 pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
     button(
         row![
             text("✦").size(size::SMALL),
-            text("Låt AI fixa")
+            text("Let AI fix it")
                 .size(size::SMALL)
                 .font(theme::SANS_SEMIBOLD)
         ]

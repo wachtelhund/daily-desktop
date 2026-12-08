@@ -6,7 +6,7 @@
 use super::derived::Derived;
 use super::widgets::{ai_button, ghost, line, mono, muted};
 use super::{App, Message, Sel};
-use crate::theme::{self, color, layout, overlay, radius, size, space};
+use crate::theme::{self, color, layout, overlay, size, space};
 use daily_core::{CiState, ItemRef, PrRole, PullRequest, SourceKind};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
@@ -177,7 +177,12 @@ fn pr_row(app: &App, i: u32) -> Element<'_, Message> {
         column![line(&p.title).size(size::BODY), meta]
             .spacing(space::XXS)
             .width(Length::Fill),
-        chip(chip_label, chip_color),
+        // The tab already says the review state; only a draft is news here.
+        if p.draft {
+            chip(chip_label, chip_color)
+        } else {
+            iced::widget::space().into()
+        },
         text(ci_label(&p.ci))
             .size(size::CAPTION)
             .color(if matches!(p.ci, CiState::Failing) {
@@ -290,11 +295,12 @@ fn list(app: &App) -> Element<'_, Message> {
             .spacing(space::XXS)
             .push(repo_header(repo, end - start));
         for &s in &items[start..end] {
-            g = g.push(match s {
+            let r = match s {
                 Sel::Pr(i) => pr_row(app, i),
                 Sel::Issue(i) => issue_row(app, i),
                 _ => continue,
-            });
+            };
+            g = g.push(r);
         }
         groups = groups.push(
             container(g)
@@ -586,6 +592,5 @@ mod tests {
         p.draft = false;
         p.role = PrRole::Authored;
         assert_eq!(review_chip(&p).0, "Awaiting review");
-        let _ = radius::LG;
     }
 }
