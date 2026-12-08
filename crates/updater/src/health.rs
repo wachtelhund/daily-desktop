@@ -152,38 +152,75 @@ fn pid_alive(pid: u32) -> bool {
     process::run(c, None, Duration::from_secs(5)).is_ok()
 }
 
-/// Launch an installed bundle detached from this process.
+/// The command that launches an installed bundle, or `None` for `DAILY_LAUNCH=none`.
 ///
 /// Default: `open -n <app>` (LaunchServices, so macOS attributes permissions to
-/// Daily.app), passing `DAILY_*` variables through with `--env`.
+/// the app), passing `DAILY_*` and `NOD_*` variables through with `--env`.
 /// `DAILY_LAUNCH=exec` runs the bundle's executable directly instead;
 /// `DAILY_LAUNCH=none` launches nothing (headless e2e: a version that never
 /// comes up).
-pub fn launch(app: &Path) -> Result<()> {
+fn launch_argv(app: &Path) -> Option<Vec<std::ffi::OsString>> {
     let mode = std::env::var("DAILY_LAUNCH").unwrap_or_default();
     if mode == "none" {
-        return Ok(());
+        return None;
     }
-    let mut c = if mode == "exec" {
-        Command::new(bundle_exe(app))
-    } else {
-        let mut c = Command::new("/usr/bin/open");
-        c.arg("-n");
-        for (k, v) in std::env::vars() {
-            if k.starts_with("DAILY_") {
-                c.arg("--env").arg(format!("{k}={v}"));
-            }
+    if mode == "exec" {
+        return Some(vec![bundle_exe(app).into()]);
+    }
+    let mut argv: Vec<std::ffi::OsString> = vec!["/usr/bin/open".into(), "-n".into()];
+    for (k, v) in std::env::vars() {
+        if k.starts_with("DAILY_") || k.starts_with("NOD_") {
+            argv.push("--env".into());
+            argv.push(format!("{k}={v}").into());
         }
-        c.arg(app);
-        c
-    };
+    }
+    argv.push(app.into());
+    Some(argv)
+}
+
+fn spawn_detached(argv: &[std::ffi::OsString]) -> Result<()> {
     use std::os::unix::process::CommandExt;
-    c.stdin(Stdio::null())
+    let Some((prog, args)) = argv.split_first() else {
+        return Ok(());
+    };
+    Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
     Ok(())
+}
+
+/// Launch an installed bundle detached from this process.
+pub fn launch(app: &Path) -> Result<()> {
+    match launch_argv(app) {
+        Some(argv) => spawn_detached(&argv),
+        None => Ok(()),
+    }
+}
+
+/// Launch `app` once process `pid` has exited (at most 15 s), from a detached
+/// helper shell. Use it to restart in place: a new instance started while the
+/// old one still holds the control socket would refuse to serve it.
+pub fn launch_after_exit(app: &Path, pid: u32) -> Result<()> {
+    let Some(argv) = launch_argv(app) else {
+        return Ok(());
+    };
+    // Paths and env values go in as arguments, never into the script text.
+    let script = r#"pid=$1; shift; i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+exec "$@""#;
+    let mut full: Vec<std::ffi::OsString> = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        script.into(),
+        "nod-relaunch".into(),
+        pid.to_string().into(),
+    ];
+    full.extend(argv);
+    spawn_detached(&full)
 }
 
 /// Start the watchdog for `version` from the previous (known-good) bundle,
@@ -259,6 +296,11 @@ pub fn watchdog(
         let mut c = Command::new("/bin/kill");
         c.arg(pid.to_string());
         let _ = process::run(c, None, Duration::from_secs(5));
+        // Let it release the control socket before the restored one starts.
+        let until = Instant::now() + Duration::from_secs(10);
+        while pid_alive(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
     let (from, to) = install::rollback(cfg, "no health marker within the grace period")?;
     launcher(&cfg.install_path)?;
