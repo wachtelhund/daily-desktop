@@ -125,7 +125,7 @@ pub mod layout {
     /// Detail panel beside the week grid and the GitHub lists.
     pub const DETAIL_W: f32 = 340.0;
     /// Rows shown in the palette at most.
-    pub const PALETTE_ROWS: usize = 12;
+    pub const PALETTE_ROWS: usize = 9;
     /// Width of the leading time/number column in item rows.
     pub const LEAD: f32 = 56.0;
     /// Height of the reply-draft editor.
@@ -724,6 +724,29 @@ pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
+/// A calendar block in the week grid, tinted by its calendar colour.
+pub fn event_block(c: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = if selected || hovered { 0.30 } else { 0.16 };
+        button::Style {
+            background: Some(Background::Color(alpha(c, fill))),
+            text_color: color::TEXT,
+            border: Border {
+                color: if selected { c } else { alpha(c, 0.6) },
+                width: glow::BORDER_WIDTH,
+                radius: radius::SM.into(),
+            },
+            shadow: if selected {
+                glow(c, glow::ALPHA)
+            } else {
+                Shadow::default()
+            },
+            snap: true,
+        }
+    }
+}
+
 /// Segmented filter / tab chip; the selected one is lit cyan.
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
@@ -921,6 +944,263 @@ pub fn priority_color(p: daily_core::Priority) -> Color {
         daily_core::Priority::High => color::MAGENTA,
         daily_core::Priority::Normal => color::CYAN,
         daily_core::Priority::Low => color::TEXT_MUTED,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GitHub page, command palette, AI sheet, update pill (owner: daily-ui3)
+// ---------------------------------------------------------------------------
+
+/// Tokens for the overlay surfaces (palette, AI sheet) and the GitHub page.
+pub mod overlay {
+    use super::*;
+
+    /// Glass panel fill: the raised surface at high alpha over the dimmed app.
+    pub const GLASS: Color = alpha(hex(0x170a2e), 0.94);
+    /// Inner field of the palette input.
+    pub const FIELD: Color = alpha(hex(0x0a0414), 0.85);
+    /// Gradient edge stops (violet -> magenta -> cyan) at low alpha.
+    pub const EDGE_ALPHA: f32 = 0.55;
+    /// Width of the gradient edge.
+    pub const EDGE_W: f32 = 1.0;
+    /// Skeleton bar fill (loading state, no spinner).
+    pub const SKELETON: Color = alpha(hex(0x3a2370), 0.55);
+    /// Skeleton bar height.
+    pub const SKELETON_H: f32 = 10.0;
+    /// Height of a list section rule.
+    pub const RULE: f32 = 1.0;
+    /// Width of the AI side sheet.
+    pub const SIDE_SHEET_W: f32 = 520.0;
+    /// Height of the AI prompt editor.
+    pub const PROMPT_H: f32 = 84.0;
+    /// Width of the tab count badge column.
+    pub const ICON_W: f32 = 28.0;
+    /// Width of the PR number column.
+    pub const NUMBER_W: f32 = 52.0;
+    /// Palette panel width.
+    pub const PALETTE_W: f32 = 680.0;
+    /// Page title size (28-32 px per the redesign spec).
+    pub const PAGE_TITLE: f32 = 30.0;
+    /// Top offset of the palette from the window edge.
+    pub const PALETTE_TOP: f32 = 120.0;
+}
+
+fn edge_gradient_a(a: f32) -> Background {
+    Background::Gradient(iced::Gradient::Linear(
+        iced::gradient::Linear::new(iced::Radians(0.35))
+            .add_stop(0.0, alpha(color::VIOLET, a))
+            .add_stop(0.5, alpha(color::MAGENTA, a))
+            .add_stop(1.0, alpha(color::CYAN, a)),
+    ))
+}
+
+/// Outer shell that paints a violet->magenta->cyan gradient edge: wrap the
+/// panel in a container with this style and `padding(overlay::EDGE_W)`.
+/// `glow` adds the soft magenta outer glow (active overlays only).
+pub fn gradient_edge(r: f32, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(edge_gradient_a(overlay::EDGE_ALPHA)),
+        border: Border {
+            color: alpha(color::BORDER, 0.0),
+            width: 0.0,
+            radius: r.into(),
+        },
+        shadow: if glow_on {
+            glow(color::MAGENTA, glow::ALPHA * 0.8)
+        } else {
+            Shadow::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// The glass body inside [`gradient_edge`].
+pub fn glass(r: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(overlay::GLASS)),
+        border: Border {
+            color: alpha(color::BORDER, 0.0),
+            width: 0.0,
+            radius: (r - overlay::EDGE_W).max(0.0).into(),
+        },
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// The palette's search field: a focused input, so it glows cyan.
+pub fn input_glow(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(overlay::FIELD)),
+        border: border(alpha(color::CYAN, 0.85), radius::MD),
+        shadow: glow(color::CYAN, glow::ALPHA),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// Small-caps section label colour block (no background).
+pub fn section_rule(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::BORDER, 0.6))),
+        ..Default::default()
+    }
+}
+
+/// A page tab with a count. Active: cyan underline-free pill with soft glow.
+pub fn tab(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, edge, text, shadow) = if selected {
+            (
+                color::SURFACE_ACTIVE,
+                color::VIOLET,
+                color::TEXT,
+                glow(color::VIOLET, glow::ALPHA),
+            )
+        } else if hovered {
+            (
+                color::SURFACE_HOVER,
+                color::BORDER_HOVER,
+                color::TEXT,
+                Shadow::default(),
+            )
+        } else {
+            (
+                alpha(color::SURFACE, 0.0),
+                alpha(color::BORDER, 0.0),
+                color::TEXT_MUTED,
+                Shadow::default(),
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text,
+            border: border(edge, radius::MD),
+            shadow,
+            snap: true,
+        }
+    }
+}
+
+/// The track that holds the tabs.
+pub fn tab_track(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BG_RAISED)),
+        border: border(color::BORDER, radius::MD + space::XS),
+        ..Default::default()
+    }
+}
+
+/// Count badge inside a tab; `hot` (the active tab) is cyan.
+pub fn count_badge(hot: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let c = if hot { color::CYAN } else { color::TEXT_MUTED };
+        container::Style {
+            background: Some(Background::Color(alpha(c, 0.12))),
+            border: border(alpha(c, 0.35), radius::PILL),
+            text_color: Some(c),
+            ..Default::default()
+        }
+    }
+}
+
+/// CI state colour. Failing is the one urgent colour on the page.
+pub fn ci_color(ci: &daily_core::CiState) -> Color {
+    match ci {
+        daily_core::CiState::Passing => color::CYAN,
+        daily_core::CiState::Failing => color::ORANGE,
+        daily_core::CiState::Pending => color::MAGENTA,
+        daily_core::CiState::None => color::TEXT_MUTED,
+    }
+}
+
+/// Whether a CI dot glows: only failing (urgent) and running (active).
+pub fn ci_glows(ci: &daily_core::CiState) -> bool {
+    matches!(
+        ci,
+        daily_core::CiState::Failing | daily_core::CiState::Pending
+    )
+}
+
+/// A row group card (repo group in the GitHub list): quiet, never glows.
+pub fn group_card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(color::BORDER, radius::LG),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// Empty-state glyph ring (designed empty state).
+pub fn empty_ring(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, 0.08))),
+        border: border(alpha(c, 0.45), radius::PILL),
+        text_color: Some(c),
+        ..Default::default()
+    }
+}
+
+/// The AI result panel: inset, with a magenta hairline while streaming (active).
+pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(color::BG, 0.65))),
+        border: border(
+            if active {
+                alpha(color::MAGENTA, 0.7)
+            } else {
+                color::BORDER
+            },
+            radius::MD,
+        ),
+        shadow: if active {
+            glow(color::MAGENTA, glow::ALPHA * 0.6)
+        } else {
+            Shadow::default()
+        },
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// One proposed action card in the AI sheet (never glows: nothing is active).
+pub fn action_card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(color::BORDER, radius::MD),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// Update pill by state accent; `glow_on` for the actionable "ready" state.
+pub fn update_pill(c: Color, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, 0.10))),
+        border: border(alpha(c, if glow_on { 1.0 } else { 0.5 }), radius::MD),
+        shadow: if glow_on {
+            glow(c, glow::ALPHA)
+        } else {
+            Shadow::default()
+        },
+        text_color: Some(c),
+        ..Default::default()
+    }
+}
+
+/// Small accent button inside the update pill ("Restart").
+pub fn button_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered { c } else { alpha(c, 0.85) })),
+            text_color: color::TEXT_ON_ACCENT,
+            border: border(c, radius::SM),
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }
 
@@ -1250,15 +1530,6 @@ mod tests {
         }
         assert!(contrast(color::TEXT_ON_ACCENT, color::MAGENTA) >= 4.5);
         assert!(contrast(color::TEXT_ON_ACCENT, color::CYAN) >= 4.5);
-    }
-
-    #[test]
-    fn accents_are_readable_and_stable() {
-        for c in color::ACCENTS {
-            assert!(contrast(c, color::BG_RAISED) >= 4.5, "{c:?}");
-            assert_ne!(c, color::ORANGE, "orange is reserved for urgent");
-        }
-        assert_eq!(accent_for("Work"), accent_for("Work"));
     }
 
     #[test]

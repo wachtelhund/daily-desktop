@@ -7,7 +7,6 @@ use super::widgets::{divider_h, divider_v, dot, faint, keys, label, mono, muted}
 use super::{App, Message, Page, derived};
 use crate::theme::{self, color, layout, size, space};
 use daily_core::{SourceKind, SourceState};
-use daily_updater::UpdateState;
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
@@ -198,49 +197,9 @@ fn sources(app: &App) -> Element<'_, Message> {
     col.into()
 }
 
-/// The "update ready" pill (key accent: soft cyan glow).
+/// The update pill: one look per updater state (`ui/update_pill.rs`).
 pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
-    let (title, version, ready) = match &app.update {
-        UpdateState::Available { version } => ("New version", version, false),
-        UpdateState::Downloading { version } => ("Downloading", version, false),
-        UpdateState::Ready { version } => ("Update ready", version, true),
-        _ => return None,
-    };
-    let mut c = column![
-        row![
-            dot(color::CYAN, true),
-            text(title)
-                .size(size::SMALL)
-                .font(theme::SANS_SEMIBOLD)
-                .width(Length::Fill),
-            mono(format!("v{version}"))
-                .size(size::CAPTION)
-                .color(color::CYAN),
-        ]
-        .spacing(space::SM)
-        .align_y(Alignment::Center)
-    ]
-    .spacing(space::SM);
-    if ready {
-        c = c.push(
-            button(
-                text("Restart to update")
-                    .size(size::CAPTION)
-                    .font(theme::SANS_SEMIBOLD),
-            )
-            .width(Length::Fill)
-            .padding([space::XS, space::MD])
-            .style(theme::button_primary)
-            .on_press(Message::Restart),
-        );
-    }
-    Some(
-        container(c)
-            .padding(space::MD)
-            .width(Length::Fill)
-            .style(theme::indicator)
-            .into(),
-    )
+    super::update_pill::view(&app.update)
 }
 
 fn sidebar(app: &App) -> Element<'_, Message> {

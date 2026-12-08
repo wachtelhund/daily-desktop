@@ -140,11 +140,11 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
-            Self::GoTo => "Go to",
-            Self::Actions => "Actions",
-            Self::Mail => "Mail",
-            Self::Calendar => "Calendar",
-            Self::Github => "GitHub",
+            Self::GoTo => "GO TO",
+            Self::Actions => "ACTIONS",
+            Self::Mail => "MAIL",
+            Self::Calendar => "EVENTS",
+            Self::Github => "PRS & ISSUES",
         }
     }
 }
@@ -154,6 +154,8 @@ pub enum Target {
     Page(Page),
     Refresh,
     Help,
+    /// "Let AI fix it" with no item in focus.
+    Ai,
     ReduceMotion,
     Mail(u32),
     Event(u32),
@@ -168,20 +170,16 @@ pub struct Entry {
     pub sub: String,
     /// Shortcut hint shown right-aligned (mono).
     pub keys: &'static str,
-    /// Lower-cased "title sub" for matching.
-    hay: String,
 }
 
 impl Entry {
     fn new(target: Target, group: Group, title: String, sub: String, keys: &'static str) -> Self {
-        let hay = format!("{title} {sub}").to_lowercase();
         Self {
             target,
             group,
             title,
             sub,
             keys,
-            hay,
         }
     }
 }
@@ -545,8 +543,15 @@ impl Derived {
             Target::Refresh,
             Group::Actions,
             "Refresh sources".to_owned(),
-            "sync mail, calendar, github, ai".to_owned(),
+            "sync mail, calendar, GitHub and AI now".to_owned(),
             "r",
+        ));
+        palette.push(Entry::new(
+            Target::Ai,
+            Group::Actions,
+            "Let AI fix it".to_owned(),
+            "ask the AI to plan your next steps".to_owned(),
+            "a",
         ));
         palette.push(Entry::new(
             Target::Help,
@@ -663,16 +668,34 @@ impl Derived {
                 .map(|(i, _)| i as u32)
                 .collect();
         }
-        let terms: Vec<&str> = q.split_whitespace().collect();
-        let mut hits: Vec<(u32, bool)> = self
+        // Fuzzy: the title counts most; the subtitle can still find an item.
+        // Scattered single-letter matches are noise: demand ~2 points of
+        // quality per query letter (a word-start run easily clears it).
+        let min = 20 * q.chars().filter(|c| !c.is_whitespace()).count() as i32;
+        let mut hits: Vec<(u32, i32)> = self
             .palette
             .iter()
             .enumerate()
-            .filter(|(_, e)| terms.iter().all(|t| e.hay.contains(t)))
-            .map(|(i, e)| (i as u32, !e.hay.starts_with(&q)))
+            .filter_map(|(i, e)| {
+                let t = super::fuzzy::score(&q, &e.title).map(|s| s + 30);
+                let sub = super::fuzzy::score(&q, &e.sub);
+                t.max(sub).filter(|&s| s >= min).map(|s| (i as u32, s))
+            })
             .collect();
-        hits.sort_by_key(|&(i, not_prefix)| (not_prefix, self.palette[i as usize].group));
+        hits.sort_by_key(|&(i, s)| (std::cmp::Reverse(s), i));
         hits.truncate(50);
+        // Grouped display: groups ordered by their best hit, best first inside.
+        let mut order: Vec<Group> = Vec::new();
+        for &(i, _) in &hits {
+            let g = self.palette[i as usize].group;
+            if !order.contains(&g) {
+                order.push(g);
+            }
+        }
+        hits.sort_by_key(|&(i, s)| {
+            let g = self.palette[i as usize].group;
+            (order.iter().position(|&x| x == g), std::cmp::Reverse(s))
+        });
         hits.into_iter().map(|(i, _)| i).collect()
     }
 }

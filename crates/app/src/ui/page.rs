@@ -33,7 +33,7 @@ pub fn parts(app: &App) -> (Option<Header<'_>>, Element<'_, Message>) {
         Page::Overview => (overview::header(app), overview::view(app)),
         Page::Mail => (None, mail::view(app)),
         Page::Calendar => (None, calendar::view(app)),
-        Page::Github => (None, github::view(app)),
+        Page::Github => (github::header(app), github::view(app)),
         Page::Ai => (ai_page::header(app), ai_page::view(app)),
     }
 }

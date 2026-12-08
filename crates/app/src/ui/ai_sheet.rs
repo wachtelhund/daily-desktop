@@ -1,358 +1,629 @@
-//! "Låt AI fixa": what the AI gets, what to do with it, anything to add, and
-//! one button. Runs as a background job (`jobs::ai`); progress is shown as
-//! Skickad → AI jobbar → Klar, without a spinner.
+//! "Let AI fix it": a sheet that slides in from the right. A prompt box
+//! (with quick suggestions), a streaming result area, and a list of proposed
+//! actions. Daily never executes anything the AI proposes: every action is a
+//! button the user presses (show the item, copy a draft).
+//!
+//! The request runs on a job thread (`jobs::ai_stream`); deltas stream in as
+//! `Message::AiEvent`. Closing the sheet cancels the `claude` process.
 
-use super::widgets::{ghost, keys, mono, muted};
+use super::widgets::{keys, mono, muted};
 use super::{App, Message, Sel};
-use crate::jobs::{AiJob, AiOutcome};
-use crate::theme::{self, color, layout, size, space};
-use daily_core::{AiAction, AiTask, ItemRef, MailItem, PrRole};
-use iced::widget::{button, column, container, row, scrollable, text, text_editor};
-use iced::{Alignment, Element, Length, keyboard};
+use crate::jobs::{AiEvent, AiRequest};
+use crate::theme::{self, color, overlay, radius, size, space};
+use daily_ai::{ActionKind, ActionPlan, CancelToken};
+use daily_core::{ItemRef, MailItem, PrRole, Snapshot};
+use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
+use iced::{Alignment, Color, Element, Length, keyboard};
 
-pub const EXTRA_ID: &str = "ai-extra";
+pub const PROMPT_ID: &str = "ai-prompt";
+
+/// Mail sent along as context for an unfocused request (newest first).
+const CONTEXT_MAIL: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Stream a reply draft (mail only).
+    Draft,
+    /// Summary + proposed actions.
+    Plan,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
     Idle,
     Working,
-    Done(String),
+    Done,
     Failed(String),
 }
 
 #[derive(Debug)]
-pub struct Sheet {
+struct Focus {
     item: ItemRef,
+    kind: &'static str,
     title: String,
     sub: String,
-    context: String,
-    mail: Option<MailItem>,
-    pub action: AiAction,
-    actions: &'static [AiAction],
-    suggestion: Option<String>,
-    pub extra: text_editor::Content,
-    status: Status,
-    seq: u64,
 }
 
-const MAIL_ACTIONS: &[AiAction] = &[AiAction::DraftReply, AiAction::Summarize, AiAction::Fix];
-const PR_ACTIONS: &[AiAction] = &[AiAction::Review, AiAction::Summarize, AiAction::Fix];
-const OTHER_ACTIONS: &[AiAction] = &[AiAction::Fix, AiAction::Summarize];
+#[derive(Debug)]
+pub struct Sheet {
+    focus: Option<Focus>,
+    mail: Option<MailItem>,
+    pub mode: Mode,
+    pub prompt: text_editor::Content,
+    suggestions: &'static [&'static str],
+    status: Status,
+    /// Streamed text so far (draft, or the plan summary as it arrives).
+    stream: String,
+    plan: Option<ActionPlan>,
+    seq: u64,
+    cancel: Option<CancelToken>,
+    /// Counts for the unfocused context line.
+    counts: [usize; 4],
+}
+
+const MAIL_SUGGEST: &[&str] = &[
+    "Reply briefly and confirm the deadline",
+    "Summarize what they need from me",
+    "Decline politely",
+];
+const PR_SUGGEST: &[&str] = &[
+    "What should I check in this review?",
+    "Why are the checks failing?",
+    "Summarize the change",
+];
+const EVENT_SUGGEST: &[&str] = &[
+    "Help me prepare for this meeting",
+    "Find a better time this week",
+];
+const ISSUE_SUGGEST: &[&str] = &["Plan a fix", "Summarize the issue"];
+const ANY_SUGGEST: &[&str] = &[
+    "What should I do first today?",
+    "Which mail can wait until tomorrow?",
+    "Clear my review queue",
+];
 
 impl Sheet {
-    pub fn new(app: &App, s: Sel) -> Option<Self> {
-        let item = app.item_ref(s)?;
+    pub fn new(app: &App, s: Option<Sel>) -> Self {
+        let snap = &app.snap;
         let d = &app.derived;
-        let (title, sub, context, mail, actions, action, suggestion) = match s {
-            Sel::Mail(i) => {
-                let m = &app.snap.mail[i as usize];
-                let r = &d.mail[i as usize];
+        let counts = [
+            snap.mail.len(),
+            snap.events.len(),
+            snap.pull_requests.len(),
+            snap.issues.len(),
+        ];
+        let (focus, mail, suggestions) = match s.and_then(|s| Some((s, app.item_ref(s)?))) {
+            Some((Sel::Mail(i), item)) => {
+                let m = &snap.mail[i as usize];
                 (
-                    m.subject.clone(),
-                    format!("Från {} · {}", m.from_name, r.time),
-                    format!(
-                        "Mejl\nFrån: {}\nÄmne: {}\nMottaget: {}\nBehöver svar: {}",
-                        m.from_name,
-                        m.subject,
-                        m.received.to_rfc3339(),
-                        if m.needs_reply { "ja" } else { "nej" }
-                    ),
+                    Some(Focus {
+                        item,
+                        kind: "MAIL",
+                        title: m.subject.clone(),
+                        sub: format!("{} · {}", m.from_name, d.mail[i as usize].time),
+                    }),
                     Some(m.clone()),
-                    MAIL_ACTIONS,
-                    AiAction::DraftReply,
-                    r.insight.map(|x| app.snap.insights[x as usize].why.clone()),
+                    MAIL_SUGGEST,
                 )
             }
-            Sel::Event(i) => {
-                let e = &app.snap.events[i as usize];
+            Some((Sel::Event(i), item)) => {
+                let e = &snap.events[i as usize];
                 let r = &d.events[i as usize];
                 (
-                    e.title.clone(),
-                    format!("{} · {}", r.day, r.span),
-                    format!(
-                        "Kalenderhändelse\nTitel: {}\nTid: {} {}\nKalender: {}\nPlats: {}\nSvar: {:?}",
-                        e.title,
-                        r.day,
-                        r.span,
-                        e.calendar,
-                        e.location.as_deref().unwrap_or("-"),
-                        e.attendance
-                    ),
+                    Some(Focus {
+                        item,
+                        kind: "EVENT",
+                        title: e.title.clone(),
+                        sub: format!("{} · {}", r.day, r.span),
+                    }),
                     None,
-                    OTHER_ACTIONS,
-                    AiAction::Fix,
-                    None,
+                    EVENT_SUGGEST,
                 )
             }
-            Sel::Pr(i) => {
-                let p = &app.snap.pull_requests[i as usize];
-                let review = p.role == PrRole::ReviewRequested;
+            Some((Sel::Pr(i), item)) => {
+                let p = &snap.pull_requests[i as usize];
                 (
-                    p.title.clone(),
-                    format!("{}#{} · {}", p.repo, p.number, p.author),
-                    format!(
-                        "Pull request {}#{}\nTitel: {}\nFörfattare: {}\nCI: {:?}\nUtkast: {}\nRoll: {}\nLänk: {}",
-                        p.repo,
-                        p.number,
-                        p.title,
-                        p.author,
-                        p.ci,
-                        p.draft,
-                        if review {
-                            "användaren ombeds granska"
+                    Some(Focus {
+                        item,
+                        kind: if p.role == PrRole::ReviewRequested {
+                            "REVIEW REQUESTED"
                         } else {
-                            "användarens egen PR"
+                            "YOUR PULL REQUEST"
                         },
-                        p.url
-                    ),
+                        title: p.title.clone(),
+                        sub: format!("{}#{} · {}", p.repo, p.number, p.author),
+                    }),
                     None,
-                    PR_ACTIONS,
-                    if review {
-                        AiAction::Review
-                    } else {
-                        AiAction::Fix
-                    },
-                    None,
+                    PR_SUGGEST,
                 )
             }
-            Sel::Issue(i) => {
-                let x = &app.snap.issues[i as usize];
+            Some((Sel::Issue(i), item)) => {
+                let x = &snap.issues[i as usize];
                 (
-                    x.title.clone(),
-                    format!("{}#{}", x.repo, x.number),
-                    format!(
-                        "Ärende {}#{}\nTitel: {}\nEtiketter: {}\nLänk: {}",
-                        x.repo,
-                        x.number,
-                        x.title,
-                        x.labels.join(", "),
-                        x.url
-                    ),
+                    Some(Focus {
+                        item,
+                        kind: "ISSUE",
+                        title: x.title.clone(),
+                        sub: format!("{}#{}", x.repo, x.number),
+                    }),
                     None,
-                    OTHER_ACTIONS,
-                    AiAction::Fix,
-                    None,
+                    ISSUE_SUGGEST,
                 )
             }
+            None => (None, None, ANY_SUGGEST),
         };
-        Some(Self {
-            item,
-            title,
-            sub,
-            context,
+        let mode = if mail.as_ref().is_some_and(|m| m.needs_reply) {
+            Mode::Draft
+        } else {
+            Mode::Plan
+        };
+        Self {
+            focus,
             mail,
-            action,
-            actions,
-            suggestion,
-            extra: text_editor::Content::new(),
+            mode,
+            prompt: text_editor::Content::new(),
+            suggestions,
             status: Status::Idle,
+            stream: String::new(),
+            plan: None,
             seq: 0,
-        })
-    }
-
-    /// Start a job, unless one is already running.
-    pub fn submit(&mut self, seq: u64) -> Option<AiJob> {
-        if self.status == Status::Working {
-            return None;
+            cancel: None,
+            counts,
         }
-        self.status = Status::Working;
-        self.seq = seq;
-        Some(AiJob {
-            task: AiTask {
-                item: self.item.clone(),
-                action: self.action,
-                title: self.title.clone(),
-                context: self.context.clone(),
-                extra: self.extra.text().trim().to_owned(),
-            },
-            mail: self.mail.clone(),
-        })
     }
 
-    pub fn finish(&mut self, seq: u64, r: Result<AiOutcome, String>) {
-        if seq != self.seq {
+    pub fn is_working(&self) -> bool {
+        self.status == Status::Working
+    }
+
+    pub fn set_mode(&mut self, m: Mode) {
+        if m == Mode::Draft && self.mail.is_none() {
             return;
         }
-        self.status = match r {
-            Ok(o) => Status::Done(o.text),
-            Err(e) => Status::Failed(e),
-        };
+        self.mode = m;
     }
 
-    pub fn result_text(&self) -> Option<&str> {
-        match &self.status {
-            Status::Done(t) => Some(t),
-            _ => None,
+    pub fn suggest(&mut self, i: usize) {
+        if let Some(s) = self.suggestions.get(i) {
+            self.prompt = text_editor::Content::with_text(s);
         }
+    }
+
+    /// The request to run, unless one is already running.
+    pub fn submit(&mut self, seq: u64, snap: &Snapshot) -> Option<AiRequest> {
+        if self.is_working() {
+            return None;
+        }
+        let words = self.prompt.text().trim().to_owned();
+        let req = match (self.mode, &self.mail) {
+            (Mode::Draft, Some(m)) => AiRequest::Draft {
+                mail: m.clone(),
+                instructions: (!words.is_empty()).then_some(words),
+            },
+            _ => {
+                let task = if words.is_empty() {
+                    match &self.focus {
+                        Some(_) => "Propose the next steps for this item.".to_owned(),
+                        None => "What should I do next today? Propose the next steps.".to_owned(),
+                    }
+                } else {
+                    words
+                };
+                let mut mail = snap.mail.clone();
+                mail.sort_by_key(|m| std::cmp::Reverse(m.received));
+                mail.truncate(CONTEXT_MAIL);
+                AiRequest::Fix {
+                    task,
+                    focus: self.focus.as_ref().map(|f| f.item.clone()),
+                    ctx: daily_ai::Context {
+                        mail: mail.iter().map(daily_ai::MailInput::from).collect(),
+                        events: snap.events.iter().map(daily_ai::EventInput::from).collect(),
+                        pull_requests: snap.pull_requests.clone(),
+                        issues: snap.issues.clone(),
+                        now: chrono::Utc::now(),
+                    },
+                }
+            }
+        };
+        self.cancel();
+        self.status = Status::Working;
+        self.stream.clear();
+        self.plan = None;
+        self.seq = seq;
+        Some(req)
+    }
+
+    pub fn started(&mut self, cancel: CancelToken) {
+        self.cancel = Some(cancel);
+    }
+
+    /// Stop a running request (also called when the sheet closes).
+    pub fn cancel(&mut self) {
+        if let Some(c) = self.cancel.take() {
+            c.cancel();
+        }
+        if self.is_working() {
+            self.status = Status::Failed("Stopped.".into());
+        }
+    }
+
+    pub fn on_event(&mut self, seq: u64, ev: AiEvent) {
+        if seq != self.seq || !self.is_working() {
+            return;
+        }
+        match ev {
+            AiEvent::Partial(d) => self.stream.push_str(&d),
+            AiEvent::Draft { text, .. } => {
+                self.stream = text;
+                self.status = Status::Done;
+                self.cancel = None;
+            }
+            AiEvent::Plan(p) => {
+                self.stream = p.summary.clone();
+                self.plan = Some(p);
+                self.status = Status::Done;
+                self.cancel = None;
+            }
+            AiEvent::Failed(e) => {
+                self.status = Status::Failed(e);
+                self.cancel = None;
+            }
+        }
+    }
+
+    /// The finished draft / summary text (Copy).
+    pub fn result_text(&self) -> Option<&str> {
+        (self.status == Status::Done && !self.stream.is_empty()).then_some(self.stream.as_str())
+    }
+
+    pub fn action_draft(&self, i: usize) -> Option<&str> {
+        self.plan.as_ref()?.actions.get(i)?.draft.as_deref()
+    }
+
+    pub fn action_item(&self, i: usize) -> Option<&ItemRef> {
+        self.plan.as_ref()?.actions.get(i)?.item.as_ref()
     }
 }
 
-fn progress(status: &Status) -> Element<'_, Message> {
-    // Reached step: 0 sent, 1 working, 2 done.
-    let reached = match status {
-        Status::Idle => return iced::widget::space().into(),
-        Status::Working => 1,
-        Status::Done(_) | Status::Failed(_) => 2,
-    };
-    let failed = matches!(status, Status::Failed(_));
-    let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
-    for (n, label) in ["Skickad", "AI jobbar", "Klar"].into_iter().enumerate() {
-        let c = if n < reached || (n == 2 && !failed && reached == 2) {
-            color::CYAN
-        } else if n == reached {
-            if failed {
-                color::ORANGE
-            } else {
-                color::MAGENTA
-            }
-        } else {
-            color::TEXT_MUTED
-        };
-        let label = if n == 2 && failed {
-            "Misslyckades"
-        } else {
-            label
-        };
-        let mark = if n < reached || (n == 2 && reached == 2 && !failed) {
-            "✓"
-        } else {
-            ["1", "2", "3"][n]
-        };
-        r = r.push(mono(mark).size(size::CAPTION).color(c));
-        r = r.push(text(label).size(size::SMALL).color(c));
-        if n < 2 {
-            r = r.push(mono("→").size(size::CAPTION).color(color::TEXT_MUTED));
-        }
+fn kind_label(k: ActionKind) -> (&'static str, Color) {
+    match k {
+        ActionKind::Reply => ("Reply", color::MAGENTA),
+        ActionKind::Schedule => ("Schedule", color::VIOLET),
+        ActionKind::Review => ("Review", color::CYAN),
+        ActionKind::FollowUp => ("Follow up", color::ORANGE),
+        ActionKind::Read => ("Read", color::CYAN),
+        ActionKind::Other => ("Next step", color::TEXT_MUTED),
     }
-    r.into()
+}
+
+fn small_caps<'a>(s: &'a str) -> text::Text<'a> {
+    text(s)
+        .size(size::CAPTION)
+        .font(theme::SANS_SEMIBOLD)
+        .color(color::TEXT_MUTED)
+}
+
+fn chip<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
+    container(text(label).size(size::CAPTION).font(theme::SANS_SEMIBOLD))
+        .padding([space::XXS, space::SM])
+        .style(theme::pill(c))
+        .into()
+}
+
+fn skeleton<'a>() -> Element<'a, Message> {
+    let bar = |w: f32| {
+        container(iced::widget::space())
+            .width(Length::FillPortion((w * 100.0) as u16))
+            .height(Length::Fixed(overlay::SKELETON_H))
+            .style(theme::skeleton)
+    };
+    let line = |w: f32| {
+        row![
+            bar(w),
+            iced::widget::space().width(Length::FillPortion(((1.0 - w) * 100.0) as u16))
+        ]
+    };
+    column![line(0.92), line(0.78), line(0.85), line(0.4)]
+        .spacing(space::MD)
+        .into()
+}
+
+fn context_block(s: &Sheet) -> Element<'_, Message> {
+    let inner: Element<'_, Message> = match &s.focus {
+        Some(f) => column![
+            small_caps(f.kind),
+            text(&f.title).size(size::BODY).font(theme::SANS_SEMIBOLD),
+            mono(&f.sub).size(size::SMALL).color(color::TEXT_MUTED),
+        ]
+        .spacing(space::XS)
+        .into(),
+        None => {
+            let [m, e, p, i] = s.counts;
+            column![
+                small_caps("CONTEXT"),
+                text("Everything Daily has cached")
+                    .size(size::BODY)
+                    .font(theme::SANS_SEMIBOLD),
+                row![
+                    mono(m.to_string()).size(size::SMALL).color(color::CYAN),
+                    muted("mail"),
+                    mono(e.to_string()).size(size::SMALL).color(color::CYAN),
+                    muted("events"),
+                    mono(p.to_string()).size(size::SMALL).color(color::CYAN),
+                    muted("PRs"),
+                    mono(i.to_string()).size(size::SMALL).color(color::CYAN),
+                    muted("issues"),
+                ]
+                .spacing(space::XS)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(space::XS)
+            .into()
+        }
+    };
+    container(inner)
+        .padding(space::LG)
+        .width(Length::Fill)
+        .style(theme::inset)
+        .into()
+}
+
+fn prompt_block(s: &Sheet) -> Element<'_, Message> {
+    let mut c = Column::new().spacing(space::SM);
+    if s.mail.is_some() {
+        let mut modes = row![].spacing(space::SM);
+        for (m, label) in [
+            (Mode::Draft, "Draft a reply"),
+            (Mode::Plan, "Plan next steps"),
+        ] {
+            modes = modes.push(
+                button(text(label).size(size::SMALL))
+                    .padding([space::XS, space::MD])
+                    .style(theme::chip(s.mode == m))
+                    .on_press(Message::AiMode(m)),
+            );
+        }
+        c = c.push(modes);
+    }
+    let placeholder = match (s.mode, &s.focus) {
+        (Mode::Draft, _) => "Anything the reply should say? Tone, dates, a yes or a no…",
+        (Mode::Plan, Some(_)) => "What do you want done with this?",
+        (Mode::Plan, None) => "Ask for anything: “clear my review queue”, “what can wait?”…",
+    };
+    c = c.push(
+        text_editor(&s.prompt)
+            .id(PROMPT_ID)
+            .placeholder(placeholder)
+            .on_action(Message::AiPrompt)
+            .key_binding(|kp| {
+                // ⌘↵ submits (handled by the shortcut listener), never a newline.
+                if kp.modifiers.command()
+                    && matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter))
+                {
+                    None
+                } else {
+                    text_editor::Binding::from_key_press(kp)
+                }
+            })
+            .height(Length::Fixed(overlay::PROMPT_H))
+            .padding(space::MD)
+            .style(theme::editor),
+    );
+    let mut sugg = row![].spacing(space::XS);
+    for (i, t) in s.suggestions.iter().enumerate() {
+        sugg = sugg.push(
+            button(text(*t).size(size::CAPTION))
+                .padding([space::XXS, space::SM])
+                .style(theme::chip(false))
+                .on_press(Message::AiSuggest(i)),
+        );
+    }
+    c = c.push(sugg.wrap());
+
+    let (label, msg) = match s.status {
+        Status::Idle => (
+            if s.mode == Mode::Draft {
+                "Write draft"
+            } else {
+                "Propose actions"
+            },
+            Some(Message::AiSubmit),
+        ),
+        Status::Working => ("Working…", None),
+        Status::Done | Status::Failed(_) => ("Run again", Some(Message::AiSubmit)),
+    };
+    let mut run = row![keys("⌘ ↵"), muted("run"), iced::widget::space::horizontal()]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
+    if s.is_working() {
+        run = run.push(super::widgets::ghost("Stop", Some(Message::AiStop)));
+    }
+    run = run.push(
+        button(
+            row![
+                text("✦").size(size::SMALL),
+                text(label).size(size::BODY).font(theme::SANS_SEMIBOLD)
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+        )
+        .padding([space::SM, space::LG])
+        .style(theme::button_primary)
+        .on_press_maybe(msg),
+    );
+    c.push(run).into()
+}
+
+fn result_block(s: &Sheet) -> Option<Element<'_, Message>> {
+    let streaming = s.is_working();
+    let body: Element<'_, Message> = match &s.status {
+        Status::Idle => return None,
+        Status::Working if s.stream.is_empty() => column![
+            row![
+                container(iced::widget::space())
+                    .width(Length::Fixed(theme::layout::DOT))
+                    .height(Length::Fixed(theme::layout::DOT))
+                    .style(theme::status_dot(color::MAGENTA, true, true)),
+                text("Reading your context…")
+                    .size(size::SMALL)
+                    .color(color::MAGENTA),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+            skeleton(),
+        ]
+        .spacing(space::LG)
+        .into(),
+        Status::Working | Status::Done => {
+            let title = match (s.mode, streaming) {
+                (Mode::Draft, true) => "WRITING DRAFT",
+                (Mode::Draft, false) => "DRAFT",
+                (Mode::Plan, true) => "THINKING",
+                (Mode::Plan, false) => "SUMMARY",
+            };
+            let mut head = row![small_caps(title), iced::widget::space::horizontal()]
+                .align_y(Alignment::Center)
+                .spacing(space::SM);
+            if !streaming {
+                head = head.push(super::widgets::ghost("Copy", Some(Message::AiCopy)));
+            } else {
+                head = head.push(
+                    container(iced::widget::space())
+                        .width(Length::Fixed(theme::layout::DOT))
+                        .height(Length::Fixed(theme::layout::DOT))
+                        .style(theme::status_dot(color::MAGENTA, true, true)),
+                );
+            }
+            let mut text_row = row![text(&s.stream).size(size::BODY)];
+            if streaming {
+                text_row = text_row.push(mono("▍").size(size::BODY).color(color::MAGENTA));
+            }
+            let mut c = column![head, text_row].spacing(space::MD);
+            if !streaming && s.mode == Mode::Draft {
+                c = c.push(muted("Saved as this mail's draft. Nothing was sent."));
+            }
+            c.into()
+        }
+        Status::Failed(e) => column![
+            text("The AI could not finish this time.")
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
+                .color(color::ORANGE),
+            muted(e.as_str()),
+        ]
+        .spacing(space::XS)
+        .into(),
+    };
+    Some(
+        container(body)
+            .padding(space::LG)
+            .width(Length::Fill)
+            .style(theme::result_panel(streaming))
+            .into(),
+    )
+}
+
+fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
+    let plan = s.plan.as_ref()?;
+    let mut c = column![
+        row![
+            small_caps("PROPOSED ACTIONS"),
+            mono(plan.actions.len().to_string())
+                .size(size::CAPTION)
+                .color(color::CYAN),
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(space::SM);
+    if plan.actions.is_empty() {
+        c = c.push(muted("Nothing to do here. Enjoy the quiet."));
+    }
+    for (i, a) in plan.actions.iter().enumerate() {
+        let (label, kc) = kind_label(a.kind);
+        let mut col = column![
+            row![
+                mono(format!("{:02}", i + 1))
+                    .size(size::CAPTION)
+                    .color(color::TEXT_MUTED),
+                chip(label, kc),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+            text(&a.title).size(size::BODY).font(theme::SANS_SEMIBOLD),
+        ]
+        .spacing(space::XS);
+        if let Some(d) = &a.detail {
+            col = col.push(muted(d.as_str()));
+        }
+        let mut btns = row![].spacing(space::SM);
+        if a.item.is_some() {
+            btns = btns.push(super::widgets::ghost("Show item", Some(Message::AiShow(i))));
+        }
+        if a.draft.is_some() {
+            btns = btns.push(super::widgets::ghost(
+                "Copy draft",
+                Some(Message::AiCopyAction(i)),
+            ));
+        }
+        col = col.push(btns);
+        c = c.push(
+            container(col)
+                .padding(space::MD)
+                .width(Length::Fill)
+                .style(theme::action_card),
+        );
+    }
+    c = c.push(
+        row![
+            mono("◇").size(size::CAPTION).color(color::TEXT_MUTED),
+            muted("Proposals only. Daily never acts on its own.")
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center),
+    );
+    Some(c.into())
 }
 
 pub fn view(s: &Sheet) -> Element<'_, Message> {
     let head = row![
-        text("✦").size(size::TITLE).color(color::MAGENTA),
+        container(text("✦").size(size::TITLE).color(color::MAGENTA))
+            .center_x(Length::Fixed(space::XXL + space::SM))
+            .center_y(Length::Fixed(space::XXL + space::SM))
+            .style(theme::pill(color::MAGENTA)),
         column![
-            text("Låt AI fixa").size(size::TITLE).font(theme::SANS_BOLD),
-            muted(&s.sub)
-        ],
+            text("Let AI fix it")
+                .size(size::HEADLINE)
+                .font(theme::SANS_BOLD),
+            muted("It proposes. You decide.")
+        ]
+        .spacing(space::XXS),
         iced::widget::space::horizontal(),
         keys("esc"),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
 
-    let mut c = column![
-        head,
-        text(&s.title).size(size::BODY).font(theme::SANS_SEMIBOLD)
-    ]
-    .spacing(space::LG);
-
-    if let (Some(why), Status::Idle) = (&s.suggestion, &s.status) {
-        c = c.push(
-            container(
-                row![
-                    text("✦").size(size::SMALL).color(color::MAGENTA),
-                    text(why).size(size::SMALL)
-                ]
-                .spacing(space::SM),
-            )
-            .padding(space::MD)
-            .width(Length::Fill)
-            .style(theme::inset),
-        );
+    let mut c = column![head, context_block(s), prompt_block(s)].spacing(space::XL);
+    if let Some(r) = result_block(s) {
+        c = c.push(r);
     }
-
-    let mut chips = row![].spacing(space::SM);
-    for &a in s.actions {
-        chips = chips.push(
-            button(text(a.label()).size(size::SMALL))
-                .padding([space::XS, space::MD])
-                .style(theme::chip(s.action == a))
-                .on_press(Message::AiPick(a)),
-        );
+    if let Some(a) = actions_block(s) {
+        c = c.push(a);
     }
-    c = c.push(column![muted("Vad ska AI:n göra?"), chips].spacing(space::SM));
-
-    c = c.push(
-        column![
-            muted("Något AI:n bör veta? (valfritt)"),
-            text_editor(&s.extra)
-                .id(EXTRA_ID)
-                .placeholder("T.ex. ton, deadline eller vad du redan har gjort.")
-                .on_action(Message::AiExtra)
-                .key_binding(|kp| {
-                    // ⌘↵ submits (handled by the shortcut listener), never a newline.
-                    if kp.modifiers.command()
-                        && matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter))
-                    {
-                        None
-                    } else {
-                        text_editor::Binding::from_key_press(kp)
-                    }
-                })
-                .height(Length::Fixed(layout::EXTRA_H))
-                .padding(space::MD)
-                .style(theme::editor),
-        ]
-        .spacing(space::SM),
-    );
-
-    c = c.push(progress(&s.status));
-    match &s.status {
-        Status::Done(t) => {
-            let mut res = column![
-                scrollable(text(t).size(size::BODY)).height(Length::Shrink),
-                row![
-                    iced::widget::space::horizontal(),
-                    ghost("Kopiera", Some(Message::AiCopy))
-                ]
-            ]
-            .spacing(space::SM);
-            if matches!(s.item, ItemRef::Mail(_)) && s.action == AiAction::DraftReply {
-                res = res.push(muted("Utkastet ligger också i mejlvyn."));
-            }
-            c = c.push(
-                container(res)
-                    .padding(space::MD)
-                    .width(Length::Fill)
-                    .style(theme::inset),
-            );
-        }
-        Status::Failed(e) => {
-            c = c.push(
-                column![
-                    text("Det gick inte just nu. Försök igen om en stund.")
-                        .size(size::SMALL)
-                        .color(color::ORANGE),
-                    muted(e)
-                ]
-                .spacing(space::XS),
-            );
-        }
-        Status::Idle | Status::Working => {}
-    }
-
-    let (label, enabled) = match s.status {
-        Status::Idle => ("Skicka till AI", true),
-        Status::Working => ("Skickar …", false),
-        Status::Done(_) | Status::Failed(_) => ("Skicka igen", true),
-    };
-    c = c.push(
-        row![
-            keys("⌘ ↵"),
-            muted("skickar"),
-            iced::widget::space::horizontal(),
-            button(text(label).size(size::BODY).font(theme::SANS_SEMIBOLD))
-                .padding([space::SM, space::LG])
-                .style(theme::button_primary)
-                .on_press_maybe(enabled.then_some(Message::AiSubmit)),
-        ]
-        .spacing(space::SM)
-        .align_y(Alignment::Center),
-    );
-
-    container(c)
-        .padding(space::XL)
-        .width(Length::Fixed(layout::SHEET_W))
-        .style(theme::sheet)
-        .into()
+    container(
+        container(
+            scrollable(c.padding(space::XL))
+                .height(Length::Fill)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::glass(radius::LG)),
+    )
+    .padding(overlay::EDGE_W)
+    .width(Length::Fixed(overlay::SIDE_SHEET_W))
+    .height(Length::Fill)
+    .style(theme::gradient_edge(radius::LG, true))
+    .into()
 }
