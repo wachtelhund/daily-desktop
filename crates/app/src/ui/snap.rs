@@ -181,10 +181,17 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "empty",
-            "Overview with an empty cache (sources syncing)",
+            "First sync: nothing cached yet, skeletons (no spinners)",
             demo_app(Snapshot {
                 setup_complete: true,
-                sources: demo::sources(|_| SourceState::Syncing),
+                sources: demo::sources(|_| SourceState::Syncing)
+                    .into_iter()
+                    .map(|mut s| {
+                        s.last_sync = None;
+                        s.item_count = 0;
+                        s
+                    })
+                    .collect(),
                 ..Snapshot::default()
             }),
         ),

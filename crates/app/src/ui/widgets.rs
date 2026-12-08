@@ -94,6 +94,23 @@ pub fn fit<'a>(s: &'a str, size: f32, font: iced::Font, c: Color) -> Element<'a,
     .into()
 }
 
+/// [`fit`] for an owned string (computed labels).
+pub fn fit_owned<'a>(s: String, size: f32, c: Color) -> Element<'a, Message> {
+    container(
+        iced::widget::responsive(move |area| {
+            text(ellipsize(&s, chars_for(area.width, size, false)).into_owned())
+                .size(size)
+                .color(c)
+                .wrapping(text::Wrapping::None)
+                .into()
+        })
+        .height(Length::Fixed((size * LINE).ceil())),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()
+}
+
 /// Up to `lines` lines of wrapped text, the last ending in "…" when cut.
 pub fn clamp<'a>(s: &'a str, size: f32, c: Color, lines: usize) -> Element<'a, Message> {
     let h = (size * LINE * lines as f32).ceil();

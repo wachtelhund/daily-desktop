@@ -200,7 +200,7 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
                 text(kind.label())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
-                text(detail).size(size::SMALL).color(detail_color),
+                super::widgets::fit_owned(detail, size::SMALL, detail_color),
             ]
             .spacing(space::MD)
             .align_y(Alignment::Center),

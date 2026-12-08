@@ -7,11 +7,13 @@ use super::derived::{MailFilter, priority_label};
 use super::page::Header;
 use super::widgets::{
     ci_dot, clamp, dot, empty, faint, fit, label, link, mono, muted, panel, pill, section,
+    skeleton_rows,
 };
 use super::{App, Message, Page, Sel};
 use crate::motion::{self, dur, ease};
 use crate::theme::{self, color, layout, size, space};
 use chrono::{DateTime, Datelike, Local, Timelike};
+use daily_core::{SourceKind, SourceState};
 use iced::widget::{Column, Space, button, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length};
 
@@ -56,6 +58,17 @@ pub fn header(app: &App) -> Option<Header<'_>> {
         )
         .into(),
         actions: None,
+    })
+}
+
+/// Data for `kind` is truly missing: its first sync is still running.
+/// Only then do lists show skeletons (never over cached data).
+fn first_sync(app: &App, kind: SourceKind) -> bool {
+    app.snap.sources.iter().any(|s| {
+        s.kind == kind
+            && s.state == SourceState::Syncing
+            && s.last_sync.is_none()
+            && s.item_count == 0
     })
 }
 
@@ -180,9 +193,13 @@ fn brief(app: &App) -> Element<'_, Message> {
             c = c.push(list);
         }
         None => {
-            c = c.push(muted(
-                "Your brief is written once the AI source is connected.",
-            ));
+            if first_sync(app, SourceKind::Ai) {
+                c = c.push(skeleton_rows(2));
+            } else {
+                c = c.push(muted(
+                    "Your brief is written once the AI source is connected.",
+                ));
+            }
         }
     }
     container(c)
@@ -198,7 +215,11 @@ fn agenda(app: &App) -> Element<'_, Message> {
     let d = &app.derived;
     let body: Element<'_, Message> =
         if d.today_events.is_empty() {
-            empty("Nothing on your calendar today.")
+            if first_sync(app, SourceKind::Calendar) {
+                skeleton_rows(3)
+            } else {
+                empty("Nothing on your calendar today.")
+            }
         } else {
             // The first event that has not ended is "next" (lit dot).
             let next = d
@@ -279,7 +300,11 @@ fn agenda(app: &App) -> Element<'_, Message> {
 fn priority_mail(app: &App) -> Element<'_, Message> {
     let list = app.derived.mail_list(MailFilter::Important);
     let body: Element<'_, Message> = if list.is_empty() {
-        empty("Inbox zero. Nothing needs a reply.")
+        if first_sync(app, SourceKind::Mail) {
+            skeleton_rows(3)
+        } else {
+            empty("Inbox zero. Nothing needs a reply.")
+        }
     } else {
         Column::with_children(list.iter().take(ROWS).map(|&i| {
             let m = &app.snap.mail[i as usize];
@@ -374,7 +399,11 @@ fn pr_rows<'a>(app: &'a App, idx: &'a [u32]) -> Element<'a, Message> {
 fn pull_requests(app: &App) -> Element<'_, Message> {
     let d = &app.derived;
     let body: Element<'_, Message> = if d.prs_review.is_empty() && d.prs_authored.is_empty() {
-        empty("No open pull requests.")
+        if first_sync(app, SourceKind::Github) {
+            skeleton_rows(3)
+        } else {
+            empty("No open pull requests.")
+        }
     } else {
         let mut c = Column::new().spacing(space::MD);
         if !d.prs_review.is_empty() {
