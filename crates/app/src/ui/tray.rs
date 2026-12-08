@@ -818,6 +818,7 @@ mod tests {
         let mut r = result("f1", ResultStatus::Done);
         r.kind = AgentKind::Fix;
         r.proposal = Some(daily_core::Proposal {
+            proposed_at: None,
             summary: "Two steps".into(),
             actions: vec![],
         });
