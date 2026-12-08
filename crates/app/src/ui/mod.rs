@@ -9,6 +9,8 @@
 
 mod ai_sheet;
 mod bench;
+#[cfg(test)]
+mod demo;
 mod derived;
 mod first_run;
 mod github;
@@ -16,6 +18,8 @@ mod keys;
 mod overview;
 mod pages;
 mod palette;
+#[cfg(test)]
+mod snap;
 mod widgets;
 
 use pages::{calendar, mail};
