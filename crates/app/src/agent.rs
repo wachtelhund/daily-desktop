@@ -2320,4 +2320,104 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(d);
     }
+
+    #[test]
+    fn sync_now_one_at_a_time_and_spaced() {
+        let d = temp_dir();
+        let db = d.join("cache.db");
+        let t0 = Utc::now() - chrono::Duration::hours(1);
+        let secs = chrono::Duration::seconds;
+        let (id, store) = {
+            let store = Store::open(&db).unwrap();
+            let id = sync_now_in(&store, t0).unwrap();
+            (id, store)
+        };
+        let body: Value =
+            serde_json::from_str(&store.outbox_get(&id).unwrap().unwrap().body).unwrap();
+        assert_eq!(
+            body,
+            json!({"schema": "v1", "request_id": id, "kind": "sync",
+                   "title": "Syncing everything", "scope": "all"})
+        );
+        let state = |store: &Store, at| {
+            activity_in(store, at)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .map(|e| e.state)
+        };
+        assert_eq!(state(&store, t0), Some(ActivityState::Queued));
+        // In flight, also after a restart.
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        assert_eq!(
+            sync_now_in(&store, t0 + secs(5)),
+            Err(SyncRefused::InFlight {
+                request_id: id.clone(),
+                since: t0
+            })
+        );
+        store.outbox_delivered(&id, t0.timestamp()).unwrap();
+        assert_eq!(state(&store, t0), Some(ActivityState::Running));
+        for status in ["pending", "running"] {
+            agent_push(
+                &store,
+                json!([{"request_id": id, "kind": "sync", "status": status}]),
+                t0 + secs(30),
+            );
+            assert_eq!(state(&store, t0 + secs(30)), Some(ActivityState::Running));
+            assert!(matches!(
+                sync_now_in(&store, t0 + secs(200)),
+                Err(SyncRefused::InFlight { .. })
+            ));
+        }
+        agent_push(
+            &store,
+            json!([{"request_id": id, "kind": "sync", "status": "done", "summary": "Mail, calendar and matters refreshed"}]),
+            t0 + secs(60),
+        );
+        assert_eq!(state(&store, t0 + secs(60)), Some(ActivityState::Done));
+        // Done, but at most one per 2 minutes.
+        assert_eq!(
+            sync_now_in(&store, t0 + secs(90)),
+            Err(SyncRefused::TooSoon {
+                request_id: id.clone(),
+                since: t0,
+                retry_at: t0 + secs(SYNC_MIN_INTERVAL_SECS)
+            })
+        );
+        let id2 = sync_now_in(&store, t0 + secs(SYNC_MIN_INTERVAL_SECS)).unwrap();
+        assert_ne!(id2, id);
+        // A failed sync ends it too.
+        agent_push(
+            &store,
+            json!([{"request_id": id2, "kind": "sync", "status": "failed", "error": "Mail connector offline"}]),
+            t0 + secs(150),
+        );
+        let id3 = sync_now_in(&store, t0 + secs(2 * SYNC_MIN_INTERVAL_SECS + 1)).unwrap();
+        // One the agent never answers stops blocking after 30 minutes.
+        let later = t0 + secs(2 * SYNC_MIN_INTERVAL_SECS + 1);
+        assert!(matches!(
+            sync_now_in(&store, later + secs(SYNC_STALE_SECS - 1)),
+            Err(SyncRefused::InFlight { .. })
+        ));
+        assert_ne!(
+            sync_now_in(&store, later + secs(SYNC_STALE_SECS)).unwrap(),
+            id3
+        );
+        // Sync bodies are exact: no other fields, scope only "all" and only for sync.
+        let mut b = RequestBody::new("r".into(), AgentKind::Sync);
+        assert!(b.validate().is_err());
+        b.scope = Some("mail".into());
+        assert!(b.validate().is_err());
+        b.scope = Some("all".into());
+        b.validate().unwrap();
+        b.prompt = Some("x".into());
+        assert!(b.validate().is_err());
+        let mut a = RequestBody::new("r".into(), AgentKind::Ask);
+        a.prompt = Some("x".into());
+        a.scope = Some("all".into());
+        assert!(a.validate().is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
