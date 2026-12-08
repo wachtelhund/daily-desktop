@@ -155,6 +155,7 @@ fn source_label(k: SourceKind) -> &'static str {
         SourceKind::Calendar => "Calendar",
         SourceKind::Github => "GitHub",
         SourceKind::Ai => "AI",
+        SourceKind::Arc => "Arc",
     }
 }
 
