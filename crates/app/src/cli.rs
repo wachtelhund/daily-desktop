@@ -183,6 +183,8 @@ pub enum AgentCmd {
     Status,
     /// Outbox counts (pending, retrying, delivered, marks waiting).
     Outbox,
+    /// Send one signed test request to the webhook now (exit code 1 if it is not delivered).
+    Test,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -476,11 +478,21 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
             };
             out(Kind::Ingest, dispatch(req)?)
         }
+        Cmd::Agent {
+            action: Some(AgentCmd::Test),
+        } => {
+            let v = crate::agent::test_delivery(&open_store()?)?;
+            Out {
+                ok: v["delivered"] == true,
+                value: v,
+                kind: Kind::Other,
+            }
+        }
         Cmd::Agent { action } => {
             let v = dispatch(Request::AgentStatus)?;
             match action {
                 Some(AgentCmd::Outbox) => out(Kind::Other, v["outbox"].clone()),
-                None | Some(AgentCmd::Status) => out(Kind::Agent, v),
+                _ => out(Kind::Agent, v),
             }
         }
         Cmd::Update { action } => {

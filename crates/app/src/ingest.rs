@@ -491,6 +491,41 @@ mod tests {
     }
 
     #[test]
+    fn arc_pushes_upsert_replace_and_need_a_base_url() {
+        let mut store = Store::open_in_memory().unwrap();
+        let base = "https://arc.example.invalid/";
+        let sample = ingest::sample_arc(base);
+        let e = ingest(&mut store, SourceKind::Arc, &sample, &|_| {}).unwrap_err();
+        assert!(e.to_string().contains("--base-url"), "{e}");
+        providers::set_arc_base(&store, "https://arc.example.invalid").unwrap();
+        let (out, ev) = push(&mut store, SourceKind::Arc, sample.clone());
+        assert_eq!(out["new"], 2);
+        assert!(matches!(&ev[0], SyncEvent::ArcUpserted { new, .. } if new.len() == 2));
+        let snap = store.load_snapshot().unwrap();
+        assert_eq!(snap.arc.len(), 2);
+        assert_eq!(snap.arc[0].id, "proj-1042", "dated items first");
+        // Same push again: idempotent. Replace with one item: the other is removed by id.
+        let (out, _) = push(&mut store, SourceKind::Arc, sample.clone());
+        assert_eq!(
+            (out["new"].as_u64(), out["updated"].as_u64()),
+            (Some(0), Some(2))
+        );
+        let mut one = sample;
+        one["items"].as_array_mut().unwrap().truncate(1);
+        let (out, ev) = push(&mut store, SourceKind::Arc, one);
+        assert_eq!(out["deleted"], 1);
+        assert!(
+            matches!(&ev[0], SyncEvent::Removed { feed: Feed::Arc, ids } if ids == &["site-77"])
+        );
+        let st = store.source_statuses().unwrap();
+        assert!(
+            st.iter()
+                .any(|s| s.kind == SourceKind::Arc && s.enabled && s.item_count == 1)
+        );
+        assert!(providers::set_arc_base(&store, "http://arc.example.invalid/").is_err());
+    }
+
+    #[test]
     fn mail_merge_is_idempotent_and_reports_new_ids() {
         let mut s = Store::open_in_memory().unwrap();
         let batch = json!({"schema": "v1", "source": "gmail",
