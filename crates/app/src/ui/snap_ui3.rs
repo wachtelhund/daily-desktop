@@ -52,11 +52,169 @@ fn plan() -> ActionPlan {
     }
 }
 
+/// Fabricated Arc projects and sites (demo "now" is Tue 8 Dec 2026).
+pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
+    use super::arc::{ArcItem, ArcKind, parse_due};
+    let it = |id: &str,
+              kind: ArcKind,
+              name: &str,
+              status: &str,
+              phase: Option<&str>,
+              next: Option<&str>,
+              due: Option<&str>,
+              owner: Option<&str>,
+              site: Option<&str>| ArcItem {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        status: Some(status.into()),
+        phase: phase.map(Into::into),
+        next_step: next.map(Into::into),
+        due: due.and_then(parse_due),
+        owner: owner.map(Into::into),
+        site: site.map(Into::into),
+        url: format!("https://arc.example.invalid/items/{id}"),
+    };
+    let mut v = vec![
+        it(
+            "p-101",
+            ArcKind::Project,
+            "Northwind battery pilot",
+            "Active",
+            Some("Installation"),
+            Some("Confirm inverter delivery window"),
+            Some("2026-12-10"),
+            Some("Maya Chen"),
+            Some("Northwind HQ, Gothenburg"),
+        ),
+        it(
+            "p-102",
+            ArcKind::Project,
+            "Harbor Street solar retrofit",
+            "Blocked",
+            Some("Permits"),
+            Some("Answer the grid operator&#39;s questions"),
+            Some("2026-12-04"),
+            Some("Jonas Berg"),
+            Some("Harbor Street 12"),
+        ),
+        it(
+            "p-103",
+            ArcKind::Project,
+            "Fleet charging rollout",
+            "Active",
+            Some("Design"),
+            Some("Pick charger vendor"),
+            Some("2026-12-18"),
+            Some("Sofia Lind"),
+            None,
+        ),
+        it(
+            "p-104",
+            ArcKind::Project,
+            "Q1 demand-response program",
+            "Planned",
+            Some("Proposal"),
+            Some("Draft budget &amp; timeline"),
+            Some("2027-01-15"),
+            Some("Alex Park"),
+            None,
+        ),
+        it(
+            "p-099",
+            ArcKind::Project,
+            "Pilot data export",
+            "Done",
+            Some("Closed"),
+            None,
+            Some("2026-11-20"),
+            Some("Tom Lindqvist"),
+            None,
+        ),
+        it(
+            "s-201",
+            ArcKind::Site,
+            "Northwind HQ",
+            "Online",
+            Some("Monitoring"),
+            Some("Firmware update scheduled"),
+            Some("2026-12-14"),
+            Some("Ops"),
+            Some("Gothenburg"),
+        ),
+        it(
+            "s-202",
+            ArcKind::Site,
+            "Harbor Street 12",
+            "Fault",
+            Some("Inverter offline"),
+            Some("Send technician"),
+            Some("2026-12-08"),
+            Some("Ops"),
+            Some("Malmo"),
+        ),
+        it(
+            "s-203",
+            ArcKind::Site,
+            "Lakeside depot",
+            "Online",
+            Some("Monitoring"),
+            None,
+            None,
+            Some("Ops"),
+            Some("Lakeside"),
+        ),
+    ];
+    if long {
+        for a in &mut v {
+            a.name = format!(
+                "{} &ndash; extended scope with the second building and the parking garage",
+                a.name
+            );
+            if let Some(n) = &mut a.next_step {
+                n.push_str(
+                    " and loop in the electrical contractor before the site visit on Thursday",
+                );
+            }
+            a.owner = a
+                .owner
+                .take()
+                .map(|o| format!("{o} (programme lead, energy services)"));
+            a.phase = a
+                .phase
+                .take()
+                .map(|p| format!("{p} / waiting on third-party approval"));
+        }
+    }
+    v
+}
+
 pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     let ready = |v: &str| daily_updater::UpdateState::Ready {
         version: v.parse().expect("version"),
     };
     vec![
+        (
+            "arc",
+            "Arc: projects and sites grouped by kind and status",
+            with(base(), |a| {
+                a.page = Page::Arc;
+                a.arc = arc_items(false);
+            }),
+        ),
+        (
+            "arc-long",
+            "Arc with very long names, steps and owners",
+            with(base(), |a| {
+                a.page = Page::Arc;
+                a.arc = arc_items(true);
+            }),
+        ),
+        (
+            "arc-empty",
+            "Arc before the agent pushed anything",
+            with(base(), |a| a.page = Page::Arc),
+        ),
         (
             "github-mine",
             "GitHub, My PRs tab, failing PR selected",
@@ -227,6 +385,13 @@ pub fn long_snapshot() -> Snapshot {
 fn long_screens() -> Vec<(&'static str, App)> {
     let base = || demo_app(long_snapshot());
     vec![
+        (
+            "arc-long",
+            with(base(), |a| {
+                a.page = Page::Arc;
+                a.arc = arc_items(true);
+            }),
+        ),
         (
             "github-review",
             with(base(), |a| {

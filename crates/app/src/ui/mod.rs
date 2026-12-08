@@ -10,6 +10,7 @@
 mod ai_page;
 mod ai_sheet;
 mod anim;
+mod arc;
 mod bench;
 #[cfg(test)]
 mod demo;
@@ -108,15 +109,17 @@ pub enum Page {
     Mail,
     Calendar,
     Github,
+    Arc,
     Ai,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Overview,
         Page::Mail,
         Page::Calendar,
         Page::Github,
+        Page::Arc,
         Page::Ai,
     ];
 
@@ -126,6 +129,7 @@ impl Page {
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
+            Page::Arc => "Arc",
             Page::Ai => "AI",
         }
     }
@@ -137,6 +141,7 @@ impl Page {
             Page::Mail => "✉",
             Page::Calendar => "▦",
             Page::Github => "⑂",
+            Page::Arc => "◭",
             Page::Ai => "✦",
         }
     }
@@ -147,6 +152,7 @@ impl Page {
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
+            Page::Arc => "g r",
             Page::Ai => "g a",
         }
     }
@@ -216,6 +222,9 @@ pub struct App {
     sel_gh: Option<ItemRef>,
     gh_tab: github::Tab,
 
+    /// Arc projects and sites (read-only, pushed by the agent).
+    arc: Vec<arc::ArcItem>,
+
     // Palette
     query: String,
     results: Vec<u32>,
@@ -265,6 +274,8 @@ pub enum Message {
     CopyDraft,
 
     GhTab(github::Tab),
+    /// Open an Arc item in the browser.
+    ArcOpen(u32),
 
     WeekShift(i32),
     WeekToday,
@@ -372,6 +383,7 @@ impl App {
             cal_day: now.date_naive(),
             sel_gh: None,
             gh_tab: github::Tab::default(),
+            arc: Vec::new(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
@@ -454,6 +466,8 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
+            // Arc items are not AI subjects (read-only, no Sel).
+            Page::Arc => None,
             Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
@@ -538,6 +552,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
+            Page::Arc => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -653,6 +668,7 @@ impl App {
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
                     Go::Github => Page::Github,
+                    Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
                 };
                 Task::none()
@@ -887,6 +903,11 @@ impl App {
                 }
             }
 
+            Message::ArcOpen(i) => {
+                if let Some(u) = arc::url(self, i) {
+                    jobs::open_url(u);
+                }
+            }
             Message::GhTab(t) => {
                 if self.gh_tab != t {
                     self.gh_tab = t;

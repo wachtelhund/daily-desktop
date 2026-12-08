@@ -4,7 +4,7 @@
 
 use super::page::{self, Header};
 use super::widgets::{divider_h, divider_v, dot, faint, keys, label, mono, muted};
-use super::{App, Message, Page, derived};
+use super::{App, Message, Page, arc, derived};
 use crate::theme::{self, color, layout, size, space};
 use daily_core::{SourceKind, SourceState};
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text};
@@ -76,6 +76,7 @@ fn nav_count(app: &App, p: Page) -> usize {
         Page::Mail => k.unread,
         Page::Calendar => k.meetings,
         Page::Github => k.reviews,
+        Page::Arc => arc::active_count(app),
         Page::Ai => app.snap.insights.len(),
     }
 }
