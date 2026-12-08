@@ -152,9 +152,12 @@ const CLOCK_TICK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
-    /// Home: what the agent is working on, as matters.
+    /// Home: what the agent is working on, as matters (dd-ui).
     Ongoing,
-    /// The ranked item list (v0.3.0 home), now a source view.
+    /// Every request to the agent and where it stands: opens dd-ui3's tray
+    /// panel over the current page (never the current page itself).
+    Activity,
+    /// "Do next": the ranked list across sources (the v0.3.0 home).
     Overview,
     Mail,
     Calendar,
@@ -166,20 +169,26 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Ongoing,
-        Page::Overview,
+        Page::Activity,
         Page::Mail,
         Page::Calendar,
         Page::Github,
         Page::Arc,
+        Page::Overview,
         Page::Ai,
         Page::Settings,
     ];
+    /// The sidebar (and the palette's GO TO). Raw item lists (mail,
+    /// calendar, GitHub, Arc, Do next, AI) are evidence, not destinations:
+    /// reachable from a matter's sources, or "Open raw sources (debug)".
+    pub const NAV: [Page; 3] = [Page::Ongoing, Page::Activity, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Page::Ongoing => "Ongoing",
+            Page::Activity => "Activity",
             Page::Overview => "Do next",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
@@ -194,6 +203,7 @@ impl Page {
     fn icon(self) -> &'static str {
         match self {
             Page::Ongoing => "◈",
+            Page::Activity => "≋",
             Page::Overview => "≡",
             Page::Mail => "✉",
             Page::Calendar => "▦",
@@ -207,6 +217,7 @@ impl Page {
     fn shortcut(self) -> &'static str {
         match self {
             Page::Ongoing => "g o",
+            Page::Activity => "g y",
             Page::Overview => "g d",
             Page::Mail => "g m",
             Page::Calendar => "g k",
@@ -306,6 +317,8 @@ pub struct App {
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
+    /// Evidence open on Ongoing: (matter id, source index).
+    evidence: Option<(String, usize)>,
 
     // Calendar
     week_start: NaiveDate,
@@ -410,6 +423,10 @@ pub enum Message {
     CopyDraft,
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
+    /// Open source `.1` of matter `.0` as read-only evidence.
+    OpenEvidence(u32, u32),
+    /// Back from evidence to the matter.
+    CloseEvidence,
     /// `u` / button: mark the open mail unread (locally now, agent queued).
     MarkUnread,
     /// Ask the user's agent to draft a reply to the open mail.
@@ -554,6 +571,7 @@ impl App {
             draft_source: DraftSource::None,
             draft_req: None,
             read_local: HashMap::new(),
+            evidence: None,
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
@@ -573,6 +591,19 @@ impl App {
 
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        // "Activity" is the tray panel over the current page, not a page of
+        // its own: one place for every request (sidebar, g y, palette).
+        if self.page == Page::Activity {
+            self.page = if page_before == Page::Activity {
+                Page::Ongoing
+            } else {
+                page_before
+            };
+            self.close_modal();
+            self.tray.prune(Instant::now());
+            self.tray.seen();
+            self.modal = Some(Modal::Tray);
+        }
         if self.page != page_before && self.drawn {
             let t = Instant::now();
             self.page_since = t;
@@ -683,6 +714,28 @@ impl App {
         self.rebuild();
     }
 
+    /// Show a matter's source as evidence; a mail loads its body (read-only
+    /// view; opening it counts as reading it).
+    fn open_evidence(&mut self, mi: u32, si: u32) -> Task<Message> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Task::none();
+        };
+        let Some(s) = m.sources.get(si as usize) else {
+            return Task::none();
+        };
+        self.matter_open = Some(m.id.clone());
+        self.evidence = Some((m.id.clone(), si as usize));
+        self.page = Page::Ongoing;
+        match pages::evidence::resolve(&self.snap, s) {
+            Some(pages::evidence::Item::Mail(i)) => {
+                // Load the body even when this mail was open before.
+                self.sel_mail = None;
+                self.select(Sel::Mail(i as u32))
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// Ask the user's agent for a reply draft to the open mail.
     fn request_draft(&mut self) {
         let Some(m) = self
@@ -711,6 +764,11 @@ impl App {
                 error: Some(format!("Could not queue the request: {e}")),
             },
         });
+    }
+
+    /// The activity tray panel is open.
+    pub fn tray_open(&self) -> bool {
+        matches!(self.modal, Some(Modal::Tray))
     }
 
     /// A draft request for the open mail that is still waiting.
@@ -760,8 +818,8 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
-            // Arc items are not AI subjects (read-only, no Sel).
-            Page::Arc => None,
+            // Arc items are not AI subjects (read-only, no Sel); activity is a panel.
+            Page::Arc | Page::Activity => None,
             Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(MailFilter::Important)
@@ -855,7 +913,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
-            Page::Arc => Vec::new(),
+            Page::Arc | Page::Activity => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -1390,6 +1448,17 @@ impl App {
                 }
                 Task::none()
             }
+            Target::RawSources => {
+                self.page = Page::Mail;
+                Task::none()
+            }
+            Target::Matter(i) => {
+                if let Some(m) = self.snap.matters.get(i as usize) {
+                    self.matter_open = Some(m.id.clone());
+                    self.page = Page::Ongoing;
+                }
+                Task::none()
+            }
         }
     }
 
@@ -1420,6 +1489,7 @@ impl App {
             A::Go(g) => {
                 self.page = match g {
                     Go::Ongoing => Page::Ongoing,
+                    Go::Activity => Page::Activity,
                     Go::Overview => Page::Overview,
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
@@ -1526,10 +1596,14 @@ impl App {
                 if let Some(m) = self.snap.matters.get(i as usize) {
                     self.matter_open = Some(m.id.clone());
                     self.sources_open = false;
+                    self.evidence = None;
                     self.page = Page::Ongoing;
                 }
             }
-            Message::CloseMatter => self.matter_open = None,
+            Message::CloseMatter => {
+                self.matter_open = None;
+                self.evidence = None;
+            }
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
@@ -1752,6 +1826,8 @@ impl App {
             }
             Message::DraftEdit(a) => self.draft.perform(a),
             Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
+            Message::OpenEvidence(mi, si) => return self.open_evidence(mi, si),
+            Message::CloseEvidence => self.evidence = None,
             Message::MarkUnread => {
                 if let Some(id) = self.sel_mail.clone() {
                     self.set_read(&id, false);
@@ -2372,14 +2448,49 @@ mod tests {
     }
 
     #[test]
+    fn palette_lists_matters_first_and_opens_them_on_ongoing() {
+        let mut a = super::snap::demo_app(super::demo::snapshot());
+        let all = a.derived.search("");
+        let first = &a.derived.palette[all[0] as usize];
+        assert_eq!(first.group, derived::Group::Matters);
+        assert!(first.title.starts_with("Northwind pilot contract"));
+        // "grid" matches a matter and raw items; the matter leads.
+        let hits = a.derived.search("grid");
+        assert_eq!(
+            a.derived.palette[hits[0] as usize].group,
+            derived::Group::Matters
+        );
+        let Target::Matter(i) = a.derived.palette[hits[0] as usize].target else {
+            panic!("not a matter")
+        };
+        let _ = a.run_target(Target::Matter(i));
+        assert_eq!(a.page, Page::Ongoing);
+        assert_eq!(a.matter_open.as_deref(), Some("m-harbor-depot-grid"));
+    }
+
+    #[test]
+    fn activity_opens_the_tray_over_the_current_page() {
+        let mut a = app();
+        a.page = Page::Mail;
+        // Through the app's update (with its after-update hook), as iced runs it.
+        let _ = super::update(&mut a, Message::Navigate(Page::Activity));
+        assert_eq!(a.page, Page::Mail);
+        assert!(a.tray_open());
+    }
+
+    #[test]
     fn palette_runs_targets() {
         let mut a = app();
         let _ = a.update(Message::PaletteOpen);
         assert!(matches!(a.modal, Some(Modal::Palette)));
-        let _ = a.update(Message::PaletteQuery("calendar".into()));
+        let _ = a.update(Message::PaletteQuery("settings".into()));
         let _ = a.update(Message::PaletteSubmit);
         assert!(a.modal.is_none());
-        assert_eq!(a.page, Page::Calendar);
+        assert_eq!(a.page, Page::Settings);
+        let _ = a.update(Message::PaletteOpen);
+        let _ = a.update(Message::PaletteQuery("open raw sources".into()));
+        let _ = a.update(Message::PaletteSubmit);
+        assert_eq!(a.page, Page::Mail);
     }
 
     #[test]

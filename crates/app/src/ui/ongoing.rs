@@ -577,9 +577,9 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
 
 // --- Detail ------------------------------------------------------------------------
 
-fn source_chip<'a>(s: &'a MatterSource) -> Element<'a, Message> {
-    let link = s.url.as_deref().filter(|u| crate::jobs::is_openable(u));
-    let mut r = row![
+/// A source chip: opens the item as read-only evidence (ui2's drill-down).
+fn source_chip<'a>(mi: u32, si: usize, s: &'a MatterSource) -> Element<'a, Message> {
+    let r = row![
         text(source_glyph(s.kind))
             .size(size::CAPTION)
             .color(color::CYAN),
@@ -589,13 +589,10 @@ fn source_chip<'a>(s: &'a MatterSource) -> Element<'a, Message> {
     ]
     .spacing(space::XS)
     .align_y(Alignment::Center);
-    if link.is_some() {
-        r = r.push(text("↗").size(size::CAPTION).color(color::TEXT_FAINT));
-    }
     button(r)
         .padding([space::XS, space::MD])
         .style(theme::chip(false))
-        .on_press_maybe(link.map(|u| Message::OpenLink(u.to_owned())))
+        .on_press(Message::OpenEvidence(mi, si as u32))
         .into()
 }
 
@@ -693,9 +690,14 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         if open {
             sc = sc.push(
                 container(
-                    iced::widget::row(m.sources.iter().map(source_chip))
-                        .spacing(space::SM)
-                        .wrap(),
+                    iced::widget::row(
+                        m.sources
+                            .iter()
+                            .enumerate()
+                            .map(|(si, s)| source_chip(mi, si, s)),
+                    )
+                    .spacing(space::SM)
+                    .wrap(),
                 )
                 .padding([0.0, space::LG]),
             );

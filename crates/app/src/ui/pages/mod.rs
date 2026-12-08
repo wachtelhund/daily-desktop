@@ -2,6 +2,7 @@
 //! blocks they share. Styling comes only from `theme`.
 
 pub mod calendar;
+pub mod evidence;
 pub mod mail;
 pub mod mail_body;
 

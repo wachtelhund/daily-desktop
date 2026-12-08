@@ -698,157 +698,34 @@ fn arc() -> Vec<daily_core::ArcItem> {
     v
 }
 
-/// Fabricated agent matters (names and orgs invented), in push order.
-pub fn matters() -> Vec<daily_core::matters::Matter> {
-    use daily_core::matters::{
-        DoIt, Matter, MatterSource, MatterSourceType as T, MatterState as S, NextStep,
-    };
-    let step = |id: &str, text: &str, done: bool, do_it: bool| NextStep {
-        id: id.into(),
-        text: text.into(),
-        done,
-        do_it,
-    };
-    let src = |kind, r: &str, label: &str, url: Option<&str>| MatterSource {
-        kind,
-        reference: r.into(),
-        label: label.into(),
-        url: url.map(Into::into),
-    };
-    let base = |id: &str, prio: u32, state, title: &str, status: &str, mins_old: i64| Matter {
-        id: id.into(),
-        title: title.into(),
-        status: status.into(),
-        state,
-        priority: prio,
-        phase: None,
-        progress_permille: None,
-        blocking: None,
-        waiting_on: None,
-        next_steps: Vec::new(),
-        do_it: None,
-        due: None,
-        due_all_day: false,
-        updated_at: mins_ago(mins_old),
-        sources: Vec::new(),
-        tags: Vec::new(),
-    };
-    vec![
-        Matter {
-            phase: Some("Grid application".into()),
-            progress_permille: Some(450),
-            waiting_on: Some("Northgrid DSO (connection desk)".into()),
-            next_steps: vec![
-                step("s1", "Confirm the 2 MW export limit with the site owner", false, true),
-                step("s2", "Sign the revised single-line diagram", false, false),
-                step("s3", "Upload the signed diagram to the DSO portal", false, true),
-                step("s4", "Book the commissioning slot", false, false),
-            ],
-            do_it: Some(DoIt {
-                label: "Do it for me".into(),
-                preview: "Email the site owner at Hillside Logistics asking to confirm the 2 MW export limit, cc the DSO case handler, and note the answer on the Arc site.".into(),
-            }),
-            due: Some(at(3, 0, 0)),
-            due_all_day: true,
-            sources: vec![
-                src(T::Thread, "t-118", "DSO case thread (6)", Some("https://mail.example.invalid/t/118")),
-                src(T::Arc, "sites/hillside-12", "Hillside 12 site", Some("https://arc.example.invalid/sites/hillside-12")),
-                src(T::Issue, "acme/ops#41", "ops#41 export limit", Some("https://github.com/acme/ops/issues/41")),
-                src(T::Doc, "sld-v3", "Single-line diagram v3", None),
-                src(T::Discord, "grid-ops", "#grid-ops thread", None),
-            ],
-            tags: vec!["bess".into(), "grid".into()],
-            ..base("m-hillside-grid", 1, S::Waiting, "Hillside 12 battery: grid connection", "The DSO wants the export limit confirmed before it books the connection.", 35)
-        },
-        Matter {
-            phase: Some("Store review".into()),
-            progress_permille: Some(800),
-            blocking: Some("App review rejected build 2.4.1: login screen needs a demo account".into()),
-            next_steps: vec![
-                step("s1", "Create a reviewer demo account", false, true),
-                step("s2", "Reply in the review thread with the credentials", false, true),
-                step("s3", "Resubmit build 2.4.1", false, false),
-            ],
-            do_it: Some(DoIt {
-                label: "Do it for me".into(),
-                preview: "Create a demo account for the store reviewer, reply in the review thread with its credentials, and resubmit build 2.4.1.".into(),
-            }),
-            sources: vec![
-                src(T::Mail, "rev-22", "Store review notice", None),
-                src(T::Pr, "acme/app#212", "app#212 demo login", Some("https://github.com/acme/app/pull/212")),
-            ],
-            tags: vec!["app".into()],
-            ..base("m-app-release", 2, S::Blocked, "App 2.4 release", "Blocked on store review; the fix is small and ready.", 90)
-        },
-        Matter {
-            phase: Some("Quote".into()),
-            progress_permille: Some(600),
-            next_steps: vec![
-                step("s1", "Approve the discount (8%)", false, false),
-                step("s2", "Send the quote to Northwind Facilities", false, true),
-            ],
-            do_it: Some(DoIt {
-                label: "Send the quote".into(),
-                preview: "Send quote Q-2291 (2 x 250 kWh, 8% discount) to the buyer at Northwind Facilities with the usual cover note.".into(),
-            }),
-            due: Some(at(1, 0, 0)),
-            due_all_day: true,
-            sources: vec![
-                src(T::Thread, "t-131", "Northwind thread (4)", None),
-                src(T::Doc, "q-2291", "Quote Q-2291 draft", None),
-            ],
-            tags: vec!["sales".into()],
-            ..base("m-northwind-quote", 3, S::Active, "Quote for Northwind Facilities", "Draft is ready; it needs your discount approval before it goes out.", 12)
-        },
-        Matter {
-            phase: Some("Dispute".into()),
-            waiting_on: Some("Harbour Hosting billing".into()),
-            next_steps: vec![
-                step("s1", "Decide whether to pay the undisputed part now", false, false),
-            ],
-            do_it: Some(DoIt {
-                label: "Do it for me".into(),
-                preview: "Reply to Harbour Hosting billing disputing the duplicate line on invoice 4471 and ask for a corrected invoice.".into(),
-            }),
-            due: Some(at(-1, 0, 0)),
-            due_all_day: true,
-            sources: vec![src(T::Mail, "inv-4471", "Invoice 4471", None)],
-            tags: vec!["finance".into()],
-            ..base("m-invoice-4471", 4, S::Waiting, "Invoice 4471 dispute", "You disputed a duplicate line; billing has not answered in 3 days.", 300)
-        },
-        Matter {
-            phase: Some("Rollout".into()),
-            progress_permille: Some(400),
-            next_steps: vec![step("s1", "Check the canary dashboard after 24 h", true, false)],
-            sources: vec![src(T::Pr, "acme/fw#88", "fw#88 rollout config", None)],
-            tags: vec!["firmware".into()],
-            ..base("m-fleet-fw", 5, S::Active, "Fleet firmware 3.2 rollout", "40% of the fleet updated, no errors in the canary group.", 180)
-        },
-        Matter {
-            sources: vec![src(T::Event, "ev-9", "Board deck review", None)],
-            ..base("m-board-deck", 6, S::Done, "Board deck numbers", "Numbers checked and sent to the board secretary.", 120)
-        },
-    ]
-}
-
 /// Long-text worst cases for the Ongoing cards.
 fn long_matters() -> Vec<daily_core::matters::Matter> {
     let mut v = matters();
+    // [0] Northwind contract (blocked): long title, status, blocking, steps, entities.
     if let Some(m) = v.first_mut() {
-        m.title = "Hillside 12 &amp; Hillside 14 combined battery, solar and heat-pump retrofit: grid connection, export limit and commissioning".into();
+        m.title = "Northwind pilot contract &amp; data-retention addendum &#39;v7&#39;: final redlines, annex B sub-processors and the October DPA re-check".into();
         m.status = format!(
-            "{LONG_NAME} at the DSO wants the export limit confirmed in writing, a revised single-line diagram and a new protection study before booking the connection window in Q1."
+            "Legal at {LONG_NAME} is waiting on your call on clause 7.2 (data retention) &ndash; and on the &lt;annex B&gt; sub-processor list &ndash; before they can send the countersigned version back on Monday."
         );
-        m.waiting_on = Some(format!(
-            "{LONG_NAME}, Northgrid Distribution System Operator connection desk"
-        ));
-        m.phase = Some("Grid application, second round after protection study".into());
-        m.tags = vec!["bess".into(), "grid".into(), "commissioning".into()];
-        if let Some(s) = m.next_steps.first_mut() {
-            s.text = "Confirm the 2 MW export limit with the site owner and ask for the signed protection study, the revised single-line diagram and the metering plan".into();
+        m.blocking = Some("Your decision on 90-day telemetry retention, deletion on request within 30 days, and whether derived analytics count as personal data".into());
+        m.phase = Some("Contract, second round of redlines after the DPA review".into());
+        if let Some(st) = m.next_steps.first_mut() {
+            st.text = format!(
+                "Decide on 90-day retention for raw telemetry &amp; tell {LONG_NAME} whether backups are in scope"
+            );
+        }
+        for src in &mut m.sources {
+            src.label = format!("{} &ndash; {LONG_NAME}", src.label);
         }
     }
+    // [1] Harbor Street grid (waiting): long waiting-on line.
     if let Some(m) = v.get_mut(1) {
+        m.waiting_on = Some(format!(
+            "{LONG_NAME}, Westbrook Grid distribution system operator, connection desk"
+        ));
+    }
+    // [2] App release (blocked): long blocking line.
+    if let Some(m) = v.get_mut(2) {
         m.blocking = Some("App review rejected build 2.4.1 twice: the login screen needs a working demo account and the privacy label must list crash diagnostics".into());
     }
     v
@@ -1001,4 +878,210 @@ pub fn agent_draft() -> String {
         d.push_str("\n\nP.S. &lt;Region two &amp;amp; three&gt; pricing: yes, same as the pilot &ndash; for the first twelve months, then the standard list price applies unless we agree otherwise.");
     }
     d
+}
+
+/// Fabricated matters in the `daily ingest matters` wire format (brief v0.4.0).
+pub const MATTERS_JSON: &str = include_str!("../../fixtures/matters.json");
+/// Fabricated agent activity (requests with human titles and states).
+pub const ACTIVITY_JSON: &str = include_str!("../../fixtures/activity.json");
+
+/// The fixtures' "now"; their times move by (demo now - this).
+const FIXTURE_NOW: &str = "2026-12-08T08:00:00Z";
+
+fn fixture_shift() -> Duration {
+    let base = DateTime::parse_from_rfc3339(FIXTURE_NOW).expect("valid");
+    now().with_timezone(&Utc) - base.with_timezone(&Utc)
+}
+
+fn shift_time(v: &mut serde_json::Value, key: &str, by: Duration) {
+    if let Some(t) = v[key]
+        .as_str()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+    {
+        v[key] = serde_json::Value::String((t.with_timezone(&Utc) + by).to_rfc3339());
+    }
+}
+
+/// The demo matters (agent-ordered), from [`MATTERS_JSON`]: wire `progress`
+/// (0..1) and `due` (date or time) mapped onto the stored fields, times moved
+/// to the demo day.
+pub fn matters() -> Vec<daily_core::matters::Matter> {
+    let doc: serde_json::Value = serde_json::from_str(MATTERS_JSON).expect("fixture parses");
+    let by = fixture_shift();
+    let mut out: Vec<daily_core::matters::Matter> = doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if let Some(p) = m.get("progress").and_then(serde_json::Value::as_f64) {
+                m["progress_permille"] = ((p * 1000.0).round() as u16).into();
+            }
+            if let Some(o) = m.as_object_mut() {
+                o.remove("progress");
+            }
+            if let Some(d) = m["due"].as_str().map(str::to_owned) {
+                if let Ok(day) = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d") {
+                    let day = day + by;
+                    let t = Local
+                        .from_local_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"))
+                        .single()
+                        .expect("local midnight")
+                        .with_timezone(&Utc);
+                    m["due"] = t.to_rfc3339().into();
+                    m["due_all_day"] = true.into();
+                } else {
+                    shift_time(&mut m, "due", by);
+                }
+            }
+            shift_time(&mut m, "updated_at", by);
+            serde_json::from_value(m).expect("fixture matter")
+        })
+        .collect();
+    daily_core::matters::sort_matters(&mut out);
+    out
+}
+
+/// The demo agent activity, from [`ACTIVITY_JSON`], times moved to the demo day.
+pub fn activity() -> Vec<daily_core::matters::ActivityEntry> {
+    let doc: serde_json::Value = serde_json::from_str(ACTIVITY_JSON).expect("fixture parses");
+    let by = fixture_shift();
+    doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|a| {
+            let mut a = a.clone();
+            shift_time(&mut a, "created_at", by);
+            shift_time(&mut a, "finished_at", by);
+            serde_json::from_value(a).expect("fixture activity")
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod fixture_contract {
+    use super::{ACTIVITY_JSON, MATTERS_JSON};
+    use serde_json::Value;
+    use std::collections::HashSet;
+
+    #[test]
+    fn fixtures_load_into_the_stored_types() {
+        let m = super::matters();
+        assert_eq!(m.len(), 8);
+        assert_eq!(m[0].priority, 1, "agent order");
+        assert_eq!(m[1].progress_permille, Some(550));
+        assert!(m.iter().any(|x| x.due_all_day));
+        let a = super::activity();
+        assert_eq!(a.len(), 6);
+        assert!(
+            a.iter()
+                .all(|x| x.created_at <= super::now().with_timezone(&chrono::Utc))
+        );
+    }
+
+    fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+        v[k].as_str()
+            .unwrap_or_else(|| panic!("{k} missing in {v}"))
+    }
+
+    #[test]
+    fn matters_follow_the_ingest_contract() {
+        let doc: Value = serde_json::from_str(MATTERS_JSON).unwrap();
+        assert_eq!(s(&doc, "schema"), "v1");
+        assert_eq!(s(&doc, "source"), "agent");
+        assert_eq!(s(&doc, "mode"), "replace");
+        let items = doc["items"].as_array().unwrap();
+        assert!((6..=8).contains(&items.len()), "6-8 demo matters");
+        let mut ids = HashSet::new();
+        let mut types = HashSet::new();
+        let mut states = HashSet::new();
+        for m in items {
+            let id = s(m, "id");
+            assert!(id.starts_with("m-") && ids.insert(id), "{id}");
+            assert!(s(m, "title").chars().count() <= 200);
+            assert!(s(m, "status").chars().count() <= 300);
+            let st = s(m, "state");
+            assert!(
+                ["active", "waiting", "blocked", "done"].contains(&st),
+                "{st}"
+            );
+            states.insert(st);
+            assert!(m["priority"].as_u64().is_some_and(|p| p >= 1));
+            if let Some(p) = m.get("progress") {
+                assert!((0.0..=1.0).contains(&p.as_f64().unwrap()));
+            }
+            chrono::DateTime::parse_from_rfc3339(s(m, "updated_at")).unwrap();
+            let steps = m["next_steps"].as_array().map_or(&[][..], |v| v);
+            assert!(steps.len() <= 20);
+            let mut step_ids = HashSet::new();
+            for st in steps {
+                assert!(step_ids.insert(s(st, "id")));
+                assert!(st["done"].is_boolean());
+            }
+            let sources = m["sources"].as_array().map_or(&[][..], |v| v);
+            assert!(sources.len() <= 30);
+            for src in sources {
+                let t = s(src, "type");
+                assert!(
+                    [
+                        "mail", "thread", "pr", "issue", "arc", "event", "discord", "doc", "other"
+                    ]
+                    .contains(&t),
+                    "{t}"
+                );
+                types.insert(t);
+                if let Some(u) = src.get("url") {
+                    let u = u.as_str().unwrap();
+                    assert!(u.starts_with("https://") && u.contains("example"), "{u}");
+                }
+            }
+            if let Some(d) = m.get("do_it") {
+                assert!(!s(d, "label").is_empty() && !s(d, "preview").is_empty());
+            }
+        }
+        assert_eq!(types.len(), 9, "every source type appears: {types:?}");
+        assert_eq!(states.len(), 4, "every state appears: {states:?}");
+    }
+
+    #[test]
+    fn activity_has_titles_and_every_state_the_tray_groups() {
+        let doc: Value = serde_json::from_str(ACTIVITY_JSON).unwrap();
+        let items = doc["items"].as_array().unwrap();
+        let mut states = HashSet::new();
+        for a in items {
+            assert_eq!(s(a, "request_id").len(), 36);
+            assert!(!s(a, "title").is_empty());
+            let k = s(a, "kind");
+            assert!(
+                [
+                    "mark_read",
+                    "mark_unread",
+                    "draft_reply",
+                    "ask",
+                    "fix",
+                    "act",
+                    "approve",
+                    "dismiss",
+                    "do_it",
+                    "step_done",
+                    "step_undone"
+                ]
+                .contains(&k),
+                "{k}"
+            );
+            let st = s(a, "state");
+            assert!(
+                ["queued", "sent", "running", "needs_you", "done", "failed"].contains(&st),
+                "{st}"
+            );
+            states.insert(st);
+            if let Some(u) = a.get("link") {
+                assert!(u.as_str().unwrap().starts_with("https://"));
+            }
+        }
+        for want in ["running", "needs_you", "done", "failed", "queued"] {
+            assert!(states.contains(want), "{want}");
+        }
+    }
 }

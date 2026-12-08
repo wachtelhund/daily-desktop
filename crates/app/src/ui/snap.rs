@@ -276,6 +276,38 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "evidence-mail",
+            "Evidence: a matter's mail thread opened from its Sources chips (read-only, back to the matter)",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                let _ = a.update(Message::OpenEvidence(0, 0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+            }),
+        ),
+        (
+            "evidence-unresolved",
+            "Evidence without a local copy (a chat thread): open the original",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                // Harbor Street grid matter, its Discord source.
+                let mi = a
+                    .snap
+                    .matters
+                    .iter()
+                    .position(|m| m.id == "m-harbor-depot-grid")
+                    .unwrap_or(0);
+                let si = a.snap.matters[mi]
+                    .sources
+                    .iter()
+                    .position(|s| s.kind == daily_core::matters::MatterSourceType::Discord)
+                    .unwrap_or(0);
+                let _ = a.update(Message::OpenEvidence(mi as u32, si as u32));
+            }),
+        ),
+        (
             "mail",
             "Mail, nothing selected",
             with(demo_app(demo::snapshot()), |a| a.page = Page::Mail),
@@ -432,6 +464,33 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             with(demo_app(demo::snapshot()), |a| {
                 let _ = a.open_palette();
                 let _ = a.update(Message::PaletteQuery("roadmap".into()));
+            }),
+        ),
+        (
+            "activity-fixtures",
+            "Activity tray over Ongoing: running, needs you, queued, done and failed requests",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                // The tray measures age against the wall clock: keep the
+                // fixtures' ages (seconds to minutes) relative to now.
+                let by = chrono::Utc::now() - demo::now().with_timezone(&chrono::Utc);
+                let entries = demo::activity()
+                    .into_iter()
+                    .map(|mut e| {
+                        e.created_at += by;
+                        e.finished_at = e.finished_at.map(|t| t + by);
+                        e
+                    })
+                    .collect();
+                a.tray.load(entries, a.clock.now);
+                let _ = super::update(a, Message::Navigate(Page::Activity));
+            }),
+        ),
+        (
+            "palette-matters",
+            "Command palette, empty query: ongoing matters first",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.open_palette();
             }),
         ),
         (

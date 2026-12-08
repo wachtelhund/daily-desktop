@@ -49,6 +49,8 @@ impl Press {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Go {
     Ongoing,
+    Activity,
+    /// "Do next" (the v0.3.0 home).
     Overview,
     Mail,
     Calendar,
@@ -122,6 +124,7 @@ impl Shortcuts {
         if waiting {
             return match p.key {
                 K::Char('o') => Some(Action::Go(Go::Ongoing)),
+                K::Char('y') => Some(Action::Go(Go::Activity)),
                 K::Char('d') => Some(Action::Go(Go::Overview)),
                 K::Char('m') => Some(Action::Go(Go::Mail)),
                 K::Char('k') => Some(Action::Go(Go::Calendar)),

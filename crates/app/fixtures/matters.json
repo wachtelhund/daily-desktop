@@ -1,0 +1,193 @@
+{
+  "schema": "v1",
+  "source": "agent",
+  "mode": "replace",
+  "generated_at": "2026-12-08T07:55:00Z",
+  "items": [
+    {
+      "id": "m-northwind-pilot-contract",
+      "title": "Northwind pilot contract: final redlines",
+      "status": "Legal is waiting on your call on clause 7.2 (data retention) before they send it back.",
+      "state": "blocked",
+      "priority": 1,
+      "phase": "Contract",
+      "progress": 0.8,
+      "blocking": "Your decision on 90-day telemetry retention",
+      "next_steps": [
+        { "id": "s1", "text": "Decide on 90-day retention for raw telemetry", "done": false },
+        { "id": "s2", "text": "Reply to Maya with the decision and the annex B sign-off", "done": false, "do_it": true },
+        { "id": "s3", "text": "Countersign on Monday", "done": false }
+      ],
+      "do_it": {
+        "label": "Do it for me",
+        "preview": "Reply to Maya Chen: keep 90-day retention, deletion on request within 30 days, annex B approved. You approve the text before it is sent."
+      },
+      "due": "2026-12-11",
+      "updated_at": "2026-12-08T07:23:00Z",
+      "sources": [
+        { "type": "thread", "ref": "demo-thread-0", "label": "Pilot contract: final redlines", "url": "https://mail.example.com/t/pilot-redlines" },
+        { "type": "doc", "ref": "contract-v7", "label": "Contract draft v7", "url": "https://docs.example.com/d/northwind-pilot-v7" },
+        { "type": "event", "ref": "demo-event-2", "label": "Pilot kickoff, Tue 10:30" },
+        { "type": "arc", "ref": "projects/northwind-pilot", "label": "Northwind pilot (Arc)", "url": "https://arc.example.com/projects/northwind-pilot" }
+      ],
+      "tags": ["sales", "legal"]
+    },
+    {
+      "id": "m-harbor-depot-grid",
+      "title": "Harbor Street bus depot: grid connection",
+      "status": "Application is with the grid operator; they asked for an updated single-line diagram.",
+      "state": "waiting",
+      "priority": 2,
+      "phase": "Grid application",
+      "progress": 0.55,
+      "waiting_on": "Westbrook Grid (DSO)",
+      "next_steps": [
+        { "id": "s1", "text": "Send the updated single-line diagram to Westbrook Grid", "done": false, "do_it": true },
+        { "id": "s2", "text": "Confirm the 1.2 MW connection capacity with the depot owner", "done": false },
+        { "id": "s3", "text": "Book the site visit for the transformer survey", "done": true }
+      ],
+      "do_it": {
+        "label": "Do it for me",
+        "preview": "Email Westbrook Grid the single-line diagram rev C from the site folder and ask for a decision date."
+      },
+      "due": "2026-12-18",
+      "updated_at": "2026-12-08T06:40:00Z",
+      "sources": [
+        { "type": "thread", "ref": "grid-app-1182", "label": "Westbrook Grid: application 1182" },
+        { "type": "arc", "ref": "site-harbor-street", "label": "Harbor Street depot", "url": "https://arc.example.com/sites/harbor-street" },
+        { "type": "doc", "ref": "sld-rev-c", "label": "Single-line diagram rev C", "url": "https://docs.example.com/d/harbor-sld-rev-c" },
+        { "type": "discord", "ref": "#grid-connections", "label": "#grid-connections thread" },
+        { "type": "event", "ref": "evt-site-visit", "label": "Site visit, Thu 14:00" }
+      ],
+      "tags": ["bess", "grid"]
+    },
+    {
+      "id": "m-app-release-2-4",
+      "title": "Mobile app 2.4 release",
+      "status": "Store review rejected the build: the account deletion link is missing from settings.",
+      "state": "blocked",
+      "priority": 3,
+      "phase": "Store review",
+      "progress": 0.9,
+      "blocking": "App Store review: missing in-app account deletion link",
+      "next_steps": [
+        { "id": "s1", "text": "Review and merge the account deletion PR", "done": false },
+        { "id": "s2", "text": "Resubmit build 2.4 (412) for review", "done": false, "do_it": true },
+        { "id": "s3", "text": "Tell support the release moves to next week", "done": false, "do_it": true }
+      ],
+      "do_it": {
+        "label": "Do it for me",
+        "preview": "After the PR is merged: start the release pipeline, resubmit build 412 and post the new date in #releases."
+      },
+      "updated_at": "2026-12-08T05:10:00Z",
+      "sources": [
+        { "type": "pr", "ref": "example/app#412", "label": "Add account deletion to settings", "url": "https://github.com/example/app/pull/412" },
+        { "type": "issue", "ref": "example/app#398", "label": "Store review rejection 2.4", "url": "https://github.com/example/app/issues/398" },
+        { "type": "mail", "ref": "store-review-2-4", "label": "App review: guideline 5.1.1" },
+        { "type": "discord", "ref": "#releases", "label": "#releases" }
+      ],
+      "tags": ["app"]
+    },
+    {
+      "id": "m-quote-fjordline",
+      "title": "Quote to Fjordline Properties: storage for three sites",
+      "status": "Quote is drafted; it needs your price check before it goes out.",
+      "state": "active",
+      "priority": 4,
+      "phase": "Quote",
+      "progress": 0.6,
+      "next_steps": [
+        { "id": "s1", "text": "Check the per-site price against the October deal", "done": false },
+        { "id": "s2", "text": "Send the quote with a short cover note", "done": false, "do_it": true }
+      ],
+      "do_it": {
+        "label": "Do it for me",
+        "preview": "Send the quote PDF to Oliver Grant at Fjordline Properties with a three-line cover note; you approve the mail first."
+      },
+      "due": "2026-12-10",
+      "updated_at": "2026-12-07T16:20:00Z",
+      "sources": [
+        { "type": "doc", "ref": "quote-fjordline-v2", "label": "Quote v2 (PDF)", "url": "https://docs.example.com/d/quote-fjordline-v2" },
+        { "type": "thread", "ref": "fjordline-rfq", "label": "Fjordline: request for quote" },
+        { "type": "arc", "ref": "proj-fjordline", "label": "Fjordline storage project", "url": "https://arc.example.com/projects/fjordline" }
+      ],
+      "tags": ["sales", "bess"]
+    },
+    {
+      "id": "m-invoice-4471-dispute",
+      "title": "Invoice #4471 dispute with Contoso Hosting",
+      "status": "We disputed 3 duplicate line items; Contoso billing has not answered in 6 days.",
+      "state": "waiting",
+      "priority": 5,
+      "waiting_on": "Contoso Hosting billing",
+      "next_steps": [
+        { "id": "s1", "text": "Send a reminder with the duplicate lines highlighted", "done": false, "do_it": true },
+        { "id": "s2", "text": "Hold payment until the credit note arrives", "done": true }
+      ],
+      "do_it": {
+        "label": "Do it for me",
+        "preview": "Reply on the billing thread with the three duplicate lines and ask for a credit note by Friday."
+      },
+      "updated_at": "2026-12-07T09:05:00Z",
+      "sources": [
+        { "type": "mail", "ref": "demo-mail-2", "label": "Invoice #4471 overdue" },
+        { "type": "doc", "ref": "inv-4471", "label": "Invoice #4471 (PDF)" },
+        { "type": "other", "ref": "ledger", "label": "Ledger: November hosting" }
+      ],
+      "tags": ["finance"]
+    },
+    {
+      "id": "m-firmware-3-1-rollout",
+      "title": "Battery firmware 3.1 rollout",
+      "status": "9 of 12 sites updated; the remaining 3 update tonight during the low-price window.",
+      "state": "active",
+      "priority": 6,
+      "phase": "Rollout",
+      "progress": 0.75,
+      "next_steps": [
+        { "id": "s1", "text": "Check tomorrow's rollout report", "done": false }
+      ],
+      "updated_at": "2026-12-08T07:50:00Z",
+      "sources": [
+        { "type": "pr", "ref": "example/firmware#88", "label": "Release 3.1", "url": "https://github.com/example/firmware/pull/88" },
+        { "type": "arc", "ref": "fleet", "label": "Fleet: 12 sites", "url": "https://arc.example.com/fleet" },
+        { "type": "discord", "ref": "#ops", "label": "#ops rollout log" }
+      ],
+      "tags": ["bess", "ops"]
+    },
+    {
+      "id": "m-hiring-rust-engineer",
+      "title": "Hiring: senior Rust engineer",
+      "status": "Offer sent to the final candidate; they answer by Thursday.",
+      "state": "waiting",
+      "priority": 7,
+      "phase": "Offer",
+      "progress": 0.85,
+      "waiting_on": "Candidate (answer by Thursday)",
+      "next_steps": [
+        { "id": "s1", "text": "Prepare onboarding if they accept", "done": false, "do_it": true }
+      ],
+      "due": "2026-12-10",
+      "updated_at": "2026-12-07T13:30:00Z",
+      "sources": [
+        { "type": "thread", "ref": "demo-thread-3", "label": "Offer letter: senior Rust engineer" },
+        { "type": "doc", "ref": "offer-letter", "label": "Offer letter (signed by us)" }
+      ],
+      "tags": ["hiring"]
+    },
+    {
+      "id": "m-q1-roadmap-review",
+      "title": "Q1 roadmap review",
+      "status": "Done: the roadmap is agreed and the sync engine moved to Q2.",
+      "state": "done",
+      "priority": 8,
+      "progress": 1.0,
+      "updated_at": "2026-12-08T05:30:00Z",
+      "sources": [
+        { "type": "thread", "ref": "demo-thread-1", "label": "Re: Q1 roadmap review" },
+        { "type": "doc", "ref": "roadmap-q1", "label": "Q1 roadmap", "url": "https://docs.example.com/d/roadmap-q1" }
+      ],
+      "tags": ["planning"]
+    }
+  ]
+}

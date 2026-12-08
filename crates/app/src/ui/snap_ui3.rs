@@ -666,6 +666,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             with(base(), |a| {
                 a.agent_name = Some("Master Chief".into());
                 a.snap.matters = vec![matter()];
+                a.rebuild();
                 let _ = a.update(Message::DoIt(0, Some(1)));
                 a.fixes.list[0].since -= std::time::Duration::from_secs(9);
             }),

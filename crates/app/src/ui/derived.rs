@@ -130,6 +130,8 @@ pub struct Kpis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
+    /// The agent's matters: listed first.
+    Matters,
     GoTo,
     Actions,
     Mail,
@@ -141,6 +143,7 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Matters => "ONGOING",
             Self::GoTo => "GO TO",
             Self::Actions => "ACTIONS",
             Self::Mail => "MAIL",
@@ -165,6 +168,10 @@ pub enum Target {
     Issue(u32),
     /// An Arc project/site (index into `snap.arc`): opens it in the browser.
     Arc(u32),
+    /// The raw item lists (mail first), for debugging what the agent sees.
+    RawSources,
+    /// A matter (index into `snap.matters`): opens it on Ongoing.
+    Matter(u32),
 }
 
 pub struct Entry {
@@ -631,9 +638,33 @@ impl Derived {
         };
 
         let mut palette = Vec::with_capacity(
-            8 + snap.mail.len() + snap.events.len() + snap.pull_requests.len() + snap.issues.len(),
+            8 + snap.matters.len()
+                + snap.mail.len()
+                + snap.events.len()
+                + snap.pull_requests.len()
+                + snap.issues.len(),
         );
-        for p in Page::ALL {
+        // Matters first: what the agent is working on comes before the raw sources.
+        let now_utc = now.with_timezone(&chrono::Utc);
+        for (i, m) in snap.matters.iter().enumerate() {
+            if !m.visible_at(now_utc) {
+                continue;
+            }
+            let state = match m.state {
+                daily_core::matters::MatterState::Active => "Active",
+                daily_core::matters::MatterState::Waiting => "Waiting",
+                daily_core::matters::MatterState::Blocked => "Blocked",
+                daily_core::matters::MatterState::Done => "Done",
+            };
+            palette.push(Entry::new(
+                Target::Matter(i as u32),
+                Group::Matters,
+                crate::ui::pages::dec(&m.title).into_owned(),
+                format!("{state} · {}", crate::ui::pages::dec(&m.status)),
+                "",
+            ));
+        }
+        for p in Page::NAV {
             palette.push(Entry::new(
                 Target::Page(p),
                 Group::GoTo,
@@ -642,6 +673,13 @@ impl Derived {
                 p.shortcut(),
             ));
         }
+        palette.push(Entry::new(
+            Target::RawSources,
+            Group::Actions,
+            "Open raw sources (debug)".to_owned(),
+            "the plain mail, calendar, GitHub and Arc lists behind your matters".to_owned(),
+            "",
+        ));
         palette.push(Entry::new(
             Target::Refresh,
             Group::Actions,
@@ -790,7 +828,8 @@ impl Derived {
                 .filter(|(_, e)| {
                     let n = per_group.entry(e.group).or_default();
                     *n += 1;
-                    matches!(e.group, Group::GoTo | Group::Actions) || *n <= 3
+                    let cap = if e.group == Group::Matters { 5 } else { 3 };
+                    matches!(e.group, Group::GoTo | Group::Actions) || *n <= cap
                 })
                 .map(|(i, _)| i as u32)
                 .collect();
@@ -806,7 +845,11 @@ impl Derived {
             .filter_map(|(i, e)| {
                 let t = super::fuzzy::score(&q, &e.title).map(|s| s + 30);
                 let sub = super::fuzzy::score(&q, &e.sub);
-                t.max(sub).filter(|&s| s >= min).map(|s| (i as u32, s))
+                // Matters win ties with the raw items they abstract.
+                let boost = if e.group == Group::Matters { 15 } else { 0 };
+                t.max(sub)
+                    .filter(|&s| s >= min)
+                    .map(|s| (i as u32, s + boost))
             })
             .collect();
         hits.sort_by_key(|&(i, s)| (std::cmp::Reverse(s), i));
@@ -931,15 +974,23 @@ mod tests {
         let now = fixtures::now().with_timezone(&Local);
         let d = Derived::build(&snap, now, monday_of(now.date_naive()));
         let empty = d.search("");
-        assert!(empty.len() >= Page::ALL.len() + 2);
+        assert!(empty.len() >= Page::NAV.len() + 2);
         let hits = d.search("contract");
         assert_eq!(d.palette[hits[0] as usize].target, Target::Mail(0));
-        let hits = d.search("cal");
+        let hits = d.search("sett");
         assert_eq!(
             d.palette[hits[0] as usize].target,
-            Target::Page(Page::Calendar),
+            Target::Page(Page::Settings),
             "title-prefix match first"
         );
+        // Raw lists are no destination; only the debug command reaches them.
+        assert!(
+            !d.palette
+                .iter()
+                .any(|e| e.target == Target::Page(Page::Calendar))
+        );
+        let hits = d.search("raw sources");
+        assert_eq!(d.palette[hits[0] as usize].target, Target::RawSources);
         assert!(
             d.search("example/daily 42")
                 .iter()
