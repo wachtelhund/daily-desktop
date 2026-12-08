@@ -1681,6 +1681,38 @@ pub fn preview(_: &Theme) -> container::Style {
     }
 }
 
+/// The activity pill in the top bar, tinted by the most urgent state.
+pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(alpha(
+                c,
+                if hovered { 0.20 } else { 0.10 },
+            ))),
+            text_color: color::TEXT,
+            border: border(alpha(c, 0.55), radius::PILL),
+            shadow: if hovered {
+                glow(c, glow::ALPHA * 0.6)
+            } else {
+                Shadow::default()
+            },
+            snap: true,
+        }
+    }
+}
+
+/// Unseen-count badge on the activity pill.
+pub fn activity_badge(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::MAGENTA)),
+        border: border(color::MAGENTA, radius::PILL),
+        shadow: glow(color::MAGENTA, glow::ALPHA),
+        text_color: Some(color::TEXT_ON_ACCENT),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

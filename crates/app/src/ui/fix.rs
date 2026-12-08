@@ -187,6 +187,8 @@ impl Outgoing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     pub request_id: String,
+    /// The agent is still on it (pending/running).
+    pub working: bool,
     pub failed: Option<String>,
     pub summary: Option<String>,
     pub actions: Vec<Action>,
@@ -205,6 +207,7 @@ impl From<&daily_core::AgentResult> for Update {
         };
         Update {
             request_id: r.request_id.clone(),
+            working: !r.status.is_final(),
             failed,
             summary,
             actions,
@@ -351,8 +354,9 @@ impl Fixes {
                 }
             }
             State::Dismissed => {}
-            // Still working (pending/running without a proposal yet).
-            _ if u.actions.is_empty() && u.summary.is_none() => {}
+            // Still working (pending/running without a proposal yet; a
+            // progress line alone does not make a proposal).
+            _ if u.actions.is_empty() && (u.summary.is_none() || u.working) => {}
             _ => {
                 f.state = State::Proposal {
                     summary: u.summary.unwrap_or_default(),
@@ -1082,6 +1086,7 @@ mod tests {
         };
         assert!(fx.apply(Update {
             request_id: request_id.clone(),
+            working: false,
             failed: None,
             summary: Some("Two things".into()),
             actions: vec![
@@ -1170,6 +1175,7 @@ mod tests {
         done.link = Some("https://example.invalid/pr/1".into());
         fx.apply(Update {
             request_id: rid,
+            working: false,
             failed: None,
             summary: None,
             actions: vec![done, act("a2", ActionStatus::Proposed)],
@@ -1188,6 +1194,7 @@ mod tests {
         let mut fx = Fixes::default();
         assert!(!fx.apply(Update {
             request_id: "nope".into(),
+            working: false,
             failed: None,
             summary: None,
             actions: vec![],
@@ -1198,6 +1205,7 @@ mod tests {
         };
         fx.apply(Update {
             request_id,
+            working: false,
             failed: Some("timeout".into()),
             summary: None,
             actions: vec![],
