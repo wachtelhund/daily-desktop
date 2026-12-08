@@ -152,6 +152,13 @@ Daily never tries to bypass TCC. When a permission is missing, the source report
 | (none) | github, ai | n/a | `gh` and `claude` are already signed in; Daily never touches their credentials. |
 | (none) | updater | n/a | Public HTTPS, no auth. |
 
+`scripts/bundle.sh` builds `dist/Daily.app` from the release binary with `packaging/Info.plist.in` (the usage
+strings TCC needs before it will show a prompt) and an ad-hoc signature; `scripts/release.sh` should reuse it.
+The calendar crate's `build.rs` embeds the same plist in its examples (`-sectcreate __TEXT __info_plist`).
+Calendar access is requested in the background by the first sync that finds it undetermined; the sync never
+waits for the answer. `EventBackend::subscribe` fires on `EKEventStoreChangedNotification` (also sent when
+access is granted), so the runtime can queue a calendar sync on change.
+
 ## Performance budget
 
 - **Cold start: under 150 ms to the first frame** (process start → first `view`). Measure it with

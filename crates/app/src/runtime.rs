@@ -445,10 +445,14 @@ mod tests {
     }
 
     #[test]
-    fn failing_source_reports_error_state() {
+    fn denied_calendar_reports_needs_permission() {
         let mut store = Store::open_in_memory().unwrap();
         set_source(&store, SourceKind::Calendar, true).unwrap();
-        let src = Sources::new(false); // EventKit stub -> NotConfigured
+        // Never touch the real calendar in tests: an in-memory store that denies access.
+        let mut src = Sources::new(true);
+        src.calendar = Box::new(daily_calendar::MemoryCalendar::new(
+            daily_calendar::Access::Denied,
+        ));
         sync_once(
             &mut store,
             &src,
@@ -462,7 +466,12 @@ mod tests {
             .into_iter()
             .find(|s| s.kind == SourceKind::Calendar)
             .unwrap();
-        assert!(matches!(cal.state, SourceState::Error { .. }));
+        assert_eq!(
+            cal.state,
+            SourceState::NeedsPermission {
+                permission: daily_core::Permission::Calendar
+            }
+        );
     }
 
     #[test]
