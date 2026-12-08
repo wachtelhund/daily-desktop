@@ -258,10 +258,13 @@ impl Updater {
 
     /// Swap the staged bundle in and hand over to the watchdog.
     fn apply(&self, staged: &Staged) -> Result<()> {
-        install::swap(&self.cfg, staged, &self.current)?;
-        if health::spawn_watchdog(&self.cfg, &staged.version).is_err() {
+        // The install path changes for the Daily.app → Nod.app rename.
+        let cfg = self
+            .cfg
+            .retarget(install::swap(&self.cfg, staged, &self.current)?);
+        if health::spawn_watchdog(&cfg, &staged.version).is_err() {
             // No previous bundle to watch from: start the new one directly.
-            health::launch(&self.cfg.install_path)?;
+            health::launch(&cfg.install_path)?;
         }
         Ok(())
     }
@@ -269,13 +272,18 @@ impl Updater {
     /// The app's background loop. Call after the first frame is up.
     /// `exit` is called after a relaunch was started and must end the process.
     pub fn run(
-        &self,
+        &mut self,
         rx: &Receiver<Action>,
         emit: &dyn Fn(UpdateState),
         idle: &dyn Fn() -> bool,
         exit: &dyn Fn(),
     ) {
         let _ = health::mark_healthy(&self.cfg, &self.current);
+        // Installed into Daily.app by a 0.4.x updater: now that this version
+        // is healthy, become Nod.app (Daily.app stays as a symlink).
+        if let Ok(Some(cfg)) = install::migrate_legacy_install(&self.cfg) {
+            self.cfg = cfg;
+        }
         // Remember the last state shown, so a transient error can restore it.
         let shown = RefCell::new(UpdateState::Idle);
         let emit = |s: UpdateState| {
@@ -385,7 +393,7 @@ mod tests {
     #[test]
     fn worker_stages_then_reports_ready() {
         let base = tmpdir("worker");
-        let u = updater(&base, "0.0.1");
+        let mut u = updater(&base, "0.0.1");
         make_bundle(&u.cfg.install_path, "0.0.1", BUNDLE_ID);
         make_release(&base.join("releases"), "0.0.2");
         let seen = Mutex::new(Vec::new());
@@ -458,7 +466,7 @@ mod tests {
     #[test]
     fn up_to_date_when_no_newer_release() {
         let base = tmpdir("uptodate");
-        let u = updater(&base, "0.0.2");
+        let mut u = updater(&base, "0.0.2");
         make_release(&base.join("releases"), "0.0.2");
         let seen = Mutex::new(Vec::new());
         let (tx, rx) = channel();
@@ -601,7 +609,7 @@ mod tests {
     #[test]
     fn recent_success_skips_launch_check_but_not_manual() {
         let base = tmpdir("recent");
-        let u = updater(&base, "0.0.1");
+        let mut u = updater(&base, "0.0.1");
         make_release(&base.join("releases"), "0.0.2");
         assert!(u.check(false).unwrap().is_some());
         assert!(u.secs_until_due() >= CHECK_INTERVAL.as_secs());

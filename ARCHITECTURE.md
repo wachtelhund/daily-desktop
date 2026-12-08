@@ -429,7 +429,7 @@ Daily never tries to bypass TCC. When a permission is missing, the source report
 | (none) | github, ai | n/a | `gh` and `claude` are already signed in; Daily never touches their credentials. |
 | (none) | updater | n/a | Public HTTPS, no auth. |
 
-`scripts/bundle.sh` builds `dist/Daily.app` from the release binary with `packaging/Info.plist.in` (the usage
+`scripts/bundle.sh` builds `dist/Nod.app` from the release binary with `packaging/Info.plist.in` (the usage
 strings TCC needs before it will show a prompt) and an ad-hoc signature; `scripts/release.sh` should reuse it.
 The calendar crate's `build.rs` embeds the same plist in its examples (`-sectcreate __TEXT __info_plist`).
 Calendar access is requested in the background by the first sync that finds it undetermined; the sync never
@@ -558,18 +558,28 @@ screen headlessly to `snap/` (see `ui/snap.rs`).
 
 ## Self-update (milestone 1)
 
-Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sources/verify, `local.rs`,
-`install.rs`, `health.rs`, `worker.rs`) and `scripts/{bundle,release,update-e2e}.sh`.
+Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sources/verify, `github.rs`,
+`local.rs`, `install.rs`, `health.rs`, `worker.rs`) and `scripts/{bundle,release,update-e2e}.sh`.
 
 - **Bundle**: `scripts/bundle.sh [--out DIR] [--no-build] [--version X]` builds the binary and writes
-  `Daily.app` from `packaging/Info.plist.in` (bundle id `dev.wachtelhund.daily`, which the updater requires;
+  `Nod.app` from `packaging/Info.plist.in` (name Nod, executable `nod`, bundle id `dev.wachtelhund.nod`;
   version from Cargo or `DAILY_BUILD_VERSION`; Calendar/Apple Events usage descriptions), then signs it ad
-  hoc (`codesign -s -`). Other agents add Info.plist keys to the template only.
+  hoc (`codesign -s -`). `Contents/MacOS/daily` is a signed copy of `nod` (routines still call
+  `…/Daily.app/Contents/MacOS/daily`; the 0.4.x updater requires a regular file there). Other agents add
+  Info.plist keys to the template only.
 - **Releases**: `scripts/release.sh <version>` bumps nothing: the version must equal the Cargo workspace
-  version (or be passed explicitly as `DAILY_BUILD_VERSION`, which is compiled in). It bundles, zips with
-  `ditto` to `dist/Daily-<ver>-aarch64.zip`, writes `….zip.sha256`, signs with minisign when
-  `DAILY_MINISIGN_KEY` points at a key kept outside the repo, and prints the `gh release create` command for
-  the operator.
+  version (or be passed explicitly as `DAILY_BUILD_VERSION`, which is compiled in). One build, two zips
+  (both contain `Nod.app`): `Nod-<ver>-aarch64.zip` (id `dev.wachtelhund.nod`, for v0.5.0+ updaters) and
+  `Daily-<ver>-aarch64.zip` (legacy id `dev.wachtelhund.daily`: the only name and id the installed 0.4.x
+  updater accepts), each with `.sha256` and, with `DAILY_MINISIGN_KEY`, `.minisig`. It prints the
+  `gh release create` command for the operator. The repo stays `wachtelhund/daily-desktop`.
+- **Daily → Nod (v0.5.0)**: the 0.4.x updater installs the `Daily-<ver>` asset by renaming the staged
+  `Nod.app` to `~/Applications/Daily.app`, then its watchdog launches it. Once Nod is healthy it moves
+  itself: `Daily.app` → `Nod.app`, `Daily.app.previous` → `Nod.app.previous`, and `Daily.app` becomes a
+  symlink to `Nod.app` (`migrate_legacy_install`; never clobbers an existing `Nod.app`). A v0.5.0+ updater
+  whose target is still a real `Daily.app` does the same in one swap: the new bundle lands as `Nod.app`, the
+  old one becomes `Nod.app.previous`, `Daily.app` becomes the symlink. Both bundle ids and both executable
+  names are accepted; rollback swaps `Nod.app` and `Nod.app.previous` (the `Daily.app` link follows).
 - **Check**: the `daily-update` thread starts after the first frame and writes the health marker. It does
   **not** use the REST API (its unauthenticated limit of 60 requests/hour/IP was exhausted). Instead it
   requests `https://github.com/<repo>/releases/latest` without following redirects and reads the tag from
@@ -581,35 +591,37 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
 - **Pacing** (`update-state.json`, survives restarts): automatic checks at most every 30 min (+ up to 10 %
   jitter); a launch within that window skips its check. 403/429/5xx/network errors are transient: never
   shown as a failure (the indicator keeps its previous state), exponential backoff from 30 min to 12 h with
-  jitter, never shorter than `Retry-After`. A manual `daily update check` runs at once unless a backoff is
+  jitter, never shorter than `Retry-After`. A manual `nod update check` runs at once unless a backoff is
   active (then it reports `deferred`).
 - **Stage**: when the build runs from an installed bundle (or `DAILY_INSTALL_PATH` is set) a newer release is
   downloaded to `<data>/updates/<ver>/`, verified (SHA256; minisign required when the build has
-  `DAILY_UPDATE_PUBKEY`), unpacked with `ditto` to `.Daily.app.staged/` next to the install, and checked
+  `DAILY_UPDATE_PUBKEY`), unpacked with `ditto` to `.Nod.app.staged/` next to the install, and checked
   (one `.app`, no symlinks, bundle id, version = release). State `ready`; nothing in the install changed. A
   `cargo run` build only reports `available`.
-- **Install** ("Starta om" or `daily update install`): rename `Daily.app` → `Daily.app.previous`, staged →
-  `Daily.app` (same directory, so atomic; the first rename is undone if the second fails). The install is
+- **Install** ("Starta om" or `nod update install`): rename `Nod.app` → `Nod.app.previous`, staged →
+  `Nod.app` (same directory, so atomic; the first rename is undone if the second fails). The install is
   recorded as pending in `<data>/update-state.json`. The previous binary is started detached as the
-  **watchdog** (`daily __update-watchdog`), the app exits, the watchdog launches the new bundle with `open -n`
+  **watchdog** (`nod __update-watchdog`), the app exits, the watchdog launches the new bundle with `open -n`
   and waits `HEALTH_GRACE` (20 s, `DAILY_HEALTH_GRACE_SECS`) for `healthy-version` = new version.
-- **Rollback**: no marker in time → the watchdog stops the new process, swaps `Daily.app` and
-  `Daily.app.previous` back and launches the restored version. A **startup guard** (first thing on every GUI
+- **Rollback**: no marker in time → the watchdog stops the new process, swaps `Nod.app` and
+  `Nod.app.previous` back and launches the restored version. A **startup guard** (first thing on every GUI
   launch, one small file) rolls back a pending version that starts more than 3 times without getting healthy.
-  `daily update rollback` does the same swap on demand. Both versions are always kept.
+  `nod update rollback` does the same swap on demand. Both versions are always kept.
 - **Install location**: `DAILY_INSTALL_PATH`, else the bundle the binary runs from, else
-  `~/Applications/Daily.app`. Auto-restart into a staged update after 10 idle minutes only with
+  `~/Applications/Nod.app` (a symlinked path such as `Daily.app` resolves to its target). Auto-restart into a staged update after 10 idle minutes only with
   `DAILY_UPDATE_AUTO_RESTART=1`.
 - **UI**: `Bus::Update(UpdateState)` (`checking`, `up_to_date`, `available`, `downloading`, `ready`,
   `installing`, `rolled_back`, `failed`). The header pill shows "Ny version vX" / "Uppdatering redo vX" with
   "Starta om".
-- **Control**: `daily update check|install|status|rollback` talks to the running app; with no app listening
+- **Control**: `nod update check|install|status|rollback` talks to the running app; with no app listening
   it works directly (install/rollback without relaunch). `status` includes installed/previous versions,
   pending install, health marker and skipped version.
 - **Tests / e2e**: unit tests use fabricated bundles in temp dirs (version compare, checksum failure, bundle
-  checks, swap, rollback, watchdog without marker, crash loop). `scripts/update-e2e.sh [--fast] [--gui]`
-  builds v0.0.1 and v0.0.2 and runs the whole flow against a local release directory in a temp dir;
-  `--gui` also lets a running v0.0.1 update itself to a healthy v0.0.2.
+  checks, swap, rollback, watchdog without marker, crash loop, Daily → Nod swap and self-move).
+  `scripts/update-e2e.sh [--fast] [--gui]` builds 0.0.1 and 0.0.2 and runs the whole flow against a local
+  release directory in a temp dir; `--gui` also lets a running 0.0.1 update itself to a healthy 0.0.2.
+  `--rename [--from-ref REF]` builds the pre-rename app from REF as Daily.app 0.4.1 and lets its own
+  updater install Nod 0.5.0 (with `--gui`: through to the self-move and the `Daily.app` symlink).
 - **Acceptance** (operator): on the mini, release v0.0.1, install it, publish v0.0.2, and confirm that v0.0.1
   updates itself to v0.0.2.
 
