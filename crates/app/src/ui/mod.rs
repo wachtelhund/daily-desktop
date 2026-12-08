@@ -22,6 +22,7 @@ mod fuzzy;
 mod github;
 mod horizon;
 mod keys;
+mod notify_ui;
 mod overview;
 mod page;
 mod pages;
@@ -333,6 +334,8 @@ pub enum Message {
     Frame(Instant),
     /// Window focus changed (ambient motion pauses when unfocused).
     Focus(bool),
+    /// Desktop notifications: dock badge change or a banner click (dd-gh).
+    Notify(crate::notify::UiEvent),
 
     Select(Sel),
     /// Click on a Do-next row (index into `derived.do_next`).
@@ -1225,7 +1228,11 @@ impl App {
                     return bench::anim_frame(self, t);
                 }
             }
-            Message::Focus(f) => self.clock.focused = f,
+            Message::Focus(f) => {
+                self.clock.focused = f;
+                crate::notify::set_app_active(f);
+            }
+            Message::Notify(ev) => return self.on_notify(ev),
             Message::Tick => {
                 let was_current = self.week_start == derived::monday_of(self.now.date_naive());
                 let was_today = self.cal_day == self.now.date_naive();
@@ -1570,6 +1577,7 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
             | Message::Drawn
             | Message::Frame(_)
             | Message::Focus(_)
+            | Message::Notify(crate::notify::UiEvent::Badge(_))
             | Message::BenchFrame(_)
             | Message::Handshake(_)
             | Message::AgentOpened(..)
@@ -1597,6 +1605,7 @@ fn subscription(app: &App) -> Subscription<Message> {
     let base = [
         Subscription::run(bus_stream),
         Subscription::run(clock_stream),
+        Subscription::run(notify_stream),
         iced::event::listen_with(on_event),
     ];
     if app.scroll_bench.is_some() {
@@ -1688,6 +1697,11 @@ fn bus_stream() -> impl iced::futures::Stream<Item = Message> {
             std::future::pending::<()>().await;
         },
     )
+}
+
+fn notify_stream() -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::StreamExt;
+    crate::notify::ui_stream().map(Message::Notify)
 }
 
 fn clock_stream() -> impl iced::futures::Stream<Item = Message> {

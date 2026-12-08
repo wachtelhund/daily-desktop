@@ -108,6 +108,7 @@ pub fn status_json(
         "update": update,
         // Resolved CLI paths (`null` = not found), as the sources see them.
         "tools": tools_json(),
+        "notifications": crate::notify::status_json(store).unwrap_or_default(),
     });
     crate::link::augment_status(&mut v, store, &sources, setup_complete);
     Ok(v)
@@ -197,6 +198,15 @@ pub fn start() -> Handles {
                 watch::run(store, &|e| {
                     let _ = bus.send(Bus::Sync(e));
                 });
+            }
+        });
+    }
+    // Desktop notifications + dock badge for agent requests (see crate::notify).
+    crate::notify::init(bench || fixtures_mode());
+    if !bench && !fixtures_mode() {
+        spawn("daily-notify", move || {
+            if let Ok(store) = Store::open(&daily_store::default_path()) {
+                crate::notify::run(store);
             }
         });
     }

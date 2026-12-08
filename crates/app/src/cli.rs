@@ -76,6 +76,11 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<AgentCmd>,
     },
+    /// Desktop notifications and the dock badge for agent requests: on, off or status.
+    Notifications {
+        #[arg(value_enum, default_value = "status")]
+        action: NotifyCmd,
+    },
     /// Serve the control tools as an MCP server over stdio.
     Mcp,
     /// Internal: the post-update watchdog, run from the previous bundle.
@@ -185,6 +190,13 @@ pub enum AgentCmd {
     Outbox,
     /// Send one signed test request to the webhook now (exit code 1 if it is not delivered).
     Test,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum NotifyCmd {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -503,6 +515,15 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
                 UpdateCmd::Rollback => UpdateAction::Rollback,
             };
             out(Kind::Other, dispatch(Request::Update { action })?)
+        }
+        Cmd::Notifications { action } => {
+            let store = open_store()?;
+            match action {
+                NotifyCmd::On => store.set_kv(daily_notify::SETTING_KEY, "on")?,
+                NotifyCmd::Off => store.set_kv(daily_notify::SETTING_KEY, "off")?,
+                NotifyCmd::Status => {}
+            }
+            out(Kind::Other, crate::notify::status_json(&store)?)
         }
         Cmd::Mcp => out(Kind::Other, Value::Null),
         Cmd::UpdateWatchdog { version, parent } => {

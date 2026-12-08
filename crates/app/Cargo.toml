@@ -20,6 +20,7 @@ daily-github.workspace = true
 daily-ai.workspace = true
 daily-agentlink.workspace = true
 daily-updater.workspace = true
+daily-notify.workspace = true
 iced.workspace = true
 iced_graphics.workspace = true
 clap.workspace = true
