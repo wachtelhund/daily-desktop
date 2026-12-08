@@ -3,6 +3,7 @@
 //! see [`cli`]. The CLI talks to a running app over the local unix socket; when the app is
 //! not running it works on the store directly.
 
+mod agent;
 mod cli;
 mod ingest;
 mod jobs;

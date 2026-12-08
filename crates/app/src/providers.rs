@@ -81,6 +81,29 @@ pub fn set_provider(store: &mut Store, kind: SourceKind, p: ProviderId) -> Resul
     Ok(true)
 }
 
+/// kv key of the Arc base URL allowed in pushed Arc links (local config, never in the repo).
+pub const ARC_BASE_KEY: &str = "arc.base_url";
+
+/// The configured Arc base URL (`https://host/`), if any.
+pub fn arc_base(store: &Store) -> Option<String> {
+    store.get_kv(ARC_BASE_KEY).ok().flatten()
+}
+
+/// Set the Arc base URL; a trailing `/` is added. Errors if it is not an https URL.
+pub fn set_arc_base(store: &Store, url: &str) -> Result<String> {
+    let mut u = url.trim().to_owned();
+    if !u.ends_with('/') {
+        u.push('/');
+    }
+    if !daily_agentlink::ingest::valid_arc_base(&u) {
+        return Err(daily_core::Error::Parse(
+            "the Arc base URL must look like https://<host>/".into(),
+        ));
+    }
+    store.set_kv(ARC_BASE_KEY, &u)?;
+    Ok(u)
+}
+
 /// What the last pushes did, kept per source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestStats {
@@ -112,11 +135,13 @@ pub fn put_stats(store: &Store, kind: SourceKind, s: &IngestStats) -> Result<()>
 
 /// Freshness of a pushed source: the item count, or `SetupNeeded` telling the agent what to do.
 pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Result<u32> {
-    let what = if kind == SourceKind::Mail {
-        "mail"
-    } else {
-        "calendar"
-    };
+    let what = kind.as_str();
+    if kind == SourceKind::Arc && arc_base(store).is_none() {
+        return Err(Error::SetupNeeded {
+            tool: ProviderId::AgentBridge.as_str().into(),
+            hint: "set the Arc base URL: `daily sources configure arc --base-url https://<arc host>/`, then push with `daily ingest arc --json <file>`".into(),
+        });
+    }
     let Some(s) = stats(store, kind) else {
         return Err(Error::SetupNeeded {
             tool: ProviderId::AgentBridge.as_str().into(),
@@ -126,7 +151,13 @@ pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Resu
         });
     };
     let age = now - s.last_ingest;
-    if age > stale_after() {
+    // Arc changes slowly: a daily push is enough.
+    let limit = if kind == SourceKind::Arc {
+        stale_after().max(chrono::Duration::hours(26))
+    } else {
+        stale_after()
+    };
+    if age > limit {
         return Err(Error::SetupNeeded {
             tool: ProviderId::AgentBridge.as_str().into(),
             hint: format!(
