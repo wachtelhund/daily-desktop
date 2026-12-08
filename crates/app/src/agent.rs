@@ -131,10 +131,12 @@ impl Request {
                 action_id,
                 edited_text,
             } => {
+                // `action` is filled in from the stored proposal by `request_in`.
                 b.approve = Some(webhook::Approve {
                     request_id,
                     action_id,
                     edited_text,
+                    action: None,
                 });
             }
             Self::Dismiss {
@@ -233,9 +235,24 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let title = title_for(store, &req);
     let mut body = req.body(id.clone());
     body.title = Some(title.clone());
+    if let Some(a) = body.approve.as_mut() {
+        a.action = stored_action(store, &a.request_id, &a.action_id);
+    }
+    push_body(store, &id, kind, body, title, now)?;
+    Ok(id)
+}
+
+fn push_body(
+    store: &Store,
+    id: &str,
+    kind: AgentKind,
+    body: RequestBody,
+    title: String,
+    now: DateTime<Utc>,
+) -> Result<()> {
     body.validate()?;
     store.outbox_push(&OutboxEntry {
-        request_id: id.clone(),
+        request_id: id.to_owned(),
         kind: kind.as_str().to_owned(),
         body: String::from_utf8(body.to_bytes()?).map_err(|e| Error::Parse(e.to_string()))?,
         created_at: now.timestamp(),
@@ -246,6 +263,86 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         title,
         seen_at: None,
     })?;
+    Ok(())
+}
+
+/// The full action object for `approve.action`: what the agent sent, verbatim (incl. `exec`,
+/// minus status/link/error). For results stored before Daily kept that, the typed fields;
+/// `None` (sent as `null`) when the proposal or action is unknown.
+pub fn stored_action(store: &Store, request_id: &str, action_id: &str) -> Option<Value> {
+    let a = stored_result(store, request_id)?
+        .proposal?
+        .actions
+        .into_iter()
+        .find(|a| a.action_id == action_id)?;
+    if let Some(w) = a.wire.as_ref().filter(|w| w.len() > 1) {
+        return Some(Value::Object(w.clone()));
+    }
+    let mut v = serde_json::to_value(&a).ok()?;
+    let o = v.as_object_mut()?;
+    for k in ["status", "link", "error", "error_code", "wire"] {
+        o.remove(k);
+    }
+    Some(v)
+}
+
+/// kv: `agent.retry.<old request id>` = the request that re-ran it.
+const RETRY_KEY: &str = "agent.retry.";
+
+/// The fix/act/do_it request behind `request_id` (itself, or the proposal an approve/dismiss
+/// was about).
+fn original_of(store: &Store, request_id: &str) -> Result<OutboxEntry> {
+    let e = store
+        .outbox_get(request_id)?
+        .ok_or_else(|| Error::Parse(format!("unknown request {request_id}")))?;
+    let kind = kind_of(&e).ok_or_else(|| Error::Parse("unknown request kind".into()))?;
+    if kind.proposes() {
+        return Ok(e);
+    }
+    let b: RequestBody = serde_json::from_str(&e.body)?;
+    let orig = b
+        .approve
+        .map(|a| a.request_id)
+        .or(b.dismiss.map(|d| d.request_id))
+        .ok_or_else(|| Error::Parse(format!("{} requests cannot be run again", kind.as_str())))?;
+    let o = store
+        .outbox_get(&orig)?
+        .ok_or_else(|| Error::Parse("the original request is no longer known".into()))?;
+    if kind_of(&o).is_some_and(AgentKind::proposes) {
+        Ok(o)
+    } else {
+        Err(Error::Parse(
+            "the original request cannot be run again".into(),
+        ))
+    }
+}
+
+/// "Run Fix again": re-send the ORIGINAL fix/act/do_it request behind `request_id` (an expired
+/// approve, or the proposal itself) with the same item/matter/prompt and a new request id.
+/// Returns the new request id; the activity list links old -> new (`retried_as`).
+pub fn retry_in(store: &Store, request_id: &str, now: DateTime<Utc>) -> Result<String> {
+    let orig = original_of(store, request_id)?;
+    let kind = kind_of(&orig).ok_or_else(|| Error::Parse("unknown request kind".into()))?;
+    let mut body: RequestBody = serde_json::from_str(&orig.body)?;
+    let id = webhook::new_request_id()?;
+    body.request_id = id.clone();
+    let title = if orig.title.is_empty() {
+        kind.as_str().replace('_', " ")
+    } else {
+        orig.title.clone()
+    };
+    body.title = Some(title.clone());
+    push_body(store, &id, kind, body, title, now)?;
+    for old in [request_id, orig.request_id.as_str()] {
+        store.set_kv(&format!("{RETRY_KEY}{old}"), &id)?;
+    }
+    Ok(id)
+}
+
+/// [`retry_in`] on the app's store; wakes the delivery worker.
+pub fn retry(request_id: &str) -> Result<String> {
+    let id = retry_in(&open()?, request_id, Utc::now())?;
+    wake();
     Ok(id)
 }
 
@@ -452,21 +549,69 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
     let since = now.timestamp() - 7 * 24 * 3600;
     let keep_from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
     let mut out = Vec::new();
-    for e in store.outbox_recent(since, 500)? {
+    let recent = store.outbox_recent(since, 500)?;
+    // new request id -> the request it re-ran (the original fix/act/do_it wins over an approve).
+    let mut retry_of: std::collections::HashMap<String, String> = Default::default();
+    for e in &recent {
+        if let Some(new) = store.get_kv(&format!("{RETRY_KEY}{}", e.request_id))?
+            && (kind_of(e).is_some_and(AgentKind::proposes) || !retry_of.contains_key(&new))
+        {
+            retry_of.insert(new, e.request_id.clone());
+        }
+    }
+    for e in recent {
         let Some(kind) = kind_of(&e) else { continue };
         if kind.is_bookkeeping() {
             continue;
         }
         let r = stored_result(store, &e.request_id);
-        let state = activity_state(&e, r.as_ref());
+        let body: Option<RequestBody> = serde_json::from_str(&e.body).ok();
+        // An approve the agent answered only through the proposal's action status.
+        let approved = body
+            .as_ref()
+            .and_then(|b| b.approve.as_ref())
+            .and_then(|a| {
+                stored_result(store, &a.request_id)?
+                    .proposal?
+                    .actions
+                    .into_iter()
+                    .find(|x| x.action_id == a.action_id)
+                    .map(|x| (x, a.request_id.clone()))
+            });
+        let mut state = activity_state(&e, r.as_ref());
+        let mut action_failed_at = None;
+        if r.is_none()
+            && let Some((x, orig)) = &approved
+            && e.delivered_at.is_some()
+        {
+            use daily_core::ActionStatus as A;
+            let at = stored_result(store, orig).map(|r| r.received_at);
+            match x.status {
+                A::Approved | A::Running | A::Sending => state = ActivityState::Running,
+                A::Done | A::Sent => {
+                    state = ActivityState::Done;
+                    action_failed_at = at;
+                }
+                A::Failed => {
+                    state = ActivityState::Failed;
+                    action_failed_at = at;
+                }
+                A::Proposed | A::Dismissed => {}
+            }
+        }
+        let expired = r.as_ref().is_some_and(|r| r.is_expired())
+            || approved.as_ref().is_some_and(|(x, _)| {
+                x.status == daily_core::ActionStatus::Failed
+                    && daily_core::is_expired_error(x.error_code.as_deref(), x.error.as_deref())
+            });
         let finished_at = r
             .as_ref()
             .filter(|_| state.is_finished() || state == ActivityState::NeedsYou)
-            .map(|r| r.received_at);
+            .map(|r| r.received_at)
+            .or(action_failed_at);
         if state.is_finished() && finished_at.is_some_and(|f| f < keep_from) {
             continue;
         }
-        let body: Option<RequestBody> = serde_json::from_str(&e.body).ok();
         let item = item_of(&e);
         let matter_id = r
             .as_ref()
@@ -520,6 +665,9 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
             matter_id,
             has_proposal: r.as_ref().is_some_and(|r| r.proposal.is_some()),
             seen,
+            expired,
+            retried_as: store.get_kv(&format!("{RETRY_KEY}{}", e.request_id))?,
+            retry_of: retry_of.remove(&e.request_id),
         });
     }
     Ok(out)
@@ -1335,7 +1483,7 @@ mod tests {
         let v: Value = serde_json::from_str(&e.body).unwrap();
         assert_eq!(
             v["approve"],
-            json!({"request_id": "fix-1", "action_id": "a1", "edited_text": "Hi Ada"})
+            json!({"request_id": "fix-1", "action_id": "a1", "edited_text": "Hi Ada", "action": null})
         );
         let r = request_in(
             &store,
@@ -1592,6 +1740,173 @@ mod tests {
             ActivityCounts::of(&activity_in(&store, Utc::now()).unwrap()).unseen,
             0
         );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn agent_push(store: &Store, items: Value, at: DateTime<Utc>) {
+        let b =
+            daily_agentlink::ingest::parse_agent(&json!({"schema": "v1", "items": items})).unwrap();
+        crate::ingest::apply_agent(store, b, at).unwrap();
+    }
+
+    #[test]
+    fn approve_carries_the_verbatim_action_and_expired_proposals_can_rerun() {
+        let d = temp_dir();
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        let t0 = Utc::now() - chrono::Duration::minutes(5);
+        let item = AgentItem {
+            kind: AgentItemType::Mail,
+            id: "mail-1".into(),
+        };
+        let fix = request_in(
+            &store,
+            Request::Fix {
+                item: item.clone(),
+                prompt: Some("sort out the delivery".into()),
+            },
+            t0,
+        )
+        .unwrap();
+        let action = json!({
+            "action_id": "a1",
+            "type": "reply_mail",
+            "title": "Reply with the date",
+            "preview": "Reply to the supplier: Thursday works.",
+            "editable_text": "Thursday works.",
+            "to": [{"name": "Sam Example", "email": "sam@example.invalid"}],
+            "subject": "Re: Delivery date?",
+            "exec": {"thread_id": "thr-9", "message_id": "msg-3",
+                     "arc": {"entity": "site", "id": "site-77", "note": {"text": "Booked", "tags": ["x"]}}}
+        });
+        let mut proposed = action.clone();
+        proposed["status"] = json!("proposed");
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                    "proposal": {"summary": "Reply", "actions": [proposed]}}]),
+            t0,
+        );
+        // A later status-only update keeps the stored action.
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                    "proposal": {"actions": [{"action_id": "a1", "status": "proposed", "link": "https://mail.example.invalid/t/9"}]}}]),
+            t0,
+        );
+        let approve = |action_id: &str| {
+            request_in(
+                &store,
+                Request::Approve {
+                    request_id: fix.clone(),
+                    action_id: action_id.into(),
+                    edited_text: Some("Thursday 10:00 works.".into()),
+                },
+                t0,
+            )
+            .unwrap()
+        };
+        let ap = approve("a1");
+        let body: Value =
+            serde_json::from_str(&store.outbox_get(&ap).unwrap().unwrap().body).unwrap();
+        assert_eq!(body["approve"]["action"], action, "verbatim, incl. exec");
+        assert_eq!(body["approve"]["request_id"], json!(fix));
+        assert_eq!(body["approve"]["edited_text"], "Thursday 10:00 works.");
+        assert_eq!(body["title"], "Approved: Reply with the date");
+        // Unknown action: still sent, with action null.
+        let unknown = approve("a9");
+        let body: Value =
+            serde_json::from_str(&store.outbox_get(&unknown).unwrap().unwrap().body).unwrap();
+        assert!(body["approve"]["action"].is_null());
+
+        // The agent reports the approved action failed: the proposal expired.
+        store.outbox_delivered(&ap, t0.timestamp()).unwrap();
+        let t1 = t0 + chrono::Duration::minutes(1);
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                    "proposal": {"actions": [{"action_id": "a1", "status": "failed",
+                        "error": "I can no longer see this proposal", "error_code": "proposal_expired"}]}}]),
+            t1,
+        );
+        let find = |id: &str| {
+            activity_in(&store, Utc::now())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .unwrap()
+        };
+        let e = find(&ap);
+        assert_eq!(e.state, ActivityState::Failed);
+        assert!(e.expired);
+        assert!(!find(&unknown).expired);
+
+        // "Run Fix again": the original kind, item and prompt under a new id.
+        let again = retry_in(&store, &ap, t1).unwrap();
+        assert_ne!(again, fix);
+        let b: Value =
+            serde_json::from_str(&store.outbox_get(&again).unwrap().unwrap().body).unwrap();
+        let o: Value =
+            serde_json::from_str(&store.outbox_get(&fix).unwrap().unwrap().body).unwrap();
+        assert_eq!(b["kind"], "fix");
+        assert_eq!(b["item"], json!({"type": "mail", "id": "mail-1"}));
+        assert_eq!(b["prompt"], o["prompt"]);
+        assert_eq!(b["title"], o["title"]);
+        assert_eq!(b["request_id"], json!(again));
+        assert_eq!(find(&ap).retried_as.as_deref(), Some(again.as_str()));
+        assert_eq!(find(&fix).retried_as.as_deref(), Some(again.as_str()));
+        assert_eq!(find(&again).retry_of.as_deref(), Some(fix.as_str()));
+        assert_eq!(find(&again).state, ActivityState::Queued);
+
+        // The other signal: the approve's own result fails with the error text.
+        let act = request_in(
+            &store,
+            Request::Act {
+                item: item.clone(),
+                prompt: "ask for a new date".into(),
+            },
+            t1,
+        )
+        .unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": act, "kind": "act", "status": "done",
+                    "proposal": {"summary": "Ask", "actions": [action]}}]),
+            t1,
+        );
+        let ap2 = request_in(
+            &store,
+            Request::Approve {
+                request_id: act.clone(),
+                action_id: "a1".into(),
+                edited_text: None,
+            },
+            t1,
+        )
+        .unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": ap2, "kind": "approve", "status": "failed",
+                    "error": "Proposal expired. Run it again."}]),
+            t1,
+        );
+        assert!(find(&ap2).expired);
+        let again2 = retry_in(&store, &ap2, t1).unwrap();
+        let b: Value =
+            serde_json::from_str(&store.outbox_get(&again2).unwrap().unwrap().body).unwrap();
+        assert_eq!(b["kind"], "act");
+        assert_eq!(b["prompt"], "ask for a new date");
+        assert_eq!(b["item"], json!({"type": "mail", "id": "mail-1"}));
+        // Only fix/act/do_it (or an approve/dismiss of one) can be re-run.
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "hi".into(),
+                item: None,
+            },
+            t1,
+        )
+        .unwrap();
+        assert!(retry_in(&store, &ask, t1).is_err());
         let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -260,7 +260,15 @@ pub struct Approve {
     pub action_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_text: Option<String>,
+    /// The full action object exactly as the agent proposed it (incl. `exec`, minus
+    /// status/link/error), so this agent run can execute it without seeing the proposal.
+    /// `null` when Daily does not have it.
+    #[serde(default)]
+    pub action: Option<serde_json::Value>,
 }
+
+/// Largest `approve.action` (the agent's own action object, incl. `exec`).
+pub const MAX_APPROVE_ACTION: usize = 128 * 1024;
 
 /// `dismiss`: drop a proposal (no `action_id`) or one action of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +445,13 @@ impl RequestBody {
                 }
                 if a.edited_text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
                     return bad("edited_text too long");
+                }
+                if let Some(x) = &a.action
+                    && (!x.is_object()
+                        || serde_json::to_vec(x).map_or(usize::MAX, |b| b.len())
+                            > MAX_APPROVE_ACTION)
+                {
+                    return bad("approve.action must be the stored action object");
                 }
                 if marks || draft || dismiss || self.item.is_some() || self.prompt.is_some() {
                     return bad("only approve");
@@ -615,8 +630,13 @@ mod tests {
             request_id: "fix-1".into(),
             action_id: "a1".into(),
             edited_text: Some("Hi".into()),
+            action: None,
         });
         a.validate().unwrap();
+        // Without a stored action the body still says so explicitly.
+        let v: serde_json::Value = serde_json::from_slice(&a.to_bytes().unwrap()).unwrap();
+        assert!(v["approve"]["action"].is_null());
+        assert!(v["approve"].as_object().unwrap().contains_key("action"));
         let mut d = RequestBody::new(id(), AgentKind::Dismiss);
         d.dismiss = Some(Dismiss {
             request_id: "fix-1".into(),
