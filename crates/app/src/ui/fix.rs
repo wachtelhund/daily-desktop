@@ -97,6 +97,8 @@ pub struct Fix {
     pub prompt: Option<String>,
     /// Card label: FIX, ACT or DO IT FOR ME.
     pub label: &'static str,
+    /// For "Do it for me" on one step: its id (to re-send it).
+    pub step_id: Option<String>,
     pub since: Instant,
     pub state: State,
 }
@@ -265,7 +267,90 @@ pub struct Fixes {
     pub compose: Option<Compose>,
 }
 
+/// The agent no longer has the proposal an approve refers to (its runs are
+/// isolated): `error_code` "proposal_expired", or the error text says so.
+pub fn is_expired(error_code: Option<&str>, error: Option<&str>) -> bool {
+    error_code == Some("proposal_expired")
+        || error.is_some_and(|e| e.to_ascii_lowercase().contains("proposal expired"))
+}
+
+impl Fix {
+    /// An approve failed because the proposal expired: only running the
+    /// original request again helps.
+    pub fn expired(&self) -> bool {
+        match &self.state {
+            State::Failed { error } => is_expired(None, Some(error)),
+            State::Proposal { actions, .. } => actions
+                .iter()
+                .any(|a| a.status == ActionStatus::Failed && is_expired(None, a.error.as_deref())),
+            _ => false,
+        }
+    }
+
+    /// "Run Fix again" / "Run Act again" / "Run it again".
+    pub fn rerun_label(&self) -> &'static str {
+        match self.label {
+            "FIX" => "Run Fix again",
+            "ACT" => "Run Act again",
+            _ => "Run it again",
+        }
+    }
+}
+
 impl Fixes {
+    /// Re-send card `fi`'s ORIGINAL request (same item, matter, step or
+    /// prompt) under a new id; the card waits for the new proposal.
+    pub fn rerun(&mut self, fi: usize, now: Instant) -> Option<Outgoing> {
+        let request_id = self.next_id();
+        let f = self.list.get_mut(fi)?;
+        f.request_id = request_id.clone();
+        f.since = now;
+        f.state = State::Pending;
+        self.edited.retain(|((i, _), _)| *i != fi);
+        if self.editing.as_ref().is_some_and(|e| e.fix == fi) {
+            self.editing = None;
+        }
+        Some(match (f.label, &f.prompt) {
+            ("DO IT FOR ME", _) => Outgoing::DoIt {
+                request_id,
+                matter: daily_core::matters::MatterRef {
+                    id: f.target.id.clone(),
+                    step_id: f.step_id.clone(),
+                },
+            },
+            ("ACT", Some(p)) => Outgoing::Act {
+                request_id,
+                target: f.target.clone(),
+                prompt: p.clone(),
+            },
+            _ => Outgoing::Fix {
+                request_id,
+                target: f.target.clone(),
+                prompt: None,
+            },
+        })
+    }
+
+    /// An approve for card `fi` failed with `error`: mark the card's
+    /// approved actions failed so the card offers a retry.
+    pub fn approve_failed(&mut self, fi: usize, error: &str) {
+        if let Some(Fix {
+            state: State::Proposal { actions, .. },
+            ..
+        }) = self.list.get_mut(fi)
+        {
+            for a in actions.iter_mut().filter(|a| {
+                matches!(
+                    a.status,
+                    ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                )
+            }) {
+                a.status = ActionStatus::Failed;
+                a.error = Some(error.to_owned());
+            }
+        }
+    }
+
     /// Start a fix for `target` (or return the live one for it).
     pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
         if let Some(f) = self.list.iter().find(|f| {
@@ -281,6 +366,7 @@ impl Fixes {
             title,
             prompt: None,
             label: "FIX",
+            step_id: None,
             since: now,
             state: State::Pending,
         });
@@ -317,6 +403,7 @@ impl Fixes {
             title,
             prompt: step_text,
             label: "DO IT FOR ME",
+            step_id: step_id.clone(),
             since: now,
             state: State::Pending,
         });
@@ -354,6 +441,7 @@ impl Fixes {
             title: c.title,
             prompt: Some(prompt.clone()),
             label: "ACT",
+            step_id: None,
             since: now,
             state: State::Pending,
         });
@@ -504,20 +592,7 @@ impl Fixes {
                     action_id: None,
                 })
             }
-            Msg::Retry(fi) => {
-                let f = self.list.get(fi)?;
-                let (target, title, prompt) = (f.target.clone(), f.title.clone(), f.prompt.clone());
-                match prompt {
-                    Some(p) => {
-                        self.compose(target, title);
-                        if let Some(c) = &mut self.compose {
-                            c.content = text_editor::Content::with_text(&p);
-                        }
-                        self.act(now)
-                    }
-                    None => self.start(target, title, now),
-                }
-            }
+            Msg::Retry(fi) => self.rerun(fi, now),
             Msg::ComposeAction(a) => {
                 if let Some(c) = &mut self.compose {
                     c.content.perform(a);
@@ -871,7 +946,11 @@ fn action_card<'a>(
                 .color(color::ORANGE)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph),
-            super::widgets::ghost("Retry", Some(Message::Fix(Msg::Approve(fi, ai)))),
+            if is_expired(None, a.error.as_deref()) {
+                Space::new().into()
+            } else {
+                super::widgets::ghost("Retry", Some(Message::Fix(Msg::Approve(fi, ai))))
+            },
         ]
         .spacing(space::MD)
         .align_y(Alignment::Center)
@@ -1033,10 +1112,11 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                     .size(size::BODY)
                     .color(color::ORANGE),
                 muted(error.as_str()).size(size::SMALL),
-                row![super::widgets::ghost(
-                    "Try again",
-                    Some(Message::Fix(Msg::Retry(fi)))
-                )],
+                row![if f.expired() {
+                    super::widgets::primary(f.rerun_label(), Some(Message::Fix(Msg::Retry(fi))))
+                } else {
+                    super::widgets::ghost("Try again", Some(Message::Fix(Msg::Retry(fi))))
+                }],
             ]
             .spacing(space::MD)
             .into(),
@@ -1083,9 +1163,36 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                         .wrapping(text::Wrapping::WordOrGlyph),
                 );
             }
+            if f.expired() {
+                col = col.push(
+                    container(
+                        column![
+                            text("This proposal expired")
+                                .size(size::BODY)
+                                .font(theme::SANS_SEMIBOLD)
+                                .color(color::ORANGE),
+                            muted(
+                                "Your agent no longer has it, so approving cannot work. \
+                                 Run the request again for a fresh proposal.",
+                            )
+                            .size(size::SMALL)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                            row![super::widgets::primary(
+                                f.rerun_label(),
+                                Some(Message::Fix(Msg::Retry(fi)))
+                            )],
+                        ]
+                        .spacing(space::SM),
+                    )
+                    .padding(space::MD)
+                    .width(Length::Fill)
+                    .style(theme::action_card),
+                );
+            }
             for (ai, a) in actions.iter().enumerate() {
                 col = col.push(action_card(fixes, fi, ai, a, f.since, now));
             }
+
             let note = if open > 0 && actions.iter().any(sends_mail) {
                 "Proposals only. Sends only when you approve."
             } else if open > 0 {
@@ -1289,5 +1396,66 @@ mod tests {
             fx.update(Msg::Retry(0), now),
             Some(Outgoing::Fix { .. })
         ));
+    }
+
+    #[test]
+    fn expired_proposal_reruns_the_original_kind_with_the_same_subject() {
+        assert!(is_expired(Some("proposal_expired"), None));
+        assert!(is_expired(None, Some("Proposal expired: run fix again")));
+        assert!(!is_expired(None, Some("timeout")));
+        let now = Instant::now();
+        let mut fx = Fixes::default();
+        // An Act, approved, then the approve fails as expired.
+        fx.compose(target(), "PR".into());
+        if let Some(c) = &mut fx.compose {
+            c.content = text_editor::Content::with_text("Close it with a note");
+        }
+        let Some(Outgoing::Act { request_id, .. }) = fx.update(Msg::ComposeSend, now) else {
+            panic!()
+        };
+        fx.apply(Update {
+            request_id: request_id.clone(),
+            working: false,
+            failed: None,
+            summary: Some("One step".into()),
+            actions: vec![act("a1", ActionStatus::Proposed)],
+        });
+        assert!(fx.update(Msg::Approve(0, 0), now).is_some());
+        fx.approve_failed(0, "Proposal expired");
+        assert!(fx.list[0].expired());
+        assert_eq!(fx.list[0].rerun_label(), "Run Act again");
+        let Some(Outgoing::Act {
+            request_id: again,
+            target: t,
+            prompt,
+        }) = fx.update(Msg::Retry(0), now)
+        else {
+            panic!()
+        };
+        assert_ne!(again, request_id);
+        assert_eq!(t, target());
+        assert_eq!(prompt, "Close it with a note");
+        assert!(matches!(fx.list[0].state, State::Pending));
+        // A Do it for me on a step re-sends the same matter and step.
+        let m = Target {
+            kind: Kind::Matter,
+            id: "m1".into(),
+        };
+        fx.do_it(
+            m,
+            "Matter".into(),
+            Some(("s2".into(), "Send it".into())),
+            now,
+        );
+        fx.list[1].state = State::Failed {
+            error: "Proposal expired".into(),
+        };
+        let Some(Outgoing::DoIt { matter, .. }) = fx.update(Msg::Retry(1), now) else {
+            panic!()
+        };
+        assert_eq!(
+            (matter.id.as_str(), matter.step_id.as_deref()),
+            ("m1", Some("s2"))
+        );
     }
 }

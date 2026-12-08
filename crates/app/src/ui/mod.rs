@@ -833,8 +833,17 @@ impl App {
                 }
             }
         }
+        // Approve/dismiss carry the card's id; their own row needs its own.
+        let row_id = if matches!(
+            out,
+            fix::Outgoing::Approve { .. } | fix::Outgoing::Dismiss { .. }
+        ) {
+            self.fixes.next_id()
+        } else {
+            local.clone()
+        };
         self.agent_out.push(out);
-        self.tray.record(local.clone(), kind, title, opens);
+        self.tray.record(row_id, kind, title, opens);
         local
     }
 
@@ -1064,6 +1073,14 @@ impl App {
                     }
                 }
             }
+            // "Run Fix again" from the tray: re-send, then show the card.
+            tray::Msg::Rerun(fi) => {
+                let task = self.update(Message::Fix(fix::Msg::Retry(fi)));
+                let mut sheet = ai_sheet::Sheet::new(self, None);
+                sheet.fix = Some(fi);
+                self.modal = Some(Modal::Ai(Box::new(sheet)));
+                return task;
+            }
             tray::Msg::Link(i) => {
                 if let Some(l) = self.tray.list.get(i).and_then(|e| e.link.as_deref()) {
                     jobs::open_url(l);
@@ -1093,6 +1110,13 @@ impl App {
                     return None;
                 }
                 let f = self.fixes.list.get(fi)?;
+                // After "Run again" the card belongs to the new request.
+                if f.request_id != e.request_id {
+                    return None;
+                }
+                if f.expired() {
+                    return Some((e.request_id.clone(), tray::State::Failed));
+                }
                 let fix::State::Proposal { actions, .. } = &f.state else {
                     return None;
                 };
@@ -1421,6 +1445,20 @@ impl App {
                         return Task::none();
                     }
                     SyncEvent::AgentResult(r) => {
+                        // An approve's own failure (e.g. the proposal expired)
+                        // lands on the card it approved from.
+                        if r.kind == daily_core::AgentKind::Approve
+                            && r.status.is_failure()
+                            && let Some(tray::Opens::Card(fi)) = self
+                                .tray
+                                .list
+                                .iter()
+                                .find(|e| e.request_id == r.request_id)
+                                .map(|e| e.opens)
+                        {
+                            let err = r.error.as_deref().unwrap_or("The approve failed.");
+                            self.fixes.approve_failed(fi, err);
+                        }
                         self.tray.on_result(&r);
                         self.reload_tray();
                         self.sync_tray_cards();
@@ -1611,9 +1649,9 @@ impl App {
                     let id = self.send(out);
                     if new_card {
                         self.fixes.rekey(&local, &id);
-                        // The panel follows the card it just started.
+                        // The panel follows the card it just started (or ran again).
                         if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                            sheet.fix = self.fixes.list.len().checked_sub(1);
+                            sheet.fix = self.fixes.list.iter().position(|f| f.request_id == id);
                         }
                     }
                 }
@@ -2308,6 +2346,39 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn expired_approve_offers_run_again_which_resends_the_original() {
+        let mut a = snap_ui3::expired_app(false);
+        let fi = 0;
+        assert!(a.fixes.list[fi].expired());
+        let old = a.fixes.list[fi].request_id.clone();
+        // The tray shows the fix as failed, with the retry.
+        let fix_row = a.tray.list.iter().find(|e| e.request_id == old).unwrap();
+        assert_eq!(fix_row.state, tray::State::Failed);
+        let before = a.agent_out.len();
+        let _ = a.update(Message::Tray(tray::Msg::Rerun(fi)));
+        assert_eq!(a.agent_out.len(), before + 1);
+        let Some(fix::Outgoing::Fix {
+            request_id, target, ..
+        }) = a.agent_out.last()
+        else {
+            panic!("not a fix: {:?}", a.agent_out.last())
+        };
+        assert_ne!(request_id, &old);
+        assert_eq!(target, &a.fixes.list[fi].target);
+        assert!(matches!(a.fixes.list[fi].state, fix::State::Pending));
+        assert!(!a.fixes.list[fi].expired());
+        // The new request is in the tray and opens the same card.
+        let new_row = a
+            .tray
+            .list
+            .iter()
+            .find(|e| &e.request_id == request_id)
+            .unwrap();
+        assert_eq!(new_row.opens, tray::Opens::Card(fi));
+        assert!(matches!(&a.modal, Some(Modal::Ai(s)) if s.fix == Some(fi)));
     }
 
     #[test]

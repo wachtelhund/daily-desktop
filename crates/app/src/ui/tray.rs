@@ -103,6 +103,8 @@ pub enum Msg {
     Open,
     Row(usize),
     Link(usize),
+    /// Re-send the original request of card N (its proposal expired).
+    Rerun(usize),
 }
 
 /// A human title for a request: kind + subject + the first words of a prompt.
@@ -531,7 +533,31 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
         );
     }
-    let mut links = row![].spacing(space::MD);
+    let mut links = row![].spacing(space::MD).align_y(Alignment::Center);
+    let expired = match e.opens {
+        // One retry per card: on the fix/act/do-it row, not the approve.
+        Opens::Card(fi) if e.state == State::Failed && e.kind != AgentKind::Approve => {
+            app.fixes.list.get(fi).filter(|f| f.expired())
+        }
+        _ => None,
+    };
+    if let Some(f) = expired {
+        col = col.push(
+            container(
+                text("The proposal expired before it was approved. Run it again for a fresh one.")
+                    .size(size::SMALL)
+                    .color(color::ORANGE)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
+        );
+        if let Opens::Card(fi) = e.opens {
+            links = links.push(super::widgets::primary(
+                f.rerun_label(),
+                Some(Message::Tray(Msg::Rerun(fi))),
+            ));
+        }
+    }
     if matches!(e.opens, Opens::Card(_)) {
         links = links.push(super::widgets::link(
             if e.state == State::NeedsYou {

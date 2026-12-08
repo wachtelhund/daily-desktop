@@ -520,6 +520,47 @@ pub fn matter() -> daily_core::matters::Matter {
 }
 
 /// The app with a fix for PR 0 at `stage` (None = still pending).
+/// A fix proposal whose approve came back "proposal expired" (the agent's
+/// run that made it has ended); `tray` opens the activity tray instead.
+pub fn expired_app(tray: bool) -> App {
+    let mut a = fix_app(false, Some(0));
+    let _ = a.update(Message::Fix(super::fix::Msg::Approve(0, 0)));
+    let approve_id = a
+        .tray
+        .list
+        .last()
+        .map(|e| e.request_id.clone())
+        .unwrap_or_default();
+    let r = daily_core::AgentResult {
+        request_id: approve_id,
+        matter_id: None,
+        kind: daily_core::AgentKind::Approve,
+        status: daily_core::ResultStatus::Failed,
+        summary: None,
+        draft: None,
+        error: Some("Proposal expired: the run that made it has ended.".into()),
+        link: None,
+        actions: vec![],
+        proposal: None,
+        item: None,
+        received_at: chrono::Utc::now(),
+    };
+    let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+        r,
+    ))));
+    for e in &mut a.tray.list {
+        e.since -= std::time::Duration::from_secs(95);
+    }
+    if tray {
+        let _ = a.update(Message::Tray(super::tray::Msg::Open));
+    } else {
+        let mut sheet = super::ai_sheet::Sheet::new(&a, None);
+        sheet.fix = Some(0);
+        a.modal = Some(super::Modal::Ai(Box::new(sheet)));
+    }
+    a
+}
+
 fn fix_app(long: bool, stage: Option<u8>) -> App {
     let mut a = if long {
         demo_app(long_snapshot())
@@ -565,6 +606,16 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "tray-needs-you",
             "Activity tray: a proposal needs you, one failed",
             tray_app(true, true),
+        ),
+        (
+            "fix-proposal-expired",
+            "An approve came back 'proposal expired': Run Fix again",
+            expired_app(false),
+        ),
+        (
+            "tray-proposal-expired",
+            "The tray offers Run Fix again for an expired proposal",
+            expired_app(true),
         ),
         (
             "fix-do-it",
