@@ -123,12 +123,25 @@ impl Sheet {
             }
             Some((Sel::Event(i), _)) => {
                 let e = &snap.events[i as usize];
-                let r = &d.events[i as usize];
+                let (st, en) = (
+                    e.start.with_timezone(&chrono::Local),
+                    e.end.with_timezone(&chrono::Local),
+                );
+                let when = if e.all_day {
+                    st.format("%a %-d %b · All day").to_string()
+                } else {
+                    format!(
+                        "{} · {}–{}",
+                        st.format("%a %-d %b"),
+                        st.format("%H:%M"),
+                        en.format("%H:%M")
+                    )
+                };
                 (
                     Some(Focus {
                         kind: "EVENT",
                         title: dec(e.title.as_str()),
-                        sub: format!("{} · {}", r.day, r.span),
+                        sub: when,
                     }),
                     None,
                     EVENT_SUGGEST,

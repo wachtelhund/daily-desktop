@@ -12,7 +12,7 @@ use super::widgets::{clamp, faint, fit, label, mono, muted};
 use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, layout, radius, size, space};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Datelike, Local, Utc};
 use daily_core::Snapshot;
 use daily_core::matters::{Matter, MatterSource, MatterSourceType, MatterState};
 use iced::widget::{Column, Space, button, column, container, row, text};
@@ -448,7 +448,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
         .iter()
         .filter(|&&i| app.snap.matters[i as usize].state == MatterState::Blocked)
         .count();
-    let mut sub = super::overview::date_title(app.now);
+    let mut sub = date_title(app.now);
     if n > 0 {
         sub.push_str(&format!(" · {n} need{} you", if n == 1 { "s" } else { "" }));
     }
@@ -710,6 +710,26 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         );
     }
     col.into()
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// "Tuesday 8 December".
+pub fn date_title(now: DateTime<Local>) -> String {
+    format!(
+        "{} {} {}",
+        WEEKDAYS[now.weekday().num_days_from_monday() as usize],
+        now.day(),
+        super::derived::MONTHS_LONG[now.month0() as usize]
+    )
 }
 
 #[cfg(test)]

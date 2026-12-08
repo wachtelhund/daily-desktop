@@ -42,12 +42,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{FixSubject, Sel, snap::demo_app};
+    use crate::ui::snap::demo_app;
 
     #[test]
     fn click_opens_the_request_card() {
-        let mut app = demo_app(daily_core::fixtures::snapshot());
-        let _ = app.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        let mut app = demo_app(crate::ui::demo::snapshot());
+        let _ = app.update(Message::DoIt(0, None));
         let id = app.fixes.list.last().unwrap().request_id.clone();
         app.close_modal();
         assert!(app.modal.is_none());

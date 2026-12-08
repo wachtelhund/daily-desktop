@@ -1,19 +1,11 @@
-//! The mail page's requests to the user's agent, over dd-link's [`crate::agent`]
-//! API (persistent outbox, signed webhook, batched read/unread marks).
-//!
-//! The answer to a draft comes back via `daily ingest agent` as
-//! `SyncEvent::AgentResult`, which the UI turns into `Message::AgentDrafted`.
+//! Read/unread marks for the user's agent (opening mail evidence reads it),
+//! over dd-link's [`crate::agent`] API (persistent outbox, batched marks).
 //! Tests never touch the store or the real config: requests are only recorded.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Req {
     MarkRead(Vec<String>),
     MarkUnread(Vec<String>),
-    DraftReply {
-        mail_id: String,
-        thread_id: Option<String>,
-        instruction: Option<String>,
-    },
 }
 
 #[cfg(test)]
@@ -27,15 +19,6 @@ pub fn request(r: Req) -> Result<String, String> {
     match r {
         Req::MarkRead(ids) => agent::mark(&ids, true).map(|()| String::new()),
         Req::MarkUnread(ids) => agent::mark(&ids, false).map(|()| String::new()),
-        Req::DraftReply {
-            mail_id,
-            thread_id,
-            instruction,
-        } => agent::request(agent::Request::DraftReply {
-            mail_id,
-            thread_id,
-            instruction,
-        }),
     }
     .map_err(|e| e.to_string())
 }
