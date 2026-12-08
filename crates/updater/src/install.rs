@@ -13,7 +13,9 @@
 //! archive is unpacked.
 
 use crate::health::{Pending, Persisted, RollbackNote, now_secs};
-use crate::{BUNDLE_EXE, BUNDLE_ID, Downloaded, HEALTH_GRACE, Release, UpdateSource, Version};
+use crate::{
+    BUNDLE_EXE, BUNDLE_ID, Downloaded, HEALTH_GRACE, Release, UpdateError, UpdateSource, Version,
+};
 use daily_core::{Error, Result, process};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -146,13 +148,17 @@ fn remove_dir_if_exists(p: &Path) -> Result<()> {
 
 /// Download, verify and unpack `release` next to the install.
 /// Nothing in the install changes; on any error the staging area is cleaned.
-pub fn stage(cfg: &Config, source: &dyn UpdateSource, release: &Release) -> Result<Staged> {
+pub fn stage(
+    cfg: &Config,
+    source: &dyn UpdateSource,
+    release: &Release,
+) -> Result<Staged, UpdateError> {
     let dl = cfg.downloads_dir(&release.version);
     remove_dir_if_exists(&dl)?;
     let result = (|| {
         let d: Downloaded = source.download(release, &dl)?;
         crate::verify(&d, cfg.pubkey.as_deref())?;
-        unpack(cfg, &d.archive, &release.version)
+        Ok(unpack(cfg, &d.archive, &release.version)?)
     })();
     let _ = remove_dir_if_exists(&dl);
     if result.is_err() {

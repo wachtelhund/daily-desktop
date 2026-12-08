@@ -26,11 +26,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+pub mod github;
 pub mod health;
 pub mod install;
 pub mod local;
 pub mod worker;
 
+pub use github::{DEFAULT_REPO, GithubReleases};
 pub use health::{GuardOutcome, Persisted, startup_guard};
 pub use install::{Config, Staged};
 pub use local::LocalDirSource;
@@ -59,9 +61,6 @@ pub const BUNDLE_EXE: &str = "daily";
 pub fn archive_name(v: &Version) -> String {
     format!("Daily-{v}-aarch64.zip")
 }
-
-/// Release repo; override with `DAILY_UPDATE_REPO`.
-pub const DEFAULT_REPO: &str = "wachtelhund/daily-desktop";
 
 /// How often to check after the launch check.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -211,136 +210,82 @@ pub struct Downloaded {
     pub signature: Option<PathBuf>,
 }
 
+/// Why an update step failed. Transient errors (rate limits, 5xx, network)
+/// are retried with backoff and never shown to the user as a failure.
+#[derive(Debug)]
+pub enum UpdateError {
+    Transient {
+        message: String,
+        /// The server's `Retry-After`, when it sent one.
+        retry_after: Option<Duration>,
+    },
+    Other(Error),
+}
+
+impl UpdateError {
+    /// A failure to reach the server at all (curl error, timeout).
+    pub fn network(e: Error) -> Self {
+        UpdateError::Transient {
+            message: e.to_string(),
+            retry_after: None,
+        }
+    }
+    pub fn is_transient(&self) -> bool {
+        matches!(self, UpdateError::Transient { .. })
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UpdateError::Transient { message, .. } => {
+                write!(f, "temporarily unavailable: {message}")
+            }
+            UpdateError::Other(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for UpdateError {}
+
+impl From<Error> for UpdateError {
+    fn from(e: Error) -> Self {
+        UpdateError::Other(e)
+    }
+}
+
+impl From<std::io::Error> for UpdateError {
+    fn from(e: std::io::Error) -> Self {
+        UpdateError::Other(e.into())
+    }
+}
+
+impl From<UpdateError> for Error {
+    fn from(e: UpdateError) -> Self {
+        match e {
+            UpdateError::Other(e) => e,
+            t => Error::Command(t.to_string()),
+        }
+    }
+}
+
 /// Where releases come from. Blocking; call from a background thread.
 pub trait UpdateSource: Send + Sync {
     /// The newest published release, if any.
-    fn latest(&self) -> Result<Option<Release>>;
+    fn latest(&self) -> Result<Option<Release>, UpdateError>;
     /// Download the release's assets into `dest`.
-    fn download(&self, release: &Release, dest: &Path) -> Result<Downloaded>;
-}
-
-/// GitHub Releases over unauthenticated HTTPS.
-pub struct GithubReleases {
-    pub repo: String,
-    pub api_base: String,
-    pub curl: String,
-    pub timeout: Duration,
-}
-
-impl Default for GithubReleases {
-    fn default() -> Self {
-        Self {
-            repo: std::env::var("DAILY_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_owned()),
-            api_base: "https://api.github.com".into(),
-            curl: "/usr/bin/curl".into(),
-            timeout: Duration::from_secs(30),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct ApiRelease {
-    tag_name: String,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    assets: Vec<ApiAsset>,
-}
-
-#[derive(Deserialize)]
-struct ApiAsset {
-    name: String,
-    #[serde(default)]
-    size: u64,
-    browser_download_url: String,
-}
-
-/// Parse `GET /repos/{repo}/releases/latest`.
-pub fn parse_api_release(json: &[u8]) -> Result<Option<Release>> {
-    let r: ApiRelease = serde_json::from_slice(json)?;
-    if r.draft {
-        return Ok(None);
-    }
-    Ok(Some(Release {
-        version: r.tag_name.parse()?,
-        tag: r.tag_name,
-        assets: r
-            .assets
-            .into_iter()
-            .map(|a| Asset {
-                name: a.name,
-                size: a.size,
-                url: a.browser_download_url,
-            })
-            .collect(),
-    }))
-}
-
-impl GithubReleases {
-    fn curl(&self, url: &str, out: Option<&Path>, timeout: Duration) -> Result<Vec<u8>> {
-        if !url.starts_with("https://") {
-            return Err(Error::Parse(format!("refusing non-HTTPS URL: {url}")));
-        }
-        let mut c = Command::new(&self.curl);
-        c.args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--max-time",
-            &timeout.as_secs().to_string(),
-        ])
-        .args([
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-A",
-            "daily-updater",
-        ]);
-        if let Some(o) = out {
-            c.arg("-o").arg(o);
-        }
-        c.arg(url);
-        process::run(c, None, timeout + Duration::from_secs(5))
-    }
-}
-
-impl UpdateSource for GithubReleases {
-    fn latest(&self) -> Result<Option<Release>> {
-        let url = format!("{}/repos/{}/releases/latest", self.api_base, self.repo);
-        match self.curl(&url, None, self.timeout) {
-            Ok(out) => parse_api_release(&out),
-            // 404: no release published yet.
-            Err(Error::Command(m)) if m.contains("error: 404") => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    fn download(&self, release: &Release, dest: &Path) -> Result<Downloaded> {
-        std::fs::create_dir_all(dest)?;
-        let get = |a: Option<&Asset>| -> Result<Option<PathBuf>> {
-            let Some(a) = a else { return Ok(None) };
-            let path = dest.join(safe_file_name(&a.name)?);
-            self.curl(&a.url, Some(&path), Duration::from_secs(600))?;
-            Ok(Some(path))
-        };
-        Ok(Downloaded {
-            archive: get(release.archive())?
-                .ok_or_else(|| Error::Parse("release has no .zip".into()))?,
-            checksum: get(release.checksum())?
-                .ok_or_else(|| Error::Parse("release has no .sha256".into()))?,
-            signature: get(release.signature())?,
-        })
-    }
+    fn download(&self, release: &Release, dest: &Path) -> Result<Downloaded, UpdateError>;
 }
 
 /// Test/demo source with a fixed answer.
 pub struct FixtureSource(pub Option<Release>);
 
 impl UpdateSource for FixtureSource {
-    fn latest(&self) -> Result<Option<Release>> {
+    fn latest(&self) -> Result<Option<Release>, UpdateError> {
         Ok(self.0.clone())
     }
-    fn download(&self, _release: &Release, _dest: &Path) -> Result<Downloaded> {
-        Err(Error::Command("fixture source cannot download".into()))
+    fn download(&self, _release: &Release, _dest: &Path) -> Result<Downloaded, UpdateError> {
+        Err(Error::Command("fixture source cannot download".into()).into())
     }
 }
 
@@ -391,7 +336,7 @@ pub enum UpdateState {
 }
 
 /// Compare the newest release with the running version.
-pub fn check(source: &dyn UpdateSource, current: &Version) -> Result<Option<Release>> {
+pub fn check(source: &dyn UpdateSource, current: &Version) -> Result<Option<Release>, UpdateError> {
     Ok(source.latest()?.filter(|r| r.version > *current))
 }
 
@@ -491,33 +436,6 @@ mod tests {
     #[test]
     fn current_version_parses() {
         let _ = current_version();
-    }
-
-    #[test]
-    fn parses_release_and_assets() {
-        let r = parse_api_release(
-            br#"{"tag_name":"v0.0.2","draft":false,"assets":[
-                {"name":"Daily-0.0.2-macos.zip","size":10,"browser_download_url":"https://example.com/a.zip"},
-                {"name":"Daily-0.0.2-macos.zip.sha256","size":1,"browser_download_url":"https://example.com/a.sha256"}]}"#,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(r.version, v("0.0.2"));
-        assert!(r.archive().is_some() && r.checksum().is_some() && r.signature().is_none());
-        assert!(
-            parse_api_release(br#"{"tag_name":"v1.0.0","draft":true}"#)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn refuses_plain_http() {
-        let g = GithubReleases {
-            api_base: "http://example.com".into(),
-            ..Default::default()
-        };
-        assert!(matches!(g.latest(), Err(Error::Parse(_))));
     }
 
     #[test]

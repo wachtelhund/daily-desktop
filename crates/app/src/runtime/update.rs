@@ -32,16 +32,24 @@ fn user_idle() -> bool {
     mono_secs().saturating_sub(LAST_INPUT.load(Ordering::Relaxed)) >= IDLE_RESTART.as_secs()
 }
 
-pub fn check_update(updater: &Updater) -> UpdateState {
-    match updater.check() {
+/// A user-requested check (`daily update check` with no app running).
+/// Rate limits and network trouble are not failures: the check is deferred
+/// (backoff persisted) and reported as `deferred`.
+pub fn check_update(updater: &Updater) -> serde_json::Value {
+    let state = match updater.check(true) {
         Ok(Some(r)) => UpdateState::Available { version: r.version },
         Ok(None) => UpdateState::UpToDate {
             checked: Utc::now().to_rfc3339(),
         },
+        Err(e) if e.is_transient() => {
+            return serde_json::json!({ "state": "deferred", "reason": e.to_string(),
+                "next_check_in_secs": updater.secs_until_due() });
+        }
         Err(e) => UpdateState::Failed {
             message: e.to_string(),
         },
-    }
+    };
+    serde_json::to_value(state).unwrap_or_default()
 }
 
 pub(super) fn run(
