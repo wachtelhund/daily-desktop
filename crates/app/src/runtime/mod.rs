@@ -10,9 +10,10 @@
 //! - `control.rs`: the agent/CLI socket handler (dd-link);
 //! - `update.rs`: the self-update thread (dd-update).
 
-mod control;
+pub(crate) mod control;
 pub mod sync;
 pub mod update;
+mod watch;
 
 use daily_agentlink::UpdateAction;
 use daily_core::{Result, SourceKind, SourceState, SourceStatus, SyncEvent};
@@ -157,6 +158,17 @@ pub fn start() -> Handles {
                 let _ = bus.send(Bus::Sync(e));
             };
             sync::run_scheduler(&mut store, tasks, &sync_rx, &emit);
+        });
+    }
+    if !bench {
+        // Pushes written by another process (see watch.rs); its own connection, no hub.
+        let bus = bus_tx.clone();
+        spawn("daily-watch", move || {
+            if let Ok(store) = Store::open(&daily_store::default_path()) {
+                watch::run(store, &|e| {
+                    let _ = bus.send(Bus::Sync(e));
+                });
+            }
         });
     }
     // DAILY_NO_UPDATE_CHECK=1: no release checks (tests/CI). Checks are paced

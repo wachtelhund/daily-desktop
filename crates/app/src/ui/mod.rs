@@ -691,6 +691,7 @@ impl App {
             | Message::AgentOpened(..)) => return self.first_run.update(m),
             Message::Navigate(p) => self.page = p,
             Message::Bus(Bus::Sync(e)) => {
+                trace_bus(&e);
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
@@ -967,6 +968,28 @@ impl App {
     }
 }
 
+/// `DAILY_TRACE_BUS=1`: print which data events the open UI applies, with counts only
+/// (never content), to check live refresh end to end without looking at the window.
+fn trace_bus(e: &SyncEvent) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("DAILY_TRACE_BUS").is_some()) {
+        return;
+    }
+    let (kind, n, new) = match e {
+        SyncEvent::MailUpserted { items, new } => ("mail_upserted", items.len(), new.len()),
+        SyncEvent::EventsUpserted { items, new } => ("events_upserted", items.len(), new.len()),
+        SyncEvent::Removed { ids, .. } => ("removed", ids.len(), 0),
+        SyncEvent::Mail(v) => ("mail", v.len(), 0),
+        SyncEvent::Events(v) => ("events", v.len(), 0),
+        SyncEvent::SourceStatus(_) => ("source_status", 1, 0),
+        _ => ("other", 0, 0),
+    };
+    eprintln!(
+        "bus: {kind} items={n} new={new} t={}",
+        chrono::Utc::now().format("%H:%M:%S%.3f")
+    );
+}
+
 /// Most mail the Mail page holds in memory (paged from the store).
 const MAIL_PAGE_MAX: usize = 20_000;
 
@@ -1236,6 +1259,37 @@ mod tests {
         });
         let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::Mail(more))));
         assert_eq!(a.derived.mail.len(), n + 1);
+    }
+
+    /// Regression (layout-02x F): a push over the socket (JSON-RPC, as the CLI and MCP send it)
+    /// reaches the open app's lists through the real handler and bus, without a restart.
+    #[test]
+    fn ingest_over_the_socket_shows_in_the_open_app() {
+        use daily_agentlink::ControlHandler;
+        let mut a = app();
+        let before = a.derived.mail.len();
+        let (bus, rx) = channel();
+        let h =
+            crate::runtime::control::handler(daily_store::Store::open_in_memory().unwrap(), bus);
+        let started = std::time::Instant::now();
+        let req = daily_agentlink::Request::from_rpc(
+            "ingest.mail",
+            Some(&daily_agentlink::ingest::sample_mail()),
+        )
+        .unwrap();
+        let resp = h.handle(req);
+        assert!(resp.ok, "{:?}", resp.error);
+        let mut new_ids = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            if let Bus::Sync(SyncEvent::MailUpserted { new, .. }) = &m {
+                new_ids.extend(new.iter().cloned());
+            }
+            let _ = a.update(Message::Bus(m));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(new_ids, ["msg-18c2f0a1"]);
+        assert!(a.snap.mail.iter().any(|m| m.id == "msg-18c2f0a1"));
+        assert_eq!(a.derived.mail.len(), before + 1);
     }
 
     #[test]

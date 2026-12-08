@@ -54,4 +54,4 @@ if [ $fail -ne 0 ]; then
   echo "check-english: Swedish text found (see above). All text must be English (COMMON.md, Language)." >&2
   exit 1
 fi
-echo "check-english: OK ($pending_hits lines still pending in $(grep -cvE '^\s*(#|$)' "$PENDING" 2>/dev/null || echo 0) files owned by other branches)"
+echo "check-english: OK ($pending_hits lines still pending in $( (grep -vE '^\s*(#|$)' "$PENDING" 2>/dev/null || true) | grep -c . ) files owned by other branches)"

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 pub mod fixtures;
 pub mod process;
+pub mod text;
 
 /// Unix timestamp wrapper used across the crate boundary.
 pub type Timestamp = DateTime<Utc>;
