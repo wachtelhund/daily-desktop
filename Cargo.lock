@@ -498,6 +498,7 @@ dependencies = [
  "daily-store",
  "daily-updater",
  "iced",
+ "iced_graphics",
  "serde_json",
 ]
 

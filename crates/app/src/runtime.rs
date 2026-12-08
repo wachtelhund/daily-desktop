@@ -18,6 +18,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+/// Workers start at the first frame, or after this long if no frame comes
+/// (e.g. the window opened hidden).
+pub const FIRST_FRAME_MAX_WAIT: Duration = Duration::from_secs(3);
+
 /// How often sources re-sync in the background.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
@@ -248,6 +252,7 @@ pub fn start() -> Handles {
         let _ = std::thread::Builder::new()
             .name("daily-sync".into())
             .spawn(move || {
+                crate::startup::wait_first_frame(FIRST_FRAME_MAX_WAIT);
                 let Ok(mut store) = Store::open(&daily_store::default_path()) else {
                     return;
                 };
@@ -274,7 +279,7 @@ pub fn start() -> Handles {
         let _ = std::thread::Builder::new()
             .name("daily-update".into())
             .spawn(move || {
-                std::thread::sleep(Duration::from_secs(2));
+                crate::startup::wait_first_frame(FIRST_FRAME_MAX_WAIT);
                 let _ = daily_updater::write_health_marker(
                     &daily_store::data_dir(),
                     &daily_updater::current_version(),
@@ -307,14 +312,22 @@ pub fn start() -> Handles {
         sync: sync_tx,
         update: upd_tx,
     };
-    if let Ok(store) = Store::open(&daily_store::default_path()) {
-        let handler = Control {
-            store: Mutex::new(store),
-            bus: Mutex::new(bus_tx),
-            handles: handles.clone(),
-            update: update_state,
-        };
-        let _ = daily_agentlink::serve(&socket_path(), Arc::new(handler));
+    {
+        let handles = handles.clone();
+        // Off the UI thread: opening a store connection and binding the socket.
+        let _ = std::thread::Builder::new()
+            .name("daily-control-init".into())
+            .spawn(move || {
+                if let Ok(store) = Store::open(&daily_store::default_path()) {
+                    let handler = Control {
+                        store: Mutex::new(store),
+                        bus: Mutex::new(bus_tx),
+                        handles,
+                        update: update_state,
+                    };
+                    let _ = daily_agentlink::serve(&socket_path(), Arc::new(handler));
+                }
+            });
     }
     handles
 }

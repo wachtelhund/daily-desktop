@@ -4,6 +4,7 @@
 //! not running it works on the store directly. Output is JSON.
 
 mod runtime;
+mod startup;
 mod theme;
 mod ui;
 
@@ -75,6 +76,7 @@ enum DevCmd {
 }
 
 fn main() -> ExitCode {
+    startup::begin();
     let cli = Cli::parse();
     let Some(cmd) = cli.cmd else {
         return match ui::run() {
