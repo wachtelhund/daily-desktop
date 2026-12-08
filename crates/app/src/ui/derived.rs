@@ -130,6 +130,8 @@ pub struct Kpis {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
+    /// The agent's matters: listed first.
+    Matters,
     GoTo,
     Actions,
     Mail,
@@ -141,6 +143,7 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Matters => "ONGOING",
             Self::GoTo => "GO TO",
             Self::Actions => "ACTIONS",
             Self::Mail => "MAIL",
@@ -165,6 +168,8 @@ pub enum Target {
     Issue(u32),
     /// An Arc project/site (index into `snap.arc`): opens it in the browser.
     Arc(u32),
+    /// A matter (index into `snap.matters`): opens it on Ongoing.
+    Matter(u32),
 }
 
 pub struct Entry {
@@ -629,8 +634,32 @@ impl Derived {
         };
 
         let mut palette = Vec::with_capacity(
-            8 + snap.mail.len() + snap.events.len() + snap.pull_requests.len() + snap.issues.len(),
+            8 + snap.matters.len()
+                + snap.mail.len()
+                + snap.events.len()
+                + snap.pull_requests.len()
+                + snap.issues.len(),
         );
+        // Matters first: what the agent is working on comes before the raw sources.
+        let now_utc = now.with_timezone(&chrono::Utc);
+        for (i, m) in snap.matters.iter().enumerate() {
+            if !m.visible_at(now_utc) {
+                continue;
+            }
+            let state = match m.state {
+                daily_core::matters::MatterState::Active => "Active",
+                daily_core::matters::MatterState::Waiting => "Waiting",
+                daily_core::matters::MatterState::Blocked => "Blocked",
+                daily_core::matters::MatterState::Done => "Done",
+            };
+            palette.push(Entry::new(
+                Target::Matter(i as u32),
+                Group::Matters,
+                crate::ui::pages::dec(&m.title).into_owned(),
+                format!("{state} · {}", crate::ui::pages::dec(&m.status)),
+                "",
+            ));
+        }
         for p in Page::ALL {
             palette.push(Entry::new(
                 Target::Page(p),
@@ -787,7 +816,8 @@ impl Derived {
                 .filter(|(_, e)| {
                     let n = per_group.entry(e.group).or_default();
                     *n += 1;
-                    matches!(e.group, Group::GoTo | Group::Actions) || *n <= 3
+                    let cap = if e.group == Group::Matters { 5 } else { 3 };
+                    matches!(e.group, Group::GoTo | Group::Actions) || *n <= cap
                 })
                 .map(|(i, _)| i as u32)
                 .collect();
@@ -803,7 +833,11 @@ impl Derived {
             .filter_map(|(i, e)| {
                 let t = super::fuzzy::score(&q, &e.title).map(|s| s + 30);
                 let sub = super::fuzzy::score(&q, &e.sub);
-                t.max(sub).filter(|&s| s >= min).map(|s| (i as u32, s))
+                // Matters win ties with the raw items they abstract.
+                let boost = if e.group == Group::Matters { 15 } else { 0 };
+                t.max(sub)
+                    .filter(|&s| s >= min)
+                    .map(|s| (i as u32, s + boost))
             })
             .collect();
         hits.sort_by_key(|&(i, s)| (std::cmp::Reverse(s), i));

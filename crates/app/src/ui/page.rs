@@ -31,7 +31,8 @@ pub struct Header<'a> {
 pub fn parts(app: &App) -> (Option<Header<'_>>, Element<'_, Message>) {
     match app.page {
         Page::Ongoing => (None, super::pages::ongoing::view(app)),
-        Page::Activity => (None, super::pages::activity::view(app)),
+        // Never current (see `App::after_update`); the tray panel shows instead.
+        Page::Activity => (None, super::pages::ongoing::view(app)),
         Page::Overview => (overview::header(app), overview::view(app)),
         Page::Mail => (None, mail::view(app)),
         Page::Calendar => (None, calendar::view(app)),

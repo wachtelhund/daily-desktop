@@ -408,6 +408,13 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "palette-matters",
+            "Command palette, empty query: ongoing matters first",
+            with(demo_app(demo::snapshot()), |a| {
+                let _ = a.open_palette();
+            }),
+        ),
+        (
             "ai-sheet",
             "Let AI fix it, on the urgent mail",
             with(demo_app(demo::snapshot()), |a| {

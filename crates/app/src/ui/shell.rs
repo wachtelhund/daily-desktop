@@ -82,7 +82,11 @@ fn nav_count(app: &App, p: Page) -> usize {
 }
 
 fn nav_item(app: &App, p: Page, minor: bool) -> Element<'_, Message> {
-    let selected = app.page == p;
+    let selected = if p == Page::Activity {
+        app.tray_open()
+    } else {
+        app.page == p && !app.tray_open()
+    };
     let fsize = if minor { size::SMALL } else { size::BODY };
     let bar: Element<'_, Message> = if selected {
         container(Space::new())

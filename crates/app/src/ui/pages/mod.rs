@@ -1,7 +1,6 @@
 //! Redesigned pages (v0.2.0): Mail and Calendar, plus the small building
 //! blocks they share. Styling comes only from `theme`.
 
-pub mod activity;
 pub mod calendar;
 pub mod mail;
 pub mod mail_body;

@@ -197,6 +197,7 @@ impl Tray {
         let state = match r.status {
             ResultStatus::Pending => State::Sent,
             ResultStatus::Running => State::Running,
+            ResultStatus::NeedsYou => State::NeedsYou,
             ResultStatus::Failed | ResultStatus::Error => State::Failed,
             _ if needs_you => State::NeedsYou,
             ResultStatus::Done | ResultStatus::Ok => State::Done,
@@ -280,6 +281,8 @@ fn kind_glyph(k: AgentKind) -> &'static str {
         AgentKind::Approve => "✓",
         AgentKind::Dismiss => "×",
         AgentKind::MarkRead | AgentKind::MarkUnread => "✉",
+        AgentKind::DoIt => "▶",
+        AgentKind::StepDone | AgentKind::StepUndone => "☑",
     }
 }
 
@@ -592,6 +595,7 @@ mod tests {
             actions: vec![],
             proposal: None,
             item: None,
+            matter_id: None,
             received_at: Utc::now(),
         }
     }

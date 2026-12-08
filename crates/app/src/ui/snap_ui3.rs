@@ -356,6 +356,7 @@ fn push_result(
         actions: vec![],
         proposal: None,
         item: None,
+        matter_id: None,
         received_at: chrono::Utc::now(),
     };
     let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
@@ -425,6 +426,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             actions: vec![],
             proposal: None,
             item: None,
+            matter_id: None,
             received_at: chrono::Utc::now(),
         };
         let u = fix_update(&r.request_id, false, 0);
@@ -455,6 +457,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             actions: vec![],
             proposal: None,
             item: None,
+            matter_id: None,
             received_at: chrono::Utc::now(),
         };
         f.status = R::Failed;

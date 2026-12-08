@@ -135,7 +135,8 @@ const CLOCK_TICK: Duration = Duration::from_secs(60);
 pub enum Page {
     /// Home: what the agent is working on, as matters (dd-ui).
     Ongoing,
-    /// Every request to the agent and where it stands (dd-ui3's tray, as a page).
+    /// Every request to the agent and where it stands: opens dd-ui3's tray
+    /// panel over the current page (never the current page itself).
     Activity,
     /// "Do next": the ranked list across sources (the v0.3.0 home).
     Overview,
@@ -291,6 +292,8 @@ pub struct App {
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
+    /// The matter open on Ongoing (by id; stable across pushes).
+    pub sel_matter: Option<String>,
     /// The sidebar's "Sources" group is expanded.
     sources_open: bool,
 
@@ -526,6 +529,7 @@ impl App {
             draft_source: DraftSource::None,
             draft_req: None,
             read_local: HashMap::new(),
+            sel_matter: None,
             sources_open: false,
             week_start,
             sel_event: None,
@@ -546,6 +550,19 @@ impl App {
 
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        // "Activity" is the tray panel over the current page, not a page of
+        // its own: one place for every request (sidebar, g y, palette).
+        if self.page == Page::Activity {
+            self.page = if page_before == Page::Activity {
+                Page::Ongoing
+            } else {
+                page_before
+            };
+            self.close_modal();
+            self.tray.prune(Instant::now());
+            self.tray.seen();
+            self.modal = Some(Modal::Tray);
+        }
         // Arriving on a source view (palette, shortcut, link) shows its group.
         if self.page != page_before && self.page.is_source() {
             self.sources_open = true;
@@ -657,6 +674,11 @@ impl App {
                 error: Some(format!("Could not queue the request: {e}")),
             },
         });
+    }
+
+    /// The activity tray panel is open.
+    pub fn tray_open(&self) -> bool {
+        matches!(self.modal, Some(Modal::Tray))
     }
 
     /// A draft request for the open mail that is still waiting.
@@ -1189,6 +1211,13 @@ impl App {
             Target::Arc(i) => {
                 if let Some(a) = self.snap.arc.get(i as usize) {
                     jobs::open_url(&a.url);
+                }
+                Task::none()
+            }
+            Target::Matter(i) => {
+                if let Some(m) = self.snap.matters.get(i as usize) {
+                    self.sel_matter = Some(m.id.clone());
+                    self.page = Page::Ongoing;
                 }
                 Task::none()
             }
@@ -2130,6 +2159,41 @@ mod tests {
         assert!(a.draft_req.is_none());
         assert_eq!(a.draft_source, DraftSource::Agent);
         assert!(a.draft.text().starts_with("Hej Anna"));
+    }
+
+    #[test]
+    fn palette_lists_matters_first_and_opens_them_on_ongoing() {
+        let mut a = super::snap::demo_app(super::demo::snapshot());
+        let all = a.derived.search("");
+        let first = &a.derived.palette[all[0] as usize];
+        assert_eq!(first.group, derived::Group::Matters);
+        assert!(first.title.starts_with("Northwind pilot contract"));
+        // "grid" matches a matter and raw items; the matter leads.
+        let hits = a.derived.search("grid");
+        assert_eq!(
+            a.derived.palette[hits[0] as usize].group,
+            derived::Group::Matters
+        );
+        let Target::Matter(i) = a.derived.palette[hits[0] as usize].target else {
+            panic!("not a matter")
+        };
+        let _ = a.run_target(Target::Matter(i));
+        assert_eq!(a.page, Page::Ongoing);
+        assert_eq!(a.sel_matter.as_deref(), Some("m-harbor-depot-grid"));
+    }
+
+    #[test]
+    fn activity_opens_the_tray_over_the_current_page() {
+        let mut a = app();
+        a.page = Page::Mail;
+        // Through the app's update (with its after-update hook), as iced runs it.
+        let _ = super::update(&mut a, Message::Navigate(Page::Activity));
+        assert_eq!(a.page, Page::Mail);
+        assert!(a.tray_open());
+        // Source pages open the Sources group.
+        a.sources_open = false;
+        let _ = super::update(&mut a, Message::Navigate(Page::Calendar));
+        assert!(a.sources_open);
     }
 
     #[test]

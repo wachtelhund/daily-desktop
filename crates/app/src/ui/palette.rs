@@ -19,9 +19,12 @@ fn verb(t: Target) -> &'static str {
     match t {
         Target::Page(_) => "Go",
         Target::Refresh | Target::Help | Target::Ai | Target::ReduceMotion => "Run",
-        Target::Mail(_) | Target::Event(_) | Target::Pr(_) | Target::Issue(_) | Target::Arc(_) => {
-            "Open"
-        }
+        Target::Mail(_)
+        | Target::Event(_)
+        | Target::Pr(_)
+        | Target::Issue(_)
+        | Target::Arc(_)
+        | Target::Matter(_) => "Open",
     }
 }
 
@@ -31,6 +34,7 @@ fn glyph(e: &Entry) -> (&'static str, Color) {
         (_, Target::Ai) => ("✦", color::MAGENTA),
         (_, Target::Refresh) => ("↻", color::CYAN),
         (_, Target::Help) => ("?", color::TEXT_MUTED),
+        (Group::Matters, _) => ("◉", color::MAGENTA),
         (Group::GoTo, _) => ("→", color::CYAN),
         (Group::Mail, _) => ("@", color::MAGENTA),
         (Group::Calendar, _) => ("◆", color::VIOLET),
