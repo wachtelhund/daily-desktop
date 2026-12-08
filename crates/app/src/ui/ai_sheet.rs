@@ -216,8 +216,8 @@ impl Sheet {
                     task,
                     focus: self.focus.as_ref().map(|f| f.item.clone()),
                     ctx: daily_ai::Context {
-                        mail,
-                        events: snap.events.clone(),
+                        mail: mail.iter().map(daily_ai::MailInput::from).collect(),
+                        events: snap.events.iter().map(daily_ai::EventInput::from).collect(),
                         pull_requests: snap.pull_requests.clone(),
                         issues: snap.issues.clone(),
                         now: chrono::Utc::now(),

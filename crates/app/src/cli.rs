@@ -1,5 +1,5 @@
 //! The `daily` control CLI an agent uses:
-//! `daily setup|status|sources|permissions|sync|update|mcp`, each with `--json`.
+//! `daily setup|status|sources|ingest|permissions|sync|update|mcp`, each with `--json`.
 //!
 //! Every command becomes one [`Request`]. It goes to the running app over the unix socket
 //! (`~/.daily/daily.sock`); when the app is not running it is handled directly on the store.
@@ -8,7 +8,7 @@
 use crate::{link, runtime};
 use clap::{Parser, Subcommand, ValueEnum};
 use daily_agentlink::{Request, Response, UpdateAction};
-use daily_core::{Permission, SourceKind, SourceState};
+use daily_core::{Permission, ProviderId, SourceKind, SourceState};
 use daily_store::Store;
 use serde_json::{Value, json};
 use std::process::ExitCode;
@@ -26,6 +26,9 @@ pub struct Cli {
     /// Open the Mail page, scroll it every frame, print frame-time stats, and exit.
     #[arg(long)]
     pub bench_scroll: bool,
+    /// Cycle pages, palette and boot motion every frame; print frame-time p50/p99 and exit.
+    #[arg(long)]
+    pub bench_anim: bool,
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
 }
@@ -48,7 +51,15 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<SourcesCmd>,
     },
-    /// macOS privacy permissions: check, or request one (the user clicks).
+    /// Push data the agent fetched (schema v1): `daily ingest mail --json <file|->`.
+    Ingest {
+        #[arg(value_enum)]
+        feed: FeedArg,
+        /// The JSON payload: a file path, or `-` for stdin (default).
+        #[arg(value_name = "FILE|-", default_value = "-")]
+        input: String,
+    },
+    /// macOS privacy permissions (only for the macos-local provider): check, or request one.
     Permissions {
         #[command(subcommand)]
         action: Option<PermissionsCmd>,
@@ -81,8 +92,12 @@ pub enum Cmd {
 #[derive(Subcommand)]
 pub enum SourcesCmd {
     List,
+    /// Turn a source on. Mail and calendar default to the agent-bridge provider.
     Enable {
         source: SourceKind,
+        /// mail/calendar: agent-bridge (default, the agent pushes data) or macos-local.
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
     },
     Disable {
         source: SourceKind,
@@ -92,6 +107,8 @@ pub enum SourcesCmd {
         source: SourceKind,
         #[arg(long)]
         disable: bool,
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
     },
     /// Check a source can work (tool signed in, permission granted). Exit code 1 if not.
     Test {
@@ -128,6 +145,27 @@ impl From<PermArg> for Permission {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+pub enum ProviderArg {
+    AgentBridge,
+    MacosLocal,
+}
+
+impl From<ProviderArg> for ProviderId {
+    fn from(p: ProviderArg) -> Self {
+        match p {
+            ProviderArg::AgentBridge => ProviderId::AgentBridge,
+            ProviderArg::MacosLocal => ProviderId::MacosLocal,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum FeedArg {
+    Mail,
+    Calendar,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 pub enum UpdateCmd {
     Check,
     Install,
@@ -161,6 +199,7 @@ enum Kind {
     Permissions,
     Test,
     Setup,
+    Ingest,
     Other,
 }
 
@@ -262,18 +301,35 @@ fn direct(req: Request) -> daily_core::Result<Value> {
             runtime::status_json(&open_store()?, &daily_updater::UpdateState::Idle, false)
         }
         Request::Sources => Ok(serde_json::to_value(open_store()?.source_statuses()?)?),
-        Request::SetSource { source, enabled } => Ok(serde_json::to_value(runtime::set_source(
-            &open_store()?,
+        Request::SetSource {
             source,
             enabled,
-        )?)?),
-        Request::TestSource { source } => {
-            link::test_source_json(source, &open_store()?.source_statuses()?)
+            provider,
+        } => {
+            let (s, _) = link::configure_source(&mut open_store()?, source, enabled, provider)?;
+            Ok(serde_json::to_value(s)?)
         }
-        Request::Permissions => Ok(link::permissions_json(
-            &open_store()?.source_statuses()?,
-            false,
-        )),
+        Request::TestSource { source } => {
+            let store = open_store()?;
+            match link::bridge_test(&store, source)? {
+                Some(v) => Ok(v),
+                None => link::test_source_json(source, &store.source_statuses()?),
+            }
+        }
+        Request::Permissions => {
+            let store = open_store()?;
+            Ok(link::permissions_json(
+                &store,
+                &store.source_statuses()?,
+                false,
+            ))
+        }
+        Request::IngestMail { batch } => {
+            crate::ingest::ingest(&mut open_store()?, SourceKind::Mail, &batch, &|_| {})
+        }
+        Request::IngestCalendar { batch } => {
+            crate::ingest::ingest(&mut open_store()?, SourceKind::Calendar, &batch, &|_| {})
+        }
         Request::RequestPermission { permission } => {
             link::request_permission(permission, &open_store()?.source_statuses()?, None)
         }
@@ -340,9 +396,15 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
         Cmd::Status => out(Kind::Status, dispatch(Request::Status)?),
         Cmd::Sources { action } => match action {
             None | Some(SourcesCmd::List) => out(Kind::Sources, dispatch(Request::Sources)?),
-            Some(SourcesCmd::Enable { source }) => set_source(source, true)?,
-            Some(SourcesCmd::Disable { source }) => set_source(source, false)?,
-            Some(SourcesCmd::Configure { source, disable }) => set_source(source, !disable)?,
+            Some(SourcesCmd::Enable { source, provider }) => {
+                set_source(source, true, provider.map(Into::into))?
+            }
+            Some(SourcesCmd::Disable { source }) => set_source(source, false, None)?,
+            Some(SourcesCmd::Configure {
+                source,
+                disable,
+                provider,
+            }) => set_source(source, !disable, provider.map(Into::into))?,
             Some(SourcesCmd::Test { source }) => {
                 let v = dispatch(Request::TestSource { source })?;
                 Out {
@@ -364,6 +426,14 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
             ),
         },
         Cmd::Sync { source } => out(Kind::Other, dispatch(Request::Sync { source })?),
+        Cmd::Ingest { feed, input } => {
+            let batch = read_payload(&input)?;
+            let req = match feed {
+                FeedArg::Mail => Request::IngestMail { batch },
+                FeedArg::Calendar => Request::IngestCalendar { batch },
+            };
+            out(Kind::Ingest, dispatch(req)?)
+        }
         Cmd::Update { action } => {
             let action = match action {
                 UpdateCmd::Check => UpdateAction::Check,
@@ -403,9 +473,51 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
     })
 }
 
-fn set_source(source: SourceKind, enabled: bool) -> daily_core::Result<Out> {
+/// Read an ingest payload from a file or stdin (`-`), bounded by the schema's size limit.
+fn read_payload(input: &str) -> daily_core::Result<Value> {
+    use std::io::Read;
+    let limit = daily_agentlink::ingest::MAX_PAYLOAD_BYTES;
+    let mut buf = Vec::new();
+    let reader: Box<dyn Read> = if input == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(
+            std::fs::File::open(input)
+                .map_err(|e| daily_core::Error::Command(format!("cannot read {input}: {e}")))?,
+        )
+    };
+    reader.take(limit as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > limit {
+        return Err(daily_core::Error::Parse(format!(
+            "payload is larger than {} MiB; split it into several merge batches",
+            limit / (1024 * 1024)
+        )));
+    }
+    if buf.iter().all(u8::is_ascii_whitespace) {
+        return Err(daily_core::Error::Parse(
+            "empty input: pass a JSON file or pipe JSON into `-`".into(),
+        ));
+    }
+    serde_json::from_slice(&buf).map_err(|e| {
+        daily_core::Error::Parse(format!(
+            "input is not valid JSON (line {}, column {}): {e}",
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
+fn set_source(
+    source: SourceKind,
+    enabled: bool,
+    provider: Option<ProviderId>,
+) -> daily_core::Result<Out> {
     Ok(Out {
-        value: dispatch(Request::SetSource { source, enabled })?,
+        value: dispatch(Request::SetSource {
+            source,
+            enabled,
+            provider,
+        })?,
         ok: true,
         kind: Kind::Sources,
     })
@@ -431,13 +543,37 @@ fn source_line(v: &Value) -> String {
     let detail = match &state {
         _ if !enabled => "off".to_owned(),
         SourceState::Ok => format!("ok · {} items", v["item_count"]),
-        other => other.describe_en(),
+        other => other.describe(),
     };
-    let mut line = format!("  {mark} {:<9} {detail}\n", s(&v["kind"]));
-    if enabled && state.needs_action() {
-        line.push_str(&format!("              sv: {}\n", state.describe_sv()));
+    format!("  {mark} {:<9} {detail}\n", s(&v["kind"]))
+}
+
+/// `provider: agent-bridge · last push 12 min ago (gmail) · 240 items` for mail/calendar.
+fn provider_line(p: &Value) -> Option<String> {
+    let name = p["provider"].as_str()?;
+    let mut line = format!("              provider {name}");
+    if name == "agent-bridge" {
+        match p["age_minutes"].as_i64() {
+            None => line.push_str(" · nothing pushed yet"),
+            Some(m) => {
+                let age = if m < 60 {
+                    format!("{m} min")
+                } else {
+                    format!("{} h", m / 60)
+                };
+                line.push_str(&format!(" · last push {age} ago"));
+                if let Some(src) = p["source"].as_str() {
+                    line.push_str(&format!(" ({src})"));
+                }
+                line.push_str(&format!(" · {} items", p["items"]));
+                if p["stale"] == true {
+                    line.push_str(" · STALE");
+                }
+            }
+        }
     }
-    line
+    line.push('\n');
+    Some(line)
 }
 
 fn perm_line(v: &Value) -> String {
@@ -477,10 +613,23 @@ fn render(kind: Kind, v: &Value) -> String {
             o.push_str("Sources:\n");
             for x in v["sources"].as_array().into_iter().flatten() {
                 o.push_str(&source_line(x));
+                if let Some(l) = provider_line(&v["providers"][s(&x["kind"])]) {
+                    o.push_str(&l);
+                }
             }
-            o.push_str("Permissions:\n");
-            for x in v["permissions"].as_array().into_iter().flatten() {
-                o.push_str(&perm_line(x));
+            let needed: Vec<&Value> = v["permissions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["needed"] == true)
+                .collect();
+            if needed.is_empty() {
+                o.push_str("Permissions: none needed (no source uses macos-local)\n");
+            } else {
+                o.push_str("Permissions:\n");
+                for x in needed {
+                    o.push_str(&perm_line(x));
+                }
             }
             let steps: Vec<&Value> = v["next_steps"].as_array().into_iter().flatten().collect();
             if steps.is_empty() {
@@ -520,6 +669,28 @@ fn render(kind: Kind, v: &Value) -> String {
             }
             o.push_str(&format!("\nPrompt:\n{}\n", s(&v["prompt"])));
         }
+        Kind::Ingest => {
+            o.push_str(&format!(
+                "✓ {}: {} received · {} new · {} updated · {} deleted · {} total ({}{})\n",
+                s(&v["feed"]),
+                v["received"],
+                v["new"],
+                v["updated"],
+                v["deleted"],
+                v["total"],
+                s(&v["mode"]),
+                v["source"]
+                    .as_str()
+                    .map(|x| format!(", {x}"))
+                    .unwrap_or_default(),
+            ));
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                o.push_str(&format!("  warning: {}\n", s(w)));
+            }
+            if v["more_warnings"].as_u64().unwrap_or(0) > 0 {
+                o.push_str(&format!("  … and {} more warnings\n", v["more_warnings"]));
+            }
+        }
         Kind::Other => {
             o.push_str(&serde_json::to_string_pretty(v).unwrap_or_default());
             o.push('\n');
@@ -551,6 +722,24 @@ mod tests {
         assert!(p(&["daily", "sync", "github"]).is_ok());
         assert!(p(&["daily", "setup", "--complete"]).is_ok());
         assert!(p(&["daily", "mcp"]).is_ok());
+        assert!(p(&["daily", "ingest", "mail", "--json", "-"]).is_ok());
+        assert!(p(&["daily", "ingest", "calendar", "--json", "events.json"]).is_ok());
+        assert!(p(&["daily", "ingest", "github", "-"]).is_err());
+        assert!(
+            p(&[
+                "daily",
+                "sources",
+                "enable",
+                "mail",
+                "--provider",
+                "macos-local"
+            ])
+            .is_ok()
+        );
+        assert!(p(&["daily", "sources", "enable", "mail", "--provider", "gmail"]).is_err());
+        let c = Cli::try_parse_from(["daily", "ingest", "mail", "--json", "f.json"]).unwrap();
+        assert!(c.json);
+        assert!(matches!(c.cmd, Some(Cmd::Ingest { ref input, .. }) if input == "f.json"));
         assert_eq!(p(&["daily"]).unwrap(), (false, false));
         assert!(p(&["daily", "sources", "enable", "fax"]).is_err());
     }
@@ -571,7 +760,12 @@ mod tests {
             "state": {"state": "setup_needed", "tool": "mail", "hint": "Mail has no account: open Mail and add an account"}
         }));
         assert!(line.contains("✗ mail      setup needed: Mail has no account"));
-        assert!(line.contains("sv: Mail har inget konto"));
+        assert!(!line.contains("sv:"));
+        assert!(
+            t.contains("provider agent-bridge · nothing pushed yet"),
+            "{t}"
+        );
+        assert!(t.contains("Permissions: none needed"), "{t}");
         let line = source_line(&json!({
             "kind": "calendar", "enabled": true, "item_count": 0,
             "state": {"state": "permission_needed", "permission": "calendar", "binary": "Daily.app"}

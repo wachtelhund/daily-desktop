@@ -83,21 +83,11 @@ impl SourceKind {
         }
     }
 
-    /// English label (first-run screen, CLI).
-    pub fn label_en(self) -> &'static str {
+    /// Display label (UI, CLI).
+    pub fn label(self) -> &'static str {
         match self {
             Self::Mail => "Mail",
             Self::Calendar => "Calendar",
-            Self::Github => "GitHub",
-            Self::Ai => "AI",
-        }
-    }
-
-    /// Swedish label for the UI.
-    pub fn label_sv(self) -> &'static str {
-        match self {
-            Self::Mail => "Mejl",
-            Self::Calendar => "Kalender",
             Self::Github => "GitHub",
             Self::Ai => "AI",
         }
@@ -193,8 +183,8 @@ impl SourceState {
         )
     }
 
-    /// One plain English line (`daily status`, agents).
-    pub fn describe_en(&self) -> String {
+    /// One plain line (UI, `daily status`, agents).
+    pub fn describe(&self) -> String {
         match self {
             Self::Off => "off".into(),
             Self::Ok => "ok".into(),
@@ -207,34 +197,6 @@ impl SourceState {
             }
             Self::SetupNeeded { hint, .. } => format!("setup needed: {hint}"),
             Self::Error { message } => format!("error: {message}"),
-        }
-    }
-
-    /// One plain Swedish line (the UI).
-    pub fn describe_sv(&self) -> String {
-        match self {
-            Self::Off => "av".into(),
-            Self::Ok => "klar".into(),
-            Self::Syncing => "synkar".into(),
-            Self::PermissionNeeded { permission, binary } => {
-                let p = match permission {
-                    Permission::Calendar => "Kalender-åtkomst",
-                    Permission::FullDiskAccess => "Fullständig skivåtkomst",
-                    Permission::Automation => "Automatisering",
-                };
-                if binary.is_empty() {
-                    format!("behöver {p}")
-                } else {
-                    format!("behöver {p} för {binary}")
-                }
-            }
-            Self::SetupNeeded { tool, .. } => match tool.as_str() {
-                "gh" => "gh saknas eller är inte inloggat".into(),
-                "claude" => "claude saknas eller är inte inloggat".into(),
-                "mail" => "Mail har inget konto: öppna Mail och lägg till ett".into(),
-                other => format!("{other} behöver ställas in"),
-            },
-            Self::Error { message } => format!("fel: {message}"),
         }
     }
 }
@@ -375,14 +337,14 @@ pub enum ItemRef {
 pub struct Insight {
     pub item: ItemRef,
     pub priority: Priority,
-    /// Short Swedish explanation ("Varför").
+    /// Short English explanation ("Why").
     pub why: String,
     /// Suggested reply/next step, if the AI produced one.
     pub draft: Option<String>,
     pub created: Timestamp,
 }
 
-/// The overview's lead paragraph ("Det här väntar på dig i dag").
+/// The overview's lead paragraph ("Today in brief").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Brief {
     pub text: String,
@@ -427,7 +389,42 @@ pub enum SyncEvent {
     Issues(Vec<Issue>),
     Insights(Vec<Insight>),
     Brief(Brief),
-    SetupChanged { complete: bool },
+    SetupChanged {
+        complete: bool,
+    },
+    /// Mail pushed or streamed in: upsert each item by id (stable ids). `new` lists the ids the
+    /// app had not seen before, so the UI can animate their arrival; the rest are updates.
+    MailUpserted {
+        items: Vec<MailItem>,
+        new: Vec<String>,
+    },
+    /// Events pushed or streamed in (see [`SyncEvent::MailUpserted`]).
+    EventsUpserted {
+        items: Vec<CalendarEvent>,
+        new: Vec<String>,
+    },
+    /// Items removed by id (tombstones, or a `replace` that dropped them).
+    Removed {
+        feed: Feed,
+        ids: Vec<String>,
+    },
+}
+
+/// A per-item collection in [`SyncEvent::Removed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feed {
+    Mail,
+    Events,
+}
+
+fn upsert_by_id<T: Clone>(list: &mut Vec<T>, items: Vec<T>, id: impl Fn(&T) -> &str) {
+    for it in items {
+        match list.iter_mut().find(|x| id(x) == id(&it)) {
+            Some(slot) => *slot = it,
+            None => list.push(it),
+        }
+    }
 }
 
 impl Snapshot {
@@ -454,6 +451,18 @@ impl Snapshot {
             }
             SyncEvent::Brief(b) => self.brief = Some(b),
             SyncEvent::SetupChanged { complete } => self.setup_complete = complete,
+            SyncEvent::MailUpserted { items, .. } => {
+                upsert_by_id(&mut self.mail, items, |m| &m.id);
+                self.mail.sort_by_key(|m| std::cmp::Reverse(m.received));
+            }
+            SyncEvent::EventsUpserted { items, .. } => {
+                upsert_by_id(&mut self.events, items, |e| &e.id);
+                self.events.sort_by_key(|e| e.start);
+            }
+            SyncEvent::Removed { feed, ids } => match feed {
+                Feed::Mail => self.mail.retain(|m| !ids.contains(&m.id)),
+                Feed::Events => self.events.retain(|e| !ids.contains(&e.id)),
+            },
         }
     }
 
@@ -487,6 +496,82 @@ pub trait CalendarSource: Send + Sync {
     fn events(&self, window: Window) -> Result<Vec<CalendarEvent>>;
 }
 
+// ---------------------------------------------------------------------------
+// Providers: where a source's data comes from
+// ---------------------------------------------------------------------------
+
+/// Where mail and calendar data come from. Chosen per source and stored in
+/// the cache (`provider.<source>`); no credentials are ever involved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProviderId {
+    /// The default: the user's agent pushes data (e.g. from Gmail and Google
+    /// Calendar, through its own connections) with `daily ingest` or the
+    /// `ingest.*` socket methods. Daily never talks to Google itself.
+    AgentBridge,
+    /// The Mac's own Mail store / EventKit. Off unless chosen explicitly.
+    MacosLocal,
+}
+
+impl ProviderId {
+    pub const ALL: [ProviderId; 2] = [Self::AgentBridge, Self::MacosLocal];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentBridge => "agent-bridge",
+            Self::MacosLocal => "macos-local",
+        }
+    }
+
+    /// Providers a source can use (empty: the source has a single built-in backend).
+    pub fn available_for(kind: SourceKind) -> &'static [ProviderId] {
+        match kind {
+            SourceKind::Mail | SourceKind::Calendar => &Self::ALL,
+            SourceKind::Github | SourceKind::Ai => &[],
+        }
+    }
+
+    /// The provider a source uses until one is chosen.
+    pub fn default_for(kind: SourceKind) -> Option<ProviderId> {
+        Self::available_for(kind).first().copied()
+    }
+
+    /// Data arrives by push (ingest) rather than by the app polling.
+    pub fn is_push(self) -> bool {
+        matches!(self, Self::AgentBridge)
+    }
+}
+
+impl std::fmt::Display for ProviderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ProviderId {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "agent-bridge" => Ok(Self::AgentBridge),
+            "macos-local" => Ok(Self::MacosLocal),
+            other => Err(Error::Parse(format!(
+                "unknown provider: {other} (expected agent-bridge or macos-local)"
+            ))),
+        }
+    }
+}
+
+/// A mail backend selectable per source. Pull providers are polled by the
+/// sync scheduler; push providers serve what the agent ingested.
+pub trait MailProvider: MailSource {
+    fn provider(&self) -> ProviderId;
+}
+
+/// A calendar backend selectable per source (see [`MailProvider`]).
+pub trait CalendarProvider: CalendarSource {
+    fn provider(&self) -> ProviderId;
+}
+
 /// Implemented in `crates/github` (`GhCli`, `FixtureGithub`).
 pub trait GithubSource: Send + Sync {
     fn pull_requests(&self) -> Result<Vec<PullRequest>>;
@@ -503,35 +588,35 @@ pub struct AiContext<'a> {
     pub now: Option<Timestamp>,
 }
 
-/// What the user asks for in the "Låt AI fixa" sheet.
+/// What the user asks for in the "Let AI fix it" sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiAction {
-    /// "Fixa": take the next step for the item.
+    /// "Fix it": take the next step for the item.
     Fix,
-    /// "Utkast till svar": a reply draft (mail).
+    /// "Draft reply": a reply draft (mail).
     DraftReply,
-    /// "Sammanfatta".
+    /// "Summarize".
     Summarize,
-    /// "Granska": review (pull requests).
+    /// "Review": review (pull requests).
     Review,
 }
 
 impl AiAction {
     pub const ALL: [AiAction; 4] = [Self::Fix, Self::DraftReply, Self::Summarize, Self::Review];
 
-    /// Swedish label for the UI.
-    pub fn label_sv(self) -> &'static str {
+    /// Display label (UI).
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Fix => "Fixa",
-            Self::DraftReply => "Utkast till svar",
-            Self::Summarize => "Sammanfatta",
-            Self::Review => "Granska",
+            Self::Fix => "Fix it",
+            Self::DraftReply => "Draft reply",
+            Self::Summarize => "Summarize",
+            Self::Review => "Review",
         }
     }
 }
 
-/// One "Låt AI fixa" request: the item, what to do, and the user's extra words.
+/// One "Let AI fix it" request: the item, what to do, and the user's extra words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiTask {
     pub item: ItemRef,
@@ -553,7 +638,7 @@ pub trait AiEngine: Send + Sync {
     fn draft_reply(&self, mail: &MailItem, body: &str) -> Result<String>;
     /// The overview brief for today.
     fn brief(&self, ctx: &AiContext<'_>) -> Result<Brief>;
-    /// "Låt AI fixa": free-form help with one item; returns Swedish plain text.
+    /// "Let AI fix it": free-form help with one item; returns English plain text.
     /// Engines that do not support it yet keep this default.
     fn assist(&self, task: &AiTask) -> Result<String> {
         Err(Error::Command(format!(
@@ -621,7 +706,7 @@ mod tests {
             serde_json::to_string(&AiAction::DraftReply).unwrap(),
             r#""draft_reply""#
         );
-        assert_eq!(AiAction::DraftReply.label_sv(), "Utkast till svar");
+        assert_eq!(AiAction::DraftReply.label(), "Draft reply");
     }
 
     #[test]
@@ -635,18 +720,13 @@ mod tests {
             r#"{"state":"permission_needed","permission":"full_disk_access","binary":"Daily.app"}"#
         );
         assert!(s.needs_action());
-        assert_eq!(s.describe_en(), "needs Full Disk Access for Daily.app");
-        assert!(s.describe_sv().contains("Fullständig skivåtkomst"));
+        assert_eq!(s.describe(), "needs Full Disk Access for Daily.app");
 
         let s = SourceState::from_error(&Error::SetupNeeded {
             tool: "mail".into(),
             hint: "open Mail and add an account".into(),
         });
-        assert_eq!(
-            s.describe_en(),
-            "setup needed: open Mail and add an account"
-        );
-        assert!(s.describe_sv().contains("öppna Mail"));
+        assert_eq!(s.describe(), "setup needed: open Mail and add an account");
         assert!(matches!(
             SourceState::from_error(&Error::Parse("x".into())),
             SourceState::Error { .. }
@@ -663,6 +743,56 @@ mod tests {
                 binary: String::new()
             }
         );
+    }
+
+    #[test]
+    fn providers() {
+        for p in ProviderId::ALL {
+            assert_eq!(p.as_str().parse::<ProviderId>().unwrap(), p);
+            assert_eq!(serde_json::to_value(p).unwrap(), p.as_str());
+        }
+        assert!("gmail".parse::<ProviderId>().is_err());
+        assert_eq!(
+            ProviderId::default_for(SourceKind::Mail),
+            Some(ProviderId::AgentBridge)
+        );
+        assert_eq!(
+            ProviderId::default_for(SourceKind::Calendar),
+            Some(ProviderId::AgentBridge)
+        );
+        assert_eq!(ProviderId::default_for(SourceKind::Github), None);
+        assert!(ProviderId::AgentBridge.is_push() && !ProviderId::MacosLocal.is_push());
+    }
+
+    #[test]
+    fn per_item_events_patch_in_place() {
+        let mut s = Snapshot::default();
+        let mut mail = fixtures::mail();
+        s.apply(SyncEvent::Mail(mail.clone()));
+        let n = s.mail.len();
+        mail[0].subject = "Changed".into();
+        let mut fresh = mail[0].clone();
+        fresh.id = "new-1".into();
+        fresh.received += chrono::Duration::days(1);
+        s.apply(SyncEvent::MailUpserted {
+            items: vec![mail[0].clone(), fresh],
+            new: vec!["new-1".into()],
+        });
+        assert_eq!(s.mail.len(), n + 1);
+        assert_eq!(s.mail[0].id, "new-1", "newest first");
+        assert!(s.mail.iter().any(|m| m.subject == "Changed"));
+        s.apply(SyncEvent::Removed {
+            feed: Feed::Mail,
+            ids: vec!["new-1".into()],
+        });
+        assert_eq!(s.mail.len(), n);
+        let j = serde_json::to_value(SyncEvent::Removed {
+            feed: Feed::Events,
+            ids: vec!["e".into()],
+        })
+        .unwrap();
+        assert_eq!(j["event"], "removed");
+        assert_eq!(j["feed"], "events");
     }
 
     #[test]

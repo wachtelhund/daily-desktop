@@ -18,7 +18,7 @@ pub const INPUT_ID: &str = "palette-input";
 fn verb(t: Target) -> &'static str {
     match t {
         Target::Page(_) => "Go",
-        Target::Refresh | Target::Help | Target::Ai => "Run",
+        Target::Refresh | Target::Help | Target::Ai | Target::ReduceMotion => "Run",
         Target::Mail(_) | Target::Event(_) | Target::Pr(_) | Target::Issue(_) => "Open",
     }
 }
@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn highlight_builds_for_unicode() {
-        let _ = highlighted("Öppna – roadmap ✦", "road", color::TEXT, size::BODY);
+        let _ = highlighted("Über – roadmap ✦", "road", color::TEXT, size::BODY);
         let _ = highlighted("plain", "", color::TEXT, size::BODY);
     }
 }

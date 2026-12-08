@@ -9,6 +9,8 @@ echo "== cargo clippy (-D warnings)"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "== cargo test"
 cargo test --workspace
+echo "== English-only check"
+scripts/check-english.sh
 echo "== gitleaks (full history, redacted)"
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "gitleaks not installed" >&2

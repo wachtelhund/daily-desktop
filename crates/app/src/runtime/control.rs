@@ -2,7 +2,7 @@
 //! `crates/agentlink`). Runs on the socket threads, never touches UI state:
 //! it writes the store and forwards to the UI through the bus.
 
-use super::{Bus, Handles, SyncRequest, set_source, status_json};
+use super::{Bus, Handles, SyncRequest, status_json};
 use daily_agentlink::{ControlHandler, Request, Response};
 use daily_core::{Error, Result, SourceKind, SourceStatus, SyncEvent};
 use daily_store::Store;
@@ -51,10 +51,26 @@ impl Control {
         // Requests that probe or open things: do not hold the store lock while they run.
         match req {
             Request::TestSource { source } => {
-                return crate::link::test_source_json(source, &self.sources()?);
+                let sources = self.sources()?;
+                {
+                    let store = self
+                        .store
+                        .lock()
+                        .map_err(|_| Error::Storage("lock poisoned".into()))?;
+                    if let Some(v) = crate::link::bridge_test(&store, source)? {
+                        return Ok(v);
+                    }
+                }
+                // Probes run subprocesses: the store lock is released by now.
+                return crate::link::test_source_json(source, &sources);
             }
             Request::Permissions => {
-                return Ok(crate::link::permissions_json(&self.sources()?, true));
+                let sources = self.sources()?;
+                let store = self
+                    .store
+                    .lock()
+                    .map_err(|_| Error::Storage("lock poisoned".into()))?;
+                return Ok(crate::link::permissions_json(&store, &sources, true));
             }
             Request::RequestPermission { permission } => {
                 let sync = self.handles.sync.clone();
@@ -65,7 +81,7 @@ impl Control {
             }
             _ => {}
         }
-        let store = self
+        let mut store = self
             .store
             .lock()
             .map_err(|_| Error::Storage("lock poisoned".into()))?;
@@ -77,8 +93,21 @@ impl Control {
         match req {
             Request::Status => status_json(&store, &update, true),
             Request::Sources => Ok(serde_json::to_value(store.source_statuses()?)?),
-            Request::SetSource { source, enabled } => {
-                let s = set_source(&store, source, enabled)?;
+            Request::SetSource {
+                source,
+                enabled,
+                provider,
+            } => {
+                let (s, switched) =
+                    crate::link::configure_source(&mut store, source, enabled, provider)?;
+                if switched {
+                    // The cache was cleared for the new provider.
+                    match source {
+                        SourceKind::Mail => self.emit(SyncEvent::Mail(Vec::new())),
+                        SourceKind::Calendar => self.emit(SyncEvent::Events(Vec::new())),
+                        SourceKind::Github | SourceKind::Ai => {}
+                    }
+                }
                 self.emit(SyncEvent::SourceStatus(s.clone()));
                 if enabled {
                     let _ = self.handles.sync.send(SyncRequest::One(source));
@@ -104,6 +133,12 @@ impl Control {
                 let details = daily_updater::Updater::from_env(daily_store::data_dir()).status();
                 let _ = self.handles.update.send(action);
                 Ok(json!({ "update": update, "action": action, "details": details }))
+            }
+            Request::IngestMail { batch } => {
+                crate::ingest::ingest(&mut store, SourceKind::Mail, &batch, &|e| self.emit(e))
+            }
+            Request::IngestCalendar { batch } => {
+                crate::ingest::ingest(&mut store, SourceKind::Calendar, &batch, &|e| self.emit(e))
             }
             Request::TestSource { .. }
             | Request::Permissions

@@ -3,18 +3,15 @@
 //! the UI awaits a oneshot channel, so nothing blocks the event loop.
 
 use crate::runtime::fixtures_mode;
-use daily_core::{Insight, ItemRef, MailItem, MailSource};
+use daily_core::{Insight, ItemRef, MailItem, MailProvider};
 use iced::futures::channel::oneshot;
 
 /// Longest mail body handed to the AI (chars).
 const MAX_BODY_CHARS: usize = 8_000;
 
-fn mail_source() -> Box<dyn MailSource> {
-    if fixtures_mode() {
-        Box::new(daily_mail::FixtureMail)
-    } else {
-        Box::new(daily_mail::LocalMail::discover())
-    }
+fn mail_source() -> Box<dyn MailProvider> {
+    // agent-bridge (pushed bodies) by default; macos-local when chosen.
+    crate::providers::mail_source(fixtures_mode())
 }
 
 async fn on_thread<T: Send + 'static>(
@@ -116,8 +113,7 @@ fn run_request(req: AiRequest, cancel: daily_ai::CancelToken, send: &dyn Fn(AiEv
                 .map(|b| truncate(&b, MAX_BODY_CHARS).to_owned())
                 .unwrap_or_else(|_| mail.snippet.clone());
             daily_ai::Job::DraftReply {
-                mail,
-                body,
+                mail: daily_ai::MailInput::from(&mail).with_body(body),
                 instructions,
             }
         }
@@ -228,7 +224,7 @@ mod tests {
 
     #[test]
     fn truncate_is_char_safe() {
-        assert_eq!(truncate("åäö", 2), "åä");
+        assert_eq!(truncate("éèê", 2), "éè");
         assert_eq!(truncate("ab", 5), "ab");
     }
 }
