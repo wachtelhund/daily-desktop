@@ -23,6 +23,7 @@ pub fn demo_app(snap: Snapshot) -> App {
     let mut a = App::new(snap, None, Handles { sync, update });
     a.now = demo::now();
     a.week_start = derived::monday_of(a.now.date_naive());
+    a.cal_day = a.now.date_naive();
     a.drawn = true;
     a.rebuild();
     settle(&mut a);
@@ -102,6 +103,47 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                 a.page = Page::Calendar;
                 let _ = a.select(Sel::Event(3));
             }),
+        ),
+        (
+            "mail-filter-empty",
+            "Mail, Starred filter with nothing starred",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                for m in &mut a.snap.mail {
+                    m.flagged = false;
+                }
+                a.rebuild();
+                a.mail_filter = derived::MailFilter::Starred;
+            }),
+        ),
+        (
+            "mail-empty",
+            "Mail before the agent has pushed any",
+            with(
+                demo_app(Snapshot {
+                    setup_complete: true,
+                    sources: demo::sources(|_| SourceState::Ok),
+                    ..Snapshot::default()
+                }),
+                |a| a.page = Page::Mail,
+            ),
+        ),
+        (
+            "calendar-today",
+            "Week calendar, today's agenda, nothing selected",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Calendar),
+        ),
+        (
+            "calendar-empty",
+            "Calendar before the agent has pushed any events",
+            with(
+                demo_app(Snapshot {
+                    setup_complete: true,
+                    sources: demo::sources(|_| SourceState::Ok),
+                    ..Snapshot::default()
+                }),
+                |a| a.page = Page::Calendar,
+            ),
         ),
         (
             "github",
