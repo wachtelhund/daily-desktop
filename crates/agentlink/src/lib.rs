@@ -13,8 +13,10 @@
 //! - [`state`]: the first-run state machine and setup progress.
 //! - [`setup`]: SETUP.md, setup.json, the prompt, clipboard, open-agent actions.
 //! - [`permissions`]: macOS permission reporting and source probes.
+//! - [`ingest`]: the agent-bridge push schema `v1` (validation; the app writes the cache).
 //! - [`mcp`]: the stdio MCP server.
 
+pub mod ingest;
 pub mod mcp;
 pub mod permissions;
 pub mod protocol;

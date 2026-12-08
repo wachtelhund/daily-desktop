@@ -4,8 +4,10 @@
 //! not running it works on the store directly.
 
 mod cli;
+mod ingest;
 mod jobs;
 mod link;
+mod providers;
 mod runtime;
 mod startup;
 mod theme;

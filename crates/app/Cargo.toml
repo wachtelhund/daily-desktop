@@ -25,6 +25,7 @@ iced_graphics.workspace = true
 clap.workspace = true
 log.workspace = true
 chrono.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

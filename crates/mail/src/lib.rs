@@ -243,6 +243,13 @@ fn parse_id(id: &str) -> Result<i64> {
         .map_err(|_| Error::Parse(format!("bad mail id: {id}")))
 }
 
+/// The `macos-local` mail provider (opt-in: `daily sources enable mail --provider macos-local`).
+impl daily_core::MailProvider for LocalMail {
+    fn provider(&self) -> daily_core::ProviderId {
+        daily_core::ProviderId::MacosLocal
+    }
+}
+
 impl MailSource for LocalMail {
     fn recent(&self, limit: usize) -> Result<Vec<MailItem>> {
         self.recent_since(None, limit).map(|(v, _)| v)

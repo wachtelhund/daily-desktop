@@ -10,7 +10,7 @@
 //!
 //! Both decode to the same [`Request`], so the app handles one enum.
 
-use daily_core::{Permission, SourceKind};
+use daily_core::{Permission, ProviderId, SourceKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -27,6 +27,9 @@ pub enum Request {
         source: SourceKind,
         #[serde(default = "yes")]
         enabled: bool,
+        /// Switch the source's provider (mail and calendar: `agent-bridge` or `macos-local`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<ProviderId>,
     },
     /// Check that a source can work right now (tool signed in, permission granted, store present).
     /// Reads nothing but metadata and exit codes; never prints source content.
@@ -45,6 +48,10 @@ pub enum Request {
     SetupComplete,
     /// Self-update control (`daily update check|install|status|rollback`).
     Update { action: UpdateAction },
+    /// Agent-bridge push of mail (schema `v1`, see [`crate::ingest`]).
+    IngestMail { batch: Value },
+    /// Agent-bridge push of calendar events (schema `v1`).
+    IngestCalendar { batch: Value },
 }
 
 fn yes() -> bool {
@@ -69,6 +76,8 @@ pub struct Method {
     cmd: &'static str,
     /// Fixed params merged in (used for `update.*`).
     fixed: Option<(&'static str, &'static str)>,
+    /// Params are not fields but one value nested under this key (ingest: `batch`).
+    wrap: Option<&'static str>,
     pub description: &'static str,
     /// JSON schema of the params object.
     pub params_schema: fn() -> Value,
@@ -92,7 +101,9 @@ fn configure_params() -> Value {
         "type": "object",
         "properties": {
             "source": { "type": "string", "enum": ["mail", "calendar", "github", "ai"] },
-            "enabled": { "type": "boolean", "default": true }
+            "enabled": { "type": "boolean", "default": true },
+            "provider": { "type": "string", "enum": ["agent-bridge", "macos-local"],
+                          "description": "mail/calendar only; default agent-bridge" }
         },
         "required": ["source"],
         "additionalProperties": false
@@ -116,12 +127,44 @@ fn permission_param() -> Value {
     })
 }
 
+fn ingest_mail_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 mail batch: {schema:\"v1\", source?, mode?: merge|replace, items: [{id, thread_id?, from:{name?,email}, to?, subject, snippet?, body_text?, date (RFC 3339), unread, starred, labels}], deleted?: [id]}",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source": { "type": "string" },
+            "mode": { "type": "string", "enum": ["merge", "replace"] },
+            "items": { "type": "array", "items": { "type": "object" } },
+            "deleted": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["schema"]
+    })
+}
+
+fn ingest_calendar_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 calendar batch: {schema:\"v1\", source?, mode?: merge|replace, window?: {from,to} (replace only), items: [{id, calendar, title, start, end, all_day, location?, attendees_count?, meeting_url?, color?, response?}], deleted?: [id]}",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source": { "type": "string" },
+            "mode": { "type": "string", "enum": ["merge", "replace"] },
+            "window": { "type": "object" },
+            "items": { "type": "array", "items": { "type": "object" } },
+            "deleted": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["schema"]
+    })
+}
+
 /// Every JSON-RPC method the control socket (and `daily mcp`) accepts.
 pub const METHODS: &[Method] = &[
     Method {
         name: "status",
         cmd: "status",
         fixed: None,
+        wrap: None,
         description: "Daily's version, whether setup is complete, each source's state, the macOS permissions, and the next setup steps. `ready` is true when every source is green.",
         params_schema: no_params,
     },
@@ -129,6 +172,7 @@ pub const METHODS: &[Method] = &[
         name: "sources.list",
         cmd: "sources",
         fixed: None,
+        wrap: None,
         description: "List the sources (mail, calendar, github, ai) with enabled flag, state, last sync and item count.",
         params_schema: no_params,
     },
@@ -136,6 +180,7 @@ pub const METHODS: &[Method] = &[
         name: "sources.configure",
         cmd: "set_source",
         fixed: None,
+        wrap: None,
         description: "Enable (default) or disable one source. Enabling queues a sync of that source.",
         params_schema: configure_params,
     },
@@ -143,6 +188,7 @@ pub const METHODS: &[Method] = &[
         name: "sources.test",
         cmd: "test_source",
         fixed: None,
+        wrap: None,
         description: "Check that one source can work now: gh signed in, claude CLI present, Mail store readable (Full Disk Access), Calendar access. Returns ok plus a short detail; never returns mail or calendar content.",
         params_schema: source_param,
     },
@@ -150,6 +196,7 @@ pub const METHODS: &[Method] = &[
         name: "permissions.check",
         cmd: "permissions",
         fixed: None,
+        wrap: None,
         description: "Which macOS privacy permissions Daily needs (Calendar, Full Disk Access, Automation), which binary must hold each, and whether it is granted.",
         params_schema: no_params,
     },
@@ -157,6 +204,7 @@ pub const METHODS: &[Method] = &[
         name: "permissions.request",
         cmd: "request_permission",
         fixed: None,
+        wrap: None,
         description: "Show the macOS prompt or open the right System Settings pane for one permission. The user must click Allow / toggle it themselves; ask them to.",
         params_schema: permission_param,
     },
@@ -164,6 +212,7 @@ pub const METHODS: &[Method] = &[
         name: "sync.now",
         cmd: "sync",
         fixed: None,
+        wrap: None,
         description: "Sync all enabled sources now, or only `source`.",
         params_schema: optional_source,
     },
@@ -171,12 +220,30 @@ pub const METHODS: &[Method] = &[
         name: "setup.complete",
         cmd: "setup_complete",
         fixed: None,
+        wrap: None,
         description: "Finish setup: the app leaves the first-run screen and shows the overview.",
         params_schema: no_params,
     },
     Method {
+        name: "ingest.mail",
+        cmd: "ingest_mail",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Push mail the agent fetched (e.g. from Gmail) in schema v1. Upserts by id (idempotent); mode replace makes the batch the full set; deleted removes ids. Returns counts, never content.",
+        params_schema: ingest_mail_params,
+    },
+    Method {
+        name: "ingest.calendar",
+        cmd: "ingest_calendar",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Push calendar events the agent fetched (e.g. from Google Calendar) in schema v1. Upserts by id; mode replace (optionally within window) makes the batch the full set; deleted removes ids.",
+        params_schema: ingest_calendar_params,
+    },
+    Method {
         name: "update.status",
         cmd: "update",
+        wrap: None,
         fixed: Some(("action", "status")),
         description: "Self-update state.",
         params_schema: no_params,
@@ -184,6 +251,7 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "update.check",
         cmd: "update",
+        wrap: None,
         fixed: Some(("action", "check")),
         description: "Check for a newer Daily release.",
         params_schema: no_params,
@@ -191,6 +259,7 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "update.install",
         cmd: "update",
+        wrap: None,
         fixed: Some(("action", "install")),
         description: "Install the newer release (the app restarts).",
         params_schema: no_params,
@@ -198,6 +267,7 @@ pub const METHODS: &[Method] = &[
     Method {
         name: "update.rollback",
         cmd: "update",
+        wrap: None,
         fixed: Some(("action", "rollback")),
         description: "Restore the previous Daily version.",
         params_schema: no_params,
@@ -243,6 +313,13 @@ impl Request {
                 format!("unknown method: {method_name}"),
             )
         })?;
+        if let Some(key) = m.wrap {
+            let mut obj = Map::new();
+            obj.insert("cmd".into(), Value::String(m.cmd.into()));
+            obj.insert(key.into(), params.cloned().unwrap_or(Value::Null));
+            return serde_json::from_value(Value::Object(obj))
+                .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("{method_name}: {e}")));
+        }
         let mut obj = match params {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(o)) => o.clone(),
@@ -281,6 +358,8 @@ impl Request {
                 UpdateAction::Status => "update.status",
                 UpdateAction::Rollback => "update.rollback",
             },
+            Request::IngestMail { .. } => "ingest.mail",
+            Request::IngestCalendar { .. } => "ingest.calendar",
         }
     }
 }
@@ -375,6 +454,7 @@ mod tests {
         let j = serde_json::to_string(&Request::SetSource {
             source: SourceKind::Github,
             enabled: true,
+            provider: None,
         })
         .unwrap();
         assert_eq!(
@@ -412,6 +492,8 @@ mod tests {
             (json!({"permission": "calendar"}), "permissions.request"),
             (json!({}), "sync.now"),
             (json!({}), "setup.complete"),
+            (json!({"schema": "v1"}), "ingest.mail"),
+            (json!({"schema": "v1"}), "ingest.calendar"),
             (json!({}), "update.status"),
             (json!({}), "update.check"),
             (json!({}), "update.install"),
@@ -431,9 +513,32 @@ mod tests {
             r,
             Request::SetSource {
                 source: SourceKind::Github,
-                enabled: true
+                enabled: true,
+                provider: None
             }
         );
+        let r = Request::from_rpc(
+            "sources.configure",
+            Some(&json!({"source": "mail", "provider": "macos-local"})),
+        )
+        .unwrap();
+        assert!(matches!(
+            r,
+            Request::SetSource {
+                provider: Some(ProviderId::MacosLocal),
+                ..
+            }
+        ));
+        let r =
+            Request::from_rpc("ingest.mail", Some(&json!({"schema": "v1", "items": []}))).unwrap();
+        assert_eq!(
+            r,
+            Request::IngestMail {
+                batch: json!({"schema": "v1", "items": []})
+            }
+        );
+        let j = serde_json::to_value(&r).unwrap();
+        assert_eq!(j["cmd"], "ingest_mail");
         let r = Request::from_rpc(
             "sources.configure",
             Some(&json!({"source": "github", "enabled": false})),

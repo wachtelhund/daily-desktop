@@ -566,7 +566,15 @@ impl App {
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
-                let mail_changed = matches!(e, SyncEvent::Mail(_));
+                let mail_changed = matches!(
+                    e,
+                    SyncEvent::Mail(_)
+                        | SyncEvent::MailUpserted { .. }
+                        | SyncEvent::Removed {
+                            feed: daily_core::Feed::Mail,
+                            ..
+                        }
+                );
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
@@ -1055,7 +1063,7 @@ fn rail_footer(app: &App) -> Element<'_, Message> {
         col = col.push(
             row![
                 mono(dot).size(size::CAPTION).color(c),
-                muted(s.kind.label_sv()),
+                muted(s.kind.label()),
                 iced::widget::space::horizontal(),
                 mono(s.item_count.to_string())
                     .size(size::CAPTION)
@@ -1066,7 +1074,7 @@ fn rail_footer(app: &App) -> Element<'_, Message> {
         );
         if s.state.needs_action() {
             col = col.push(
-                text(s.state.describe_sv())
+                text(s.state.describe())
                     .size(size::CAPTION)
                     .color(color::ORANGE),
             );

@@ -91,7 +91,7 @@ pub fn status_json(
         "sources": sources,
         "update": update,
     });
-    crate::link::augment_status(&mut v, &sources, setup_complete);
+    crate::link::augment_status(&mut v, store, &sources, setup_complete);
     Ok(v)
 }
 
