@@ -63,17 +63,18 @@ pub fn mailbox_name(url: &str) -> String {
     split_mailbox_url(url).1.pop().unwrap_or_default()
 }
 
-const INBOX_NAMES: &[&str] = &["inbox", "inkorg", "inkorgen"];
+// Mailbox names as localized by Mail/servers: English plus Swedish (parser input, not UI text).
+const INBOX_NAMES: &[&str] = &["inbox", "inkorg", "inkorgen"]; // english-check: allow-swedish-fixture
 const SENT_NAMES: &[&str] = &[
     "sent",
     "sent messages",
     "sent items",
     "sent mail",
-    "skickat",
-    "skickade",
-    "skickade meddelanden",
-    "skickade objekt",
-    "skickad e-post",
+    "skickat",              // english-check: allow-swedish-fixture
+    "skickade",             // english-check: allow-swedish-fixture
+    "skickade meddelanden", // english-check: allow-swedish-fixture
+    "skickade objekt",      // english-check: allow-swedish-fixture
+    "skickad e-post",       // english-check: allow-swedish-fixture
 ];
 
 pub fn is_inbox(url: &str) -> bool {
@@ -164,7 +165,7 @@ mod tests {
     fn decodes_and_encodes() {
         assert_eq!(percent_decode("Sent%20Items"), "Sent Items");
         assert_eq!(percent_decode("bad%zzx%4"), "bad%zzx%4");
-        assert_eq!(percent_decode("Skr%C3%A4p"), "Skräp");
+        assert_eq!(percent_decode("Caf%C3%A9"), "Café");
         assert_eq!(
             percent_encode_path("/a b/Envelope Index"),
             "/a%20b/Envelope%20Index"
@@ -177,7 +178,7 @@ mod tests {
         assert_eq!(h, "ACCT-1");
         assert_eq!(s, vec!["[Gmail]", "Sent Mail"]);
         assert!(is_sent("imap://ACCT-1/%5BGmail%5D/Sent%20Mail"));
-        assert!(is_inbox("ews://ACCT-2/Inkorgen"));
+        assert!(is_inbox("ews://ACCT-2/Inkorgen")); // english-check: allow-swedish-fixture (Swedish Mail mailbox name)
         assert!(is_inbox("imap://user@ACCT-3/INBOX"));
         assert!(!is_inbox("imap://ACCT-3/INBOX/Sub"));
         assert_eq!(split_mailbox_url("imap://user@ACCT-3/INBOX").0, "ACCT-3");
@@ -185,7 +186,7 @@ mod tests {
 
     #[test]
     fn snippets() {
-        assert_eq!(snippet("  hej\n\n  då  ", 50), "hej då");
+        assert_eq!(snippet("  hi\n\n  there  ", 50), "hi there");
         assert_eq!(snippet("abcdefghij", 5), "abcd…");
         assert_eq!(snippet("ab cd", 5), "ab cd");
         assert_eq!(snippet("", 5), "");

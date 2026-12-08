@@ -56,14 +56,14 @@ CREATE TABLE messages (
   conversation_id INTEGER, list_id_hash INTEGER);
 INSERT INTO mailboxes VALUES
   (1, 'imap://ACCT-A/INBOX'), (2, 'imap://ACCT-A/Sent%20Messages'),
-  (3, 'imap://ACCT-A/Archive'), (4, 'ews://ACCT-B/Inkorgen');
+  (3, 'imap://ACCT-A/Archive'), (4, 'ews://ACCT-B/Inkorgen'); -- english-check: allow-swedish-fixture (Swedish Mail mailbox name)
 INSERT INTO addresses VALUES
   (1, 'me@example.com', 'Me'), (2, 'ada@example.com', 'Ada Lind'),
-  (3, 'news@example.com', 'Nyhetsbrev'), (4, 'bob@example.org', NULL);
-INSERT INTO subjects VALUES (1, 'Lunch på fredag?'), (2, 'Veckans nyheter'),
-  (3, 'Faktura'), (4, 'Offert'), (5, 'Arkiverat'), (6, 'Möte');
-INSERT INTO summaries VALUES (1, 'Hej!   Ska vi ses
-på fredag?'), (2, 'Nytt den här veckan');
+  (3, 'news@example.com', 'Newsletter'), (4, 'bob@example.org', NULL);
+INSERT INTO subjects VALUES (1, 'Lunch on Friday?'), (2, 'Weekly news'),
+  (3, 'Invoice'), (4, 'Quote'), (5, 'Archived'), (6, 'Meeting');
+INSERT INTO summaries VALUES (1, 'Hi!   Shall we meet
+on Friday?'), (2, 'New this week');
 ";
 
 /// (rowid, sender, prefix, subject, summary, date, mailbox, read, flagged, deleted, conv, list)
@@ -118,20 +118,20 @@ fn fake(name: &str) -> Fake {
         inbox.join("Messages/12.emlx"),
         &emlx(
             "From: Ada Lind <ada@example.com>\r\nSubject: Re: Lunch\r\n\
-             Content-Type: text/plain; charset=utf-8\r\n\r\nFredag funkar!\r\n\r\n\r\n/Ada\r\n",
+             Content-Type: text/plain; charset=utf-8\r\n\r\nFriday works!\r\n\r\n\r\n/Ada\r\n",
         ),
     );
     write(
         inbox.join("1/Messages/1500.partial.emlx"),
         &emlx(
-            "From: bob@example.org\r\nSubject: Möte\r\nContent-Type: text/html\r\n\r\n\
-             <html><body><p>Ses <b>kl 10</b>?</p></body></html>\r\n",
+            "From: bob@example.org\r\nSubject: Meeting\r\nContent-Type: text/html\r\n\r\n\
+             <html><body><p>Meet <b>at 10</b>?</p></body></html>\r\n",
         ),
     );
     // Off the computed path: found by the bounded walk.
     write(
-        f.vroot().join("ACCT-B/Inkorgen.mbox/old/layout/13.emlx"),
-        &emlx("Subject: N\r\n\r\nNyheter i text\r\n"),
+        f.vroot().join("ACCT-B/Inkorgen.mbox/old/layout/13.emlx"), // english-check: allow-swedish-fixture (Swedish Mail mailbox name)
+        &emlx("Subject: N\r\n\r\nNews in text\r\n"),
     );
     f
 }
@@ -182,7 +182,7 @@ fn lists_inbox_newest_first() {
     assert_eq!(ids(&v), ["1500", "13", "12", "15", "10"]);
 
     let m12 = &v[2];
-    assert_eq!(m12.subject, "Re: Lunch på fredag?");
+    assert_eq!(m12.subject, "Re: Lunch on Friday?");
     assert_eq!(m12.from_name, "Ada Lind");
     assert_eq!(m12.from_addr, "ada@example.com");
     assert_eq!(m12.thread_id.as_deref(), Some("100"));
@@ -190,8 +190,8 @@ fn lists_inbox_newest_first() {
     assert!(m12.unread && !m12.flagged);
     assert_eq!(m12.mailbox, "INBOX");
 
-    assert_eq!(v[4].snippet, "Hej! Ska vi ses på fredag?");
-    assert_eq!(v[1].mailbox, "Inkorgen");
+    assert_eq!(v[4].snippet, "Hi! Shall we meet on Friday?");
+    assert_eq!(v[1].mailbox, "Inkorgen"); // english-check: allow-swedish-fixture (Swedish Mail mailbox name)
     assert_eq!(v[0].from_name, "bob");
     assert!(v[0].flagged);
     assert!(!v[3].unread);
@@ -242,7 +242,7 @@ fn sees_mail_still_in_the_wal() {
     assert!(sibling_exists(&f.index(), "-wal"));
     let v = f.mail().recent(1).unwrap();
     assert_eq!(ids(&v), ["1600"]);
-    assert_eq!(v[0].subject, "Faktura");
+    assert_eq!(v[0].subject, "Invoice");
     drop(w);
 }
 
@@ -269,11 +269,11 @@ fn threads_oldest_first() {
 fn bodies_from_emlx() {
     let f = fake("body");
     let m = f.mail();
-    assert_eq!(m.body("12").unwrap(), "Fredag funkar!\n\n/Ada");
-    assert_eq!(m.body("1500").unwrap(), "Ses kl 10?");
-    assert_eq!(m.body("13").unwrap(), "Nyheter i text");
+    assert_eq!(m.body("12").unwrap(), "Friday works!\n\n/Ada");
+    assert_eq!(m.body("1500").unwrap(), "Meet at 10?");
+    assert_eq!(m.body("13").unwrap(), "News in text");
     // Not downloaded: falls back to Mail's stored summary.
-    assert_eq!(m.body("10").unwrap(), "Hej!   Ska vi ses\npå fredag?");
+    assert_eq!(m.body("10").unwrap(), "Hi!   Shall we meet\non Friday?");
     assert!(matches!(m.body("999"), Err(Error::Parse(_))));
     assert!(matches!(m.body("abc"), Err(Error::Parse(_))));
 }
@@ -283,7 +283,7 @@ fn explicit_index_path() {
     let f = fake("explicit");
     let m = LocalMail::at(f.index());
     assert_eq!(m.recent(50).unwrap().len(), 5);
-    assert_eq!(m.body("12").unwrap(), "Fredag funkar!\n\n/Ada");
+    assert_eq!(m.body("12").unwrap(), "Friday works!\n\n/Ada");
 }
 
 #[cfg(unix)]
@@ -325,14 +325,14 @@ fn old_schema_without_optional_columns() {
            date_received INTEGER, mailbox INTEGER);
          INSERT INTO mailboxes VALUES (1, 'imap://X/INBOX');
          INSERT INTO addresses VALUES (1, 'x@example.com', '');
-         INSERT INTO messages VALUES (1, 1, 'Gammal', 1700000000, 1);",
+         INSERT INTO messages VALUES (1, 1, 'Old', 1700000000, 1);",
     )
     .unwrap();
     drop(c);
     let v = LocalMail::at(idx).recent(5).unwrap();
     let _ = std::fs::remove_dir_all(&home);
     assert_eq!(v.len(), 1);
-    assert_eq!(v[0].subject, "Gammal");
+    assert_eq!(v[0].subject, "Old");
     assert_eq!(v[0].from_name, "x");
     assert!(!v[0].unread && v[0].thread_id.is_none() && v[0].needs_reply);
 }

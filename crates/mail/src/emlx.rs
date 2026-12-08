@@ -147,8 +147,8 @@ mod tests {
 
     #[test]
     fn plain_text_body() {
-        let m = "From: A <a@example.com>\r\nSubject: Hej\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHej p=C3=A5 dig!   \r\n\r\n\r\n\r\nMvh\r\n";
-        assert_eq!(body_text(&emlx(m)).unwrap(), "Hej på dig!\n\nMvh");
+        let m = "From: A <a@example.com>\r\nSubject: Hello\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello caf=C3=A9!   \r\n\r\n\r\n\r\nRegards\r\n";
+        assert_eq!(body_text(&emlx(m)).unwrap(), "Hello café!\n\nRegards");
     }
 
     #[test]
