@@ -467,7 +467,7 @@ pub mod tests {
         f.on_queued(
             "r1",
             AgentKind::Fix,
-            item.clone(),
+            Some(item.clone()),
             AgentDelivery::Queued,
             now,
         );
