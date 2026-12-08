@@ -1365,6 +1365,8 @@ struct AgentV1 {
     #[serde(default)]
     matter_id: Option<String>,
     #[serde(default)]
+    step_id: Option<String>,
+    #[serde(default)]
     error_code: Option<String>,
 }
 
@@ -1403,6 +1405,8 @@ pub struct AgentUpdate {
     pub proposal_summary: Option<String>,
     pub proposal_actions: Option<Vec<ActionUpdate>>,
     pub matter_id: Option<String>,
+    /// The matter step this result completes (Daily ticks it once an action is done/sent).
+    pub step_id: Option<String>,
     pub error_code: Option<String>,
 }
 
@@ -1617,6 +1621,9 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             proposal_summary,
             proposal_actions,
             error_code: code(&mut e, &p("error_code"), a.error_code),
+            step_id: a
+                .step_id
+                .filter(|s| !s.trim().is_empty() && s.len() <= MAX_ID_LEN),
             matter_id: a
                 .matter_id
                 .filter(|m| !m.trim().is_empty() && m.len() <= MAX_ID_LEN),
@@ -1721,7 +1728,11 @@ pub fn merge_result(
                     if x.target.is_some() {
                         a.target = x.target;
                     }
-                    if let Some(v) = x.status {
+                    // A later agent status wins, but an action never goes back to proposed once
+                    // the user acted on it (optimistic approve/dismiss, or the agent moved it).
+                    if let Some(v) = x.status
+                        && !(v == ActionStatus::Proposed && a.status != ActionStatus::Proposed)
+                    {
                         a.status = v;
                     }
                     if x.link.is_some() {

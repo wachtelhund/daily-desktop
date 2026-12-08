@@ -254,7 +254,12 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         }
         a.action = stored_action(store, &a.request_id, &a.action_id);
     }
+    let optimistic_body =
+        matches!(kind, AgentKind::Approve | AgentKind::Dismiss).then(|| body.clone());
     push_body(store, &id, kind, body, title, now)?;
+    if let Some(b) = optimistic_body {
+        optimistic(store, &b, now)?;
+    }
     Ok(id)
 }
 
@@ -515,6 +520,392 @@ pub fn sync_now() -> std::result::Result<String, SyncRefused> {
     Ok(id)
 }
 
+// ---------------------------------------------------------------------------
+// v0.5.0 bugs: live action states from both sources, optimistic approve/dismiss,
+// matter progress, reopen-existing, sync state, visible ingest warnings
+// ---------------------------------------------------------------------------
+
+/// Record changed results so the open app re-reads them whichever process wrote them
+/// (pid 0 is never "ours"; re-emitting a result is idempotent).
+fn announce(store: &Store, ids: Vec<String>, now: DateTime<Utc>) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let push = crate::ingest::AgentPush {
+        at: now,
+        writer_pid: 0,
+        request_ids: ids,
+    };
+    store.set_kv(
+        crate::ingest::AGENT_PUSH_KEY,
+        &serde_json::to_string(&push)?,
+    )?;
+    Ok(())
+}
+
+/// Set actions of the proposal answered by `request_id` (`action_id: None` = every action still
+/// proposed) with `f(current) -> Option<new>`. Stores and returns the result if anything changed.
+fn update_actions(
+    store: &Store,
+    request_id: &str,
+    action_id: Option<&str>,
+    f: impl Fn(&daily_core::ProposalAction) -> Option<daily_core::ProposalAction>,
+) -> Result<Option<AgentResult>> {
+    let Some(mut r) = stored_result(store, request_id) else {
+        return Ok(None);
+    };
+    let Some(p) = r.proposal.as_mut() else {
+        return Ok(None);
+    };
+    let mut changed = false;
+    for a in p.actions.iter_mut() {
+        if action_id.is_some_and(|id| id != a.action_id) {
+            continue;
+        }
+        if let Some(n) = f(a)
+            && n != *a
+        {
+            *a = n;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    store.put_agent_result(
+        request_id,
+        &serde_json::to_string(&r)?,
+        r.received_at.timestamp(),
+    )?;
+    Ok(Some(r))
+}
+
+/// Approve / Dismiss pressed: show it at once (persisted). Approve sets the action `approved`
+/// (from proposed or failed); Dismiss sets it, or every proposed action, `dismissed`. A later
+/// agent status wins, except that nothing goes back to `proposed`.
+fn optimistic(store: &Store, body: &RequestBody, now: DateTime<Utc>) -> Result<()> {
+    use daily_core::ActionStatus as A;
+    let changed = if let Some(a) = &body.approve {
+        update_actions(store, &a.request_id, Some(&a.action_id), |x| {
+            matches!(x.status, A::Proposed | A::Failed).then(|| {
+                let mut x = x.clone();
+                x.status = A::Approved;
+                x.error = None;
+                x.error_code = None;
+                x
+            })
+        })?
+    } else if let Some(d) = &body.dismiss {
+        update_actions(store, &d.request_id, d.action_id.as_deref(), |x| {
+            (x.status == A::Proposed || (d.action_id.is_some() && x.status == A::Failed)).then(
+                || {
+                    let mut x = x.clone();
+                    x.status = A::Dismissed;
+                    x
+                },
+            )
+        })?
+    } else {
+        None
+    };
+    if let Some(r) = changed {
+        announce(store, vec![r.request_id], now)?;
+    }
+    Ok(())
+}
+
+/// The result of an `approve` / `dismiss` request also moves the action it was about (the
+/// agent may report on either request id). Returns the original result if it changed.
+pub fn propagate(
+    store: &Store,
+    sent: &OutboxEntry,
+    r: &AgentResult,
+) -> Result<Option<AgentResult>> {
+    use daily_core::{ActionStatus as A, ResultStatus as S};
+    let Ok(body) = serde_json::from_str::<RequestBody>(&sent.body) else {
+        return Ok(None);
+    };
+    if let Some(a) = &body.approve {
+        return update_actions(store, &a.request_id, Some(&a.action_id), |x| {
+            if x.status.is_terminal() && x.status != A::Failed {
+                return None;
+            }
+            let mut x = x.clone();
+            match r.status {
+                S::Done | S::Ok => {
+                    x.status = if x.kind.sends_mail() {
+                        A::Sent
+                    } else {
+                        A::Done
+                    };
+                    if x.link.is_none() {
+                        x.link = r.link.clone();
+                    }
+                    x.error = None;
+                    x.error_code = None;
+                }
+                S::Failed | S::Error => {
+                    x.status = A::Failed;
+                    x.error = r.error.clone().or(x.error);
+                    x.error_code = r.error_code.clone().or(x.error_code);
+                }
+                S::Pending | S::Running if x.status == A::Approved => x.status = A::Running,
+                _ => return None,
+            }
+            Some(x)
+        });
+    }
+    if let Some(d) = &body.dismiss
+        && matches!(r.status, S::Done | S::Ok)
+    {
+        return update_actions(store, &d.request_id, d.action_id.as_deref(), |x| {
+            (!x.status.is_terminal() && !x.status.in_motion()).then(|| {
+                let mut x = x.clone();
+                x.status = A::Dismissed;
+                x
+            })
+        });
+    }
+    Ok(None)
+}
+
+/// Did an action reach done/sent between `prev` and `now`?
+pub fn newly_done(prev: Option<&AgentResult>, now: &AgentResult) -> bool {
+    use daily_core::ActionStatus as A;
+    let done = |s: A| matches!(s, A::Done | A::Sent);
+    let before = |id: &str| {
+        prev.and_then(|p| p.proposal.as_ref())
+            .and_then(|p| p.actions.iter().find(|a| a.action_id == id))
+            .is_some_and(|a| done(a.status))
+    };
+    now.proposal.as_ref().is_some_and(|p| {
+        p.actions
+            .iter()
+            .any(|a| done(a.status) && !before(&a.action_id))
+    })
+}
+
+/// An action of a matter's request got done: tick the step (`step_id` from the result, else
+/// the request's `matter.step_id`) locally, or else mark the matter updated just now. Returns
+/// the matter as it now reads (local ticks applied).
+pub fn advance_matter(
+    store: &Store,
+    sent: &OutboxEntry,
+    matter_id: Option<&str>,
+    step_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Option<Matter>> {
+    let body: Option<RequestBody> = serde_json::from_str(&sent.body).ok();
+    // An approve's matter is the one of the proposal it approved.
+    let orig_body = body
+        .as_ref()
+        .and_then(|b| b.approve.as_ref().map(|a| a.request_id.clone()))
+        .and_then(|id| store.outbox_get(&id).ok().flatten())
+        .and_then(|e| serde_json::from_str::<RequestBody>(&e.body).ok());
+    let req_matter = body
+        .as_ref()
+        .and_then(|b| b.matter.clone())
+        .or_else(|| orig_body.as_ref().and_then(|b| b.matter.clone()));
+    let Some(mid) = matter_id
+        .map(str::to_owned)
+        .or_else(|| req_matter.as_ref().map(|m| m.id.clone()))
+        .or_else(|| {
+            body.as_ref()
+                .and_then(|b| b.item.clone())
+                .filter(|i| i.kind == AgentItemType::Matter)
+                .map(|i| i.id)
+        })
+    else {
+        return Ok(None);
+    };
+    let Some(mut m) = store.get_many::<Matter>(&[mid.as_str()])?.pop() else {
+        return Ok(None);
+    };
+    let step = step_id
+        .map(str::to_owned)
+        .or_else(|| req_matter.filter(|r| r.id == mid).and_then(|r| r.step_id));
+    match step.filter(|s| m.next_steps.iter().any(|x| &x.id == s)) {
+        Some(s) => store.set_step_done(&mid, &s, true, now.timestamp())?,
+        None => {
+            m.updated_at = now;
+            store.upsert_shared(std::slice::from_ref(&m))?;
+        }
+    }
+    let mut v = vec![m];
+    store.apply_step_ticks(&mut v)?;
+    store.set_kv(
+        crate::ingest::MATTERS_PUSH_KEY,
+        &serde_json::to_string(&crate::ingest::MattersPush {
+            at: now,
+            writer_pid: 0,
+            total: store.count(daily_store::Collection::Matters)?,
+        })?,
+    )?;
+    Ok(v.pop())
+}
+
+/// kv: the latest rejected or ignored agent results (shown in the activity tray, never silent).
+const WARN_KEY: &str = "agent.ingest_warnings";
+const MAX_WARNINGS: usize = 50;
+
+/// A result Nod could not take (invalid payload, unknown request, wrong kind).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IngestWarning {
+    pub at: DateTime<Utc>,
+    /// The request it was about, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    pub message: String,
+}
+
+/// Keep `ws` (newest last), dropping entries older than a day and beyond [`MAX_WARNINGS`].
+pub fn record_warnings(store: &Store, ws: Vec<IngestWarning>, now: DateTime<Utc>) -> Result<()> {
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let mut all = ingest_warnings_in(store, now);
+    all.extend(ws);
+    let skip = all.len().saturating_sub(MAX_WARNINGS);
+    let all: Vec<_> = all.into_iter().skip(skip).collect();
+    store.set_kv(WARN_KEY, &serde_json::to_string(&all)?)?;
+    Ok(())
+}
+
+/// Warnings of the last 24 h, oldest first.
+pub fn ingest_warnings_in(store: &Store, now: DateTime<Utc>) -> Vec<IngestWarning> {
+    let from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
+    store
+        .get_kv(WARN_KEY)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str::<Vec<IngestWarning>>(&j).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| w.at >= from)
+        .collect()
+}
+
+/// Rejected / ignored agent results of the last 24 h (the tray shows them).
+pub fn ingest_warnings() -> Vec<IngestWarning> {
+    open()
+        .map(|s| ingest_warnings_in(&s, Utc::now()))
+        .unwrap_or_default()
+}
+
+/// What "Fix" / "Act" / "Do it for me" is about, to find an earlier request for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Item(AgentItem),
+    Matter(MatterRef),
+}
+
+/// The request to show when the user reopens Fix / Act / Do it for me on the same item or
+/// matter (+ step): the newest one that is unresolved, or resolved within the last 24 h.
+/// `None` = start a new request. "Run again" uses [`retry`] / a new request explicitly.
+pub fn existing_request_in(
+    store: &Store,
+    kind: AgentKind,
+    target: &Target,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let keep_from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
+    let recent = store
+        .outbox_recent(now.timestamp() - 7 * 24 * 3600, 500)
+        .ok()?;
+    for e in recent {
+        if kind_of(&e) != Some(kind) {
+            continue;
+        }
+        let Ok(b) = serde_json::from_str::<RequestBody>(&e.body) else {
+            continue;
+        };
+        let same = match target {
+            Target::Item(i) => b.item.as_ref() == Some(i),
+            Target::Matter(m) => b.matter.as_ref() == Some(m),
+        };
+        if !same {
+            continue;
+        }
+        let r = stored_result(store, &e.request_id);
+        let state = activity_state(&e, r.as_ref());
+        let recent_enough = r.as_ref().map_or(ts(e.created_at), |r| r.received_at) >= keep_from;
+        if !state.is_finished() || recent_enough {
+            return Some(e.request_id);
+        }
+    }
+    None
+}
+
+/// [`existing_request_in`] on the app's store.
+pub fn existing_request(kind: AgentKind, target: &Target) -> Option<String> {
+    existing_request_in(&open().ok()?, kind, target, Utc::now())
+}
+
+/// "Sync now" as the button and the tray show it (survives restarts: built from the store).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncState {
+    /// Never synced (or not in the last 24 h).
+    Idle,
+    /// Sent; no done/failed result yet. Elapsed = now - `since`.
+    Running {
+        request_id: String,
+        since: DateTime<Utc>,
+    },
+    /// "Synced" at `at`.
+    Done {
+        request_id: String,
+        at: DateTime<Utc>,
+    },
+    /// Failed (or no answer within 30 min): show the error and a retry.
+    Failed {
+        request_id: String,
+        at: DateTime<Utc>,
+        error: String,
+    },
+}
+
+/// [`sync_state`] on `store` at `now`.
+pub fn sync_state_in(store: &Store, now: DateTime<Utc>) -> SyncState {
+    let Some(l) = store
+        .get_kv(SYNC_KEY)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str::<LastSync>(&j).ok())
+    else {
+        return SyncState::Idle;
+    };
+    let id = l.request_id.clone();
+    match stored_result(store, &l.request_id) {
+        Some(r) if r.status.is_failure() => SyncState::Failed {
+            request_id: id,
+            at: r.received_at,
+            error: r
+                .error
+                .unwrap_or_else(|| "The agent could not finish the sync.".into()),
+        },
+        Some(r) if r.status.is_final() => SyncState::Done {
+            request_id: id,
+            at: r.received_at,
+        },
+        _ if (now - l.at).num_seconds() >= SYNC_STALE_SECS => SyncState::Failed {
+            request_id: id,
+            at: l.at + chrono::Duration::seconds(SYNC_STALE_SECS),
+            error: "No answer from your agent.".into(),
+        },
+        _ => SyncState::Running {
+            request_id: id,
+            since: l.at,
+        },
+    }
+}
+
+/// The state of "Sync now" for the button and the tray.
+pub fn sync_state() -> SyncState {
+    open()
+        .map(|s| sync_state_in(&s, Utc::now()))
+        .unwrap_or(SyncState::Idle)
+}
+
 /// kv: `agent.retry.<old request id>` = the request that re-ran it.
 const RETRY_KEY: &str = "agent.retry.";
 
@@ -744,36 +1135,41 @@ pub const ACTIVITY_KEEP_HOURS: i64 = 24;
 
 /// The activity state of a request from its delivery and the agent's latest result.
 pub fn activity_state(e: &OutboxEntry, r: Option<&AgentResult>) -> ActivityState {
-    use daily_core::{ActionStatus as A, ResultStatus as S};
+    use daily_core::ResultStatus as S;
+    let kind = kind_of(e);
     let Some(r) = r else {
-        return if e.delivered_at.is_some() {
-            ActivityState::Sent
-        } else {
-            ActivityState::Queued
+        return match (e.delivered_at.is_some(), kind) {
+            // A delivered sync runs until the agent reports done or failed.
+            (true, Some(AgentKind::Sync)) => ActivityState::Running,
+            (true, _) => ActivityState::Sent,
+            (false, _) => ActivityState::Queued,
         };
     };
-    let actions = r
-        .proposal
-        .as_ref()
-        .map(|p| p.actions.as_slice())
-        .unwrap_or_default();
-    let in_motion = actions
-        .iter()
-        .any(|a| matches!(a.status, A::Approved | A::Running | A::Sending));
-    match r.status {
-        S::NeedsYou => ActivityState::NeedsYou,
-        S::Pending | S::Running => ActivityState::Running,
-        S::Failed | S::Error => ActivityState::Failed,
-        S::Done | S::Ok if in_motion => ActivityState::Running,
-        // A proposal waiting for the user's approval needs them.
-        S::Done | S::Ok
-            if actions
-                .iter()
-                .any(|a| a.status == A::Proposed && a.reply_guard.is_none()) =>
-        {
-            ActivityState::NeedsYou
+    if r.status.is_failure() {
+        return ActivityState::Failed;
+    }
+    // A proposal decides by its actions, whatever the request-level status says.
+    if let Some(p) = r.proposal.as_ref().filter(|p| !p.actions.is_empty()) {
+        let waiting = |a: &&daily_core::ProposalAction| {
+            a.status == daily_core::ActionStatus::Proposed && a.reply_guard.is_none()
+        };
+        if p.actions.iter().any(|a| waiting(&a)) {
+            return ActivityState::NeedsYou;
         }
+        // A guarded ("Already replied") action can never be approved: it counts as finished.
+        if p.actions
+            .iter()
+            .all(|a| a.status.is_terminal() || a.status == daily_core::ActionStatus::Proposed)
+        {
+            return ActivityState::Done;
+        }
+        return ActivityState::Running;
+    }
+    match r.status {
+        S::Pending | S::Running => ActivityState::Running,
+        S::NeedsYou => ActivityState::NeedsYou,
         S::Done | S::Ok => ActivityState::Done,
+        S::Failed | S::Error => ActivityState::Failed,
     }
 }
 
@@ -784,6 +1180,7 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
     let keep_from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
     let mut out = Vec::new();
     let recent = store.outbox_recent(since, 500)?;
+    let warnings = ingest_warnings_in(store, now);
     // new request id -> the request it re-ran (the original fix/act/do_it wins over an approve).
     let mut retry_of: std::collections::HashMap<String, String> = Default::default();
     for e in &recent {
@@ -813,10 +1210,6 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
                     .map(|x| (x, a.request_id.clone()))
             });
         let mut state = activity_state(&e, r.as_ref());
-        // A delivered sync runs until the agent reports done or failed.
-        if kind == AgentKind::Sync && state == ActivityState::Sent {
-            state = ActivityState::Running;
-        }
         let mut action_failed_at = None;
         if r.is_none()
             && let Some((x, orig)) = &approved
@@ -906,6 +1299,11 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
             expired,
             retried_as: store.get_kv(&format!("{RETRY_KEY}{}", e.request_id))?,
             retry_of: retry_of.remove(&e.request_id),
+            warning: warnings
+                .iter()
+                .rev()
+                .find(|w| w.request_id.as_deref() == Some(e.request_id.as_str()))
+                .map(|w| w.message.clone()),
         });
     }
     Ok(out)
