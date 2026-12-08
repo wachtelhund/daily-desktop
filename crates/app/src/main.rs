@@ -4,6 +4,7 @@
 //! not running it works on the store directly.
 
 mod cli;
+mod jobs;
 mod link;
 mod runtime;
 mod startup;

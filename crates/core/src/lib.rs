@@ -503,6 +503,47 @@ pub struct AiContext<'a> {
     pub now: Option<Timestamp>,
 }
 
+/// What the user asks for in the "Låt AI fixa" sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiAction {
+    /// "Fixa": take the next step for the item.
+    Fix,
+    /// "Utkast till svar": a reply draft (mail).
+    DraftReply,
+    /// "Sammanfatta".
+    Summarize,
+    /// "Granska": review (pull requests).
+    Review,
+}
+
+impl AiAction {
+    pub const ALL: [AiAction; 4] = [Self::Fix, Self::DraftReply, Self::Summarize, Self::Review];
+
+    /// Swedish label for the UI.
+    pub fn label_sv(self) -> &'static str {
+        match self {
+            Self::Fix => "Fixa",
+            Self::DraftReply => "Utkast till svar",
+            Self::Summarize => "Sammanfatta",
+            Self::Review => "Granska",
+        }
+    }
+}
+
+/// One "Låt AI fixa" request: the item, what to do, and the user's extra words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiTask {
+    pub item: ItemRef,
+    pub action: AiAction,
+    /// Item title (mail subject, event title, PR title).
+    pub title: String,
+    /// Plain-text context the UI already has (sender, snippet or body, repo, times).
+    pub context: String,
+    /// Optional instructions from the user ("ton, deadline …").
+    pub extra: String,
+}
+
 /// Implemented in `crates/ai` (`ClaudeCli`, `FixtureAi`). Every call must be
 /// bounded by a timeout and must never block the UI thread.
 pub trait AiEngine: Send + Sync {
@@ -512,6 +553,14 @@ pub trait AiEngine: Send + Sync {
     fn draft_reply(&self, mail: &MailItem, body: &str) -> Result<String>;
     /// The overview brief for today.
     fn brief(&self, ctx: &AiContext<'_>) -> Result<Brief>;
+    /// "Låt AI fixa": free-form help with one item; returns Swedish plain text.
+    /// Engines that do not support it yet keep this default.
+    fn assist(&self, task: &AiTask) -> Result<String> {
+        Err(Error::Command(format!(
+            "AI action not supported yet: {:?}",
+            task.action
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -544,6 +593,35 @@ mod tests {
         s.apply(SyncEvent::Insights(ins.clone()));
         assert_eq!(s.insights.len(), ins.len());
         assert!(s.insight_for(&ins[0].item).is_some());
+    }
+
+    #[test]
+    fn assist_defaults_to_unsupported() {
+        struct Bare;
+        impl AiEngine for Bare {
+            fn prioritize(&self, _: &[MailItem]) -> Result<Vec<Insight>> {
+                Ok(vec![])
+            }
+            fn draft_reply(&self, _: &MailItem, _: &str) -> Result<String> {
+                Ok(String::new())
+            }
+            fn brief(&self, _: &AiContext<'_>) -> Result<Brief> {
+                Ok(fixtures::brief())
+            }
+        }
+        let task = AiTask {
+            item: ItemRef::Mail("fixture-mail-1".into()),
+            action: AiAction::Summarize,
+            title: "t".into(),
+            context: String::new(),
+            extra: String::new(),
+        };
+        assert!(Bare.assist(&task).is_err());
+        assert_eq!(
+            serde_json::to_string(&AiAction::DraftReply).unwrap(),
+            r#""draft_reply""#
+        );
+        assert_eq!(AiAction::DraftReply.label_sv(), "Utkast till svar");
     }
 
     #[test]
