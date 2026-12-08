@@ -38,7 +38,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn page_header(h: Header<'_>) -> Element<'_, Message> {
+pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
     let mut r = row![
         column![
             text(h.title).size(size::PAGE).font(theme::SANS_BOLD),

@@ -4,7 +4,8 @@
 //! "Let AI fix it". Read-only: Daily never writes to GitHub.
 
 use super::derived::Derived;
-use super::widgets::{ai_button, ghost, line, mono, muted};
+use super::textfit;
+use super::widgets::{ai_button, ghost, mono, muted};
 use super::{App, Message, Sel};
 use crate::theme::{self, color, layout, overlay, size, space};
 use daily_core::{CiState, ItemRef, PrRole, PullRequest, SourceKind};
@@ -110,7 +111,7 @@ fn dot<'a>(c: Color, glow_on: bool) -> Element<'a, Message> {
         .into()
 }
 
-fn chip<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
+fn chip<'a>(label: impl text::IntoFragment<'a>, c: Color) -> Element<'a, Message> {
     container(text(label).size(size::CAPTION).font(theme::SANS_SEMIBOLD))
         .padding([space::XXS, space::SM])
         .style(theme::pill(c))
@@ -155,46 +156,105 @@ fn count_str(n: usize) -> String {
     n.to_string()
 }
 
-fn pr_row(app: &App, i: u32) -> Element<'_, Message> {
+/// Column widths for one list layout, from the width the list really has.
+#[derive(Debug, Clone, Copy)]
+struct Geo {
+    /// Width of the title/meta column (px).
+    title_w: f32,
+    /// Room for the "Checks passed" text column.
+    ci_text: bool,
+}
+
+/// Fixed columns of a row: dot, number, gaps, padding.
+const ROW_FIXED: f32 = layout::DOT
+    + 2.0 * space::XS
+    + overlay::NUMBER_W
+    + 2.0 * space::MD
+    + 2.0 * space::MD
+    + 2.0 * space::SM
+    + space::MD;
+/// The CI text column ("Checks running") and the draft chip.
+const CI_W: f32 = 116.0;
+const DRAFT_W: f32 = 56.0;
+
+impl Geo {
+    fn new(list_w: f32) -> Self {
+        let ci_text = list_w >= 560.0;
+        let mut title_w = list_w - ROW_FIXED;
+        if ci_text {
+            title_w -= CI_W + space::MD;
+        }
+        Self {
+            title_w: title_w.max(80.0),
+            ci_text,
+        }
+    }
+}
+
+fn fitted<'a>(s: &'a str, w: f32, px: f32) -> text::Text<'a> {
+    text(textfit::fit(s, w, px, textfit::SANS_EM)).size(px)
+}
+
+fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
     let p = &app.snap.pull_requests[i as usize];
     let selected = matches!(&app.sel_gh, Some(ItemRef::PullRequest(id)) if *id == p.id);
     let (chip_label, chip_color) = review_chip(p);
     let ci = theme::ci_color(&p.ci);
+    let title_w = if p.draft {
+        g.title_w - DRAFT_W - space::MD
+    } else {
+        g.title_w
+    };
+    let updated = &app.derived.prs[i as usize].updated;
+    let author_w = (title_w
+        - (updated.chars().count() as f32 + 3.0) * size::SMALL * textfit::MONO_EM)
+        .max(40.0);
     let meta = row![
-        text(&p.author).size(size::SMALL).color(color::TEXT_MUTED),
+        fitted(&p.author, author_w, size::SMALL).color(color::TEXT_MUTED),
         mono("·").size(size::SMALL).color(color::TEXT_MUTED),
-        mono(&app.derived.prs[i as usize].updated)
-            .size(size::SMALL)
-            .color(color::TEXT_MUTED),
+        mono(updated).size(size::SMALL).color(color::TEXT_MUTED),
     ]
     .spacing(space::XS);
-    let body = row![
+    let mut body = row![
         container(dot(ci, theme::ci_glows(&p.ci))).padding([0.0, space::XS]),
         mono(&app.derived.prs[i as usize].number)
             .size(size::SMALL)
             .color(color::CYAN)
             .width(Length::Fixed(overlay::NUMBER_W)),
-        column![line(&p.title).size(size::BODY), meta]
+        container(
+            column![
+                fitted(&p.title, title_w, size::BODY).wrapping(text::Wrapping::None),
+                meta
+            ]
             .spacing(space::XXS)
-            .width(Length::Fill),
-        // The tab already says the review state; only a draft is news here.
-        if p.draft {
-            chip(chip_label, chip_color)
-        } else {
-            iced::widget::space().into()
-        },
-        text(ci_label(&p.ci))
-            .size(size::CAPTION)
-            .color(if matches!(p.ci, CiState::Failing) {
-                color::ORANGE
-            } else {
-                color::TEXT_MUTED
-            })
-            .width(Length::Fixed(layout::LEAD * 2.0))
-            .align_x(iced::alignment::Horizontal::Right),
+        )
+        .width(Length::Fill)
+        .clip(true),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
+    // The tab already says the review state; only a draft is news here.
+    if p.draft {
+        body = body.push(
+            container(chip(chip_label, chip_color))
+                .width(Length::Fixed(DRAFT_W))
+                .align_x(Alignment::End),
+        );
+    }
+    if g.ci_text {
+        body = body.push(
+            text(ci_label(&p.ci))
+                .size(size::CAPTION)
+                .color(if matches!(p.ci, CiState::Failing) {
+                    color::ORANGE
+                } else {
+                    color::TEXT_MUTED
+                })
+                .wrapping(text::Wrapping::None)
+                .width(Length::Fixed(CI_W))
+                .align_x(iced::alignment::Horizontal::Right),
+        );
+    }
     button(body)
         .width(Length::Fill)
         .padding([space::SM + space::XXS, space::MD])
@@ -203,37 +263,53 @@ fn pr_row(app: &App, i: u32) -> Element<'_, Message> {
         .into()
 }
 
-fn issue_row(app: &App, i: u32) -> Element<'_, Message> {
+fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
     let x = &app.snap.issues[i as usize];
     let r = &app.derived.issues[i as usize];
     let selected = matches!(&app.sel_gh, Some(ItemRef::Issue(id)) if *id == x.id);
+    // Labels sit in the fixed right column (at most two).
     let mut labels = row![].spacing(space::XS);
-    for l in x.labels.iter().take(3) {
-        labels = labels.push(chip(l, label_color(l)));
+    if g.ci_text {
+        for l in x.labels.iter().take(2) {
+            labels = labels.push(chip(
+                textfit::fit(l, CI_W / 2.0 - space::LG, size::CAPTION, textfit::SANS_EM),
+                label_color(l),
+            ));
+        }
     }
-    let body = row![
+    let mut body = row![
         container(dot(color::VIOLET, false)).padding([0.0, space::XS]),
         mono(&r.number)
             .size(size::SMALL)
             .color(color::CYAN)
             .width(Length::Fixed(overlay::NUMBER_W)),
-        column![
-            line(&x.title).size(size::BODY),
-            row![
-                text("Assigned to you")
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED),
-                mono("·").size(size::SMALL).color(color::TEXT_MUTED),
-                mono(&r.updated).size(size::SMALL).color(color::TEXT_MUTED),
+        container(
+            column![
+                fitted(&x.title, g.title_w, size::BODY).wrapping(text::Wrapping::None),
+                row![
+                    text("Assigned to you")
+                        .size(size::SMALL)
+                        .color(color::TEXT_MUTED),
+                    mono("·").size(size::SMALL).color(color::TEXT_MUTED),
+                    mono(&r.updated).size(size::SMALL).color(color::TEXT_MUTED),
+                ]
+                .spacing(space::XS)
             ]
-            .spacing(space::XS)
-        ]
-        .spacing(space::XXS)
-        .width(Length::Fill),
-        labels,
+            .spacing(space::XXS),
+        )
+        .width(Length::Fill)
+        .clip(true),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
+    if g.ci_text {
+        body = body.push(
+            container(labels)
+                .width(Length::Fixed(CI_W))
+                .align_x(Alignment::End)
+                .clip(true),
+        );
+    }
     button(body)
         .width(Length::Fill)
         .padding([space::SM + space::XXS, space::MD])
@@ -254,66 +330,82 @@ fn label_color(l: &str) -> Color {
     }
 }
 
-fn repo_header<'a>(repo: &'a str, n: usize) -> Element<'a, Message> {
+fn repo_header(repo: &str, n: usize, w: f32) -> Element<'_, Message> {
     let (owner, name) = repo.split_once('/').unwrap_or(("", repo));
-    row![
-        text(owner).size(size::SMALL).color(color::TEXT_MUTED),
-        text("/").size(size::SMALL).color(color::TEXT_MUTED),
-        text(name).size(size::SMALL).font(theme::SANS_SEMIBOLD),
-        iced::widget::space::horizontal(),
-        mono(n.to_string())
-            .size(size::CAPTION)
-            .color(color::TEXT_MUTED),
-    ]
-    .spacing(space::XXS)
-    .align_y(Alignment::Center)
+    // Name first: the owner gets at most 40 % and gives back what it does not use.
+    let budget = w - space::XXL - space::LG;
+    let owner_w = (owner.chars().count() as f32 * size::SMALL * textfit::SANS_EM).min(budget * 0.4);
+    let name_w = budget - owner_w - space::SM;
+    container(
+        row![
+            fitted(owner, owner_w, size::SMALL).color(color::TEXT_MUTED),
+            text("/").size(size::SMALL).color(color::TEXT_MUTED),
+            fitted(name, name_w, size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+            iced::widget::space::horizontal(),
+            mono(n.to_string())
+                .size(size::CAPTION)
+                .color(color::TEXT_MUTED),
+        ]
+        .spacing(space::XXS)
+        .align_y(Alignment::Center),
+    )
     .padding([space::XS, space::MD])
+    .clip(true)
     .into()
 }
 
 fn list(app: &App) -> Element<'_, Message> {
-    let items = tab_items(app, app.gh_tab);
-    if items.is_empty() {
+    if tab_items(app, app.gh_tab).is_empty() {
         return empty_state(app);
     }
-    let repo_of = |s: Sel| -> &str {
-        match s {
-            Sel::Pr(i) => &app.snap.pull_requests[i as usize].repo,
-            Sel::Issue(i) => &app.snap.issues[i as usize].repo,
-            _ => "",
+    iced::widget::responsive(move |size| {
+        let list_w = size.width - space::MD;
+        let g = Geo::new(list_w);
+        let items = tab_items(app, app.gh_tab);
+        let repo_of = |s: Sel| -> &str {
+            match s {
+                Sel::Pr(i) => &app.snap.pull_requests[i as usize].repo,
+                Sel::Issue(i) => &app.snap.issues[i as usize].repo,
+                _ => "",
+            }
+        };
+        let mut groups = Column::new().spacing(space::LG);
+        let mut start = 0;
+        while start < items.len() {
+            let repo = repo_of(items[start]);
+            let end = items[start..]
+                .iter()
+                .position(|&s| repo_of(s) != repo)
+                .map_or(items.len(), |n| start + n);
+            let mut grp =
+                Column::new()
+                    .spacing(space::XXS)
+                    .push(repo_header(repo, end - start, list_w));
+            for &s in &items[start..end] {
+                let r = match s {
+                    Sel::Pr(i) => pr_row(app, i, g),
+                    Sel::Issue(i) => issue_row(app, i, g),
+                    _ => continue,
+                };
+                grp = grp.push(r);
+            }
+            groups = groups.push(
+                container(grp)
+                    .padding(space::SM)
+                    .width(Length::Fill)
+                    .style(theme::group_card),
+            );
+            start = end;
         }
-    };
-    let mut groups = Column::new().spacing(space::LG);
-    let mut start = 0;
-    while start < items.len() {
-        let repo = repo_of(items[start]);
-        let end = items[start..]
-            .iter()
-            .position(|&s| repo_of(s) != repo)
-            .map_or(items.len(), |n| start + n);
-        let mut g = Column::new()
-            .spacing(space::XXS)
-            .push(repo_header(repo, end - start));
-        for &s in &items[start..end] {
-            let r = match s {
-                Sel::Pr(i) => pr_row(app, i),
-                Sel::Issue(i) => issue_row(app, i),
-                _ => continue,
-            };
-            g = g.push(r);
-        }
-        groups = groups.push(
-            container(g)
-                .padding(space::SM)
-                .width(Length::Fill)
-                .style(theme::group_card),
-        );
-        start = end;
-    }
-    scrollable(groups.padding(iced::Padding::ZERO.right(space::MD)))
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+        scrollable(groups.padding(iced::Padding::ZERO.right(space::MD)))
+            .style(theme::scrollbar)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into()
+    })
+    .into()
 }
 
 fn empty_state(app: &App) -> Element<'_, Message> {
@@ -381,7 +473,8 @@ fn fact<'a>(label: &'a str, value: Element<'a, Message>) -> Element<'a, Message>
     .into()
 }
 
-fn detail(app: &App) -> Option<Element<'_, Message>> {
+fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
+    let inner_w = w - 2.0 * space::XL;
     let r = app.sel_gh.as_ref()?;
     let s = app.resolve(r)?;
     let mut c = Column::new().spacing(space::LG);
@@ -393,9 +486,13 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
                 .push(small_caps("PULL REQUEST"))
                 .push(text(&p.title).size(size::TITLE).font(theme::SANS_BOLD))
                 .push(
-                    mono(format!("{}#{}", p.repo, p.number))
-                        .size(size::SMALL)
-                        .color(color::CYAN),
+                    mono(textfit::fit_owned(
+                        format!("{}#{}", p.repo, p.number),
+                        inner_w,
+                        size::SMALL,
+                    ))
+                    .size(size::SMALL)
+                    .color(color::CYAN),
                 )
                 .push(
                     column![
@@ -410,7 +507,10 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
                             .align_y(Alignment::Center)
                             .into()
                         ),
-                        fact("Author", text(&p.author).size(size::SMALL).into()),
+                        fact(
+                            "Author",
+                            fitted(&p.author, inner_w - layout::LEAD * 1.5, size::SMALL).into()
+                        ),
                         fact(
                             "Updated",
                             mono(&app.derived.prs[i as usize].updated)
@@ -424,16 +524,28 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
         Sel::Issue(i) => {
             let x = &app.snap.issues[i as usize];
             let mut labels = row![].spacing(space::XS);
-            for l in &x.labels {
-                labels = labels.push(chip(l, label_color(l)));
+            for l in x.labels.iter().take(3) {
+                labels = labels.push(chip(
+                    textfit::fit(
+                        l,
+                        inner_w / 3.0 - space::LG,
+                        size::CAPTION,
+                        textfit::SANS_EM,
+                    ),
+                    label_color(l),
+                ));
             }
             c = c
                 .push(small_caps("ISSUE"))
                 .push(text(&x.title).size(size::TITLE).font(theme::SANS_BOLD))
                 .push(
-                    mono(format!("{}#{}", x.repo, x.number))
-                        .size(size::SMALL)
-                        .color(color::CYAN),
+                    mono(textfit::fit_owned(
+                        format!("{}#{}", x.repo, x.number),
+                        inner_w,
+                        size::SMALL,
+                    ))
+                    .size(size::SMALL)
+                    .color(color::CYAN),
                 )
                 .push(
                     column![
@@ -462,7 +574,8 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
                 ghost("Open on GitHub", Some(Message::Open(s))),
                 ghost("Copy link", Some(Message::CopyLink(s))),
             ]
-            .spacing(space::SM),
+            .spacing(space::SM)
+            .wrap(),
         )
         .push(ai_button(Message::AiFor(s)))
         .push(
@@ -476,21 +589,21 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
             .align_y(Alignment::Center),
         );
     Some(
-        container(c)
-            .padding(space::XL)
-            .width(Length::Fixed(layout::DETAIL_W))
-            .style(theme::card)
-            .into(),
+        container(
+            scrollable(c.padding(space::XL))
+                .style(theme::scrollbar)
+                .height(Length::Shrink),
+        )
+        .width(Length::Fixed(w))
+        .style(theme::card)
+        .into(),
     )
 }
 
-/// Shell header: title, subtitle and the stat row on the right.
-pub fn header(app: &App) -> Option<super::page::Header<'_>> {
-    Some(super::page::Header {
-        title: "GitHub",
-        subtitle: "Pull requests and issues".into(),
-        actions: Some(stats(app)),
-    })
+/// No shell header: the page draws its own so the list can fill the height
+/// and scroll by itself (the shell's header layout scrolls the whole page).
+pub fn header(_: &App) -> Option<super::page::Header<'_>> {
+    None
 }
 
 fn stats(app: &App) -> Element<'_, Message> {
@@ -543,36 +656,52 @@ fn stats(app: &App) -> Element<'_, Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let mut body = row![list(app)].spacing(space::LG);
-    if let Some(det) = detail(app) {
-        body = body.push(det);
-    } else if !tab_items(app, app.gh_tab).is_empty() {
-        body = body.push(
-            container(
-                column![
-                    small_caps("NOTHING SELECTED"),
-                    muted("Pick a row to see checks, review state and actions."),
-                    row![
-                        super::widgets::keys("j"),
-                        super::widgets::keys("k"),
-                        muted("move"),
-                        super::widgets::keys("↵"),
-                        muted("open on GitHub"),
+    let head = super::shell::page_header(super::page::Header {
+        title: "GitHub",
+        subtitle: "Pull requests and issues".into(),
+        actions: Some(stats(app)),
+    });
+    let body = iced::widget::responsive(move |size| {
+        // Narrow windows: a slimmer detail panel so the list keeps room.
+        let det_w = (size.width * 0.36).clamp(layout::DETAIL_W - 2.0 * space::XL, layout::DETAIL_W);
+        let mut r = row![list(app)].spacing(space::LG).height(Length::Fill);
+        if let Some(det) = detail(app, det_w) {
+            r = r.push(det);
+        } else if !tab_items(app, app.gh_tab).is_empty() {
+            r = r.push(
+                container(
+                    column![
+                        small_caps("NOTHING SELECTED"),
+                        muted("Pick a row to see checks, review state and actions."),
+                        row![
+                            super::widgets::keys("j"),
+                            super::widgets::keys("k"),
+                            muted("move"),
+                            super::widgets::keys("↵"),
+                            muted("open"),
+                        ]
+                        .spacing(space::SM)
+                        .align_y(Alignment::Center),
                     ]
-                    .spacing(space::SM)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(space::MD),
-            )
-            .padding(space::XL)
-            .width(Length::Fixed(layout::DETAIL_W))
-            .style(theme::inset),
-        );
-    }
-    column![tabs(app), body]
-        .spacing(space::XL)
-        .height(Length::Fill)
-        .into()
+                    .spacing(space::MD),
+                )
+                .padding(space::XL)
+                .width(Length::Fixed(det_w))
+                .style(theme::inset),
+            );
+        }
+        r.into()
+    });
+    container(
+        column![head, tabs(app), body]
+            .spacing(space::XL)
+            .height(Length::Fill)
+            .max_width(layout::CONTENT_MAX),
+    )
+    .padding([space::XXL, space::XXL + space::SM])
+    .center_x(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 #[cfg(test)]

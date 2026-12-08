@@ -1038,8 +1038,9 @@ pub fn priority_color(p: daily_core::Priority) -> Color {
 pub mod overlay {
     use super::*;
 
-    /// Glass panel fill: the raised surface at high alpha over the dimmed app.
-    pub const GLASS: Color = alpha(hex(0x170a2e), 0.94);
+    /// Panel fill for the palette and AI sheet: fully OPAQUE. iced has no
+    /// backdrop blur, so any alpha lets the page behind bleed through.
+    pub const GLASS: Color = hex(0x170a2e);
     /// Inner field of the palette input.
     pub const FIELD: Color = alpha(hex(0x0a0414), 0.85);
     /// Gradient edge stops (violet -> magenta -> cyan) at low alpha.

@@ -22,6 +22,8 @@ run() {
 case "${1:-}" in
   "")
     run ui::snap::snap_all
+    # GitHub / AI panel / update pill with long text at 900x600 .. 1920x1080.
+    run ui::snap_ui3::snap_ui3_sizes
     echo "index: $SNAP_DIR/INDEX.md"
     ;;
   --frames|--video)
