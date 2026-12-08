@@ -686,10 +686,8 @@ impl App {
     fn record_sent(&mut self, id: &str, out: &fix::Outgoing) {
         use daily_core::{AgentDelivery, AgentKind};
         let (kind, item) = match out {
-            // Act goes out as fix + prompt until dd-link has the `act` kind.
-            fix::Outgoing::Fix { target, .. } | fix::Outgoing::Act { target, .. } => {
-                (AgentKind::Fix, Some(target.clone()))
-            }
+            fix::Outgoing::Fix { target, .. } => (AgentKind::Fix, Some(target.clone())),
+            fix::Outgoing::Act { target, .. } => (AgentKind::Act, Some(target.clone())),
             fix::Outgoing::Ask { item, .. } => (AgentKind::Ask, item.clone()),
             fix::Outgoing::Approve { .. } => (AgentKind::Approve, None),
             fix::Outgoing::Dismiss { .. } => (AgentKind::Dismiss, None),

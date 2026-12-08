@@ -83,9 +83,12 @@ impl Entry {
             }
             // A finished fix whose approved actions still run is not done yet.
             let acting = r.proposal.as_ref().is_some_and(|p| {
-                p.actions
-                    .iter()
-                    .any(|a| matches!(a.status, ActionStatus::Approved | ActionStatus::Running))
+                p.actions.iter().any(|a| {
+                    matches!(
+                        a.status,
+                        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                    )
+                })
             });
             return if r.status.is_final() && !acting {
                 Phase::Done
@@ -186,6 +189,7 @@ fn kind_label(k: AgentKind) -> &'static str {
         AgentKind::DraftReply => "Draft reply",
         AgentKind::Ask => "Ask",
         AgentKind::Fix => "Fix",
+        AgentKind::Act => "Act",
         AgentKind::Approve => "Approve",
         AgentKind::Dismiss => "Dismiss",
     }
@@ -235,6 +239,8 @@ fn action_phase(s: ActionStatus) -> (&'static str, Color, bool) {
         ActionStatus::Proposed => ("proposed", color::VIOLET_LIGHT, false),
         ActionStatus::Approved => ("approved", color::MAGENTA, true),
         ActionStatus::Running => ("running", color::MAGENTA, true),
+        ActionStatus::Sending => ("sending", color::MAGENTA, true),
+        ActionStatus::Sent => ("sent", color::CYAN, false),
         ActionStatus::Done => ("done", color::CYAN, false),
         ActionStatus::Failed => ("failed", color::ORANGE, false),
         ActionStatus::Dismissed => ("dismissed", color::TEXT_FAINT, false),
@@ -398,6 +404,8 @@ pub mod tests {
             preview: String::new(),
             editable_text: None,
             to: Vec::new(),
+            cc: Vec::new(),
+            subject: None,
             target: None,
             status,
             link: link.map(Into::into),

@@ -36,6 +36,7 @@ pub use daily_core::{ActionStatus, ProposalAction as Action, ProposalActionType 
 fn type_label(t: ActionType) -> &'static str {
     match t {
         ActionType::ForwardMail => "Forward",
+        ActionType::SendMail => "Send mail",
         ActionType::ReplyMail => "Reply",
         ActionType::StartAgents => "Start agents",
         ActionType::ArcNote => "Arc note",
@@ -49,6 +50,8 @@ fn status_label(s: ActionStatus) -> &'static str {
         ActionStatus::Proposed => "Proposed",
         ActionStatus::Approved => "Approved",
         ActionStatus::Running => "Running",
+        ActionStatus::Sending => "Sending",
+        ActionStatus::Sent => "Sent",
         ActionStatus::Done => "Done",
         ActionStatus::Failed => "Failed",
         ActionStatus::Dismissed => "Dismissed",
@@ -58,8 +61,8 @@ fn status_label(s: ActionStatus) -> &'static str {
 fn status_color(s: ActionStatus) -> Color {
     match s {
         ActionStatus::Proposed => color::VIOLET_LIGHT,
-        ActionStatus::Approved | ActionStatus::Running => color::MAGENTA,
-        ActionStatus::Done => color::CYAN,
+        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => color::MAGENTA,
+        ActionStatus::Done | ActionStatus::Sent => color::CYAN,
         ActionStatus::Failed => color::ORANGE,
         ActionStatus::Dismissed => color::TEXT_FAINT,
     }
@@ -157,9 +160,9 @@ impl Outgoing {
             Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
             // Until dd-link's `act` kind lands, an Act is a fix with the
             // user's prompt (same proposal flow on the agent side).
-            Outgoing::Act { target, prompt, .. } => Request::Fix {
+            Outgoing::Act { target, prompt, .. } => Request::Act {
                 item: target,
-                prompt: Some(prompt),
+                prompt,
             },
             Outgoing::Approve {
                 request_id,
@@ -1040,6 +1043,8 @@ mod tests {
             preview: "Sends a reply".into(),
             editable_text: Some("Hi".into()),
             to: vec![],
+            cc: Vec::new(),
+            subject: None,
             target: None,
             status: st,
             link: None,
