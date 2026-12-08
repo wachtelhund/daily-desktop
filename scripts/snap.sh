@@ -20,7 +20,7 @@ export SNAP_DIR="${SNAP_DIR:-$PWD/snap}"
 export ICED_TEST_BACKEND="${ICED_TEST_BACKEND:-tiny-skia}"
 mkdir -p "$SNAP_DIR"
 run() {
-  cargo test -q -p daily-app --bin daily -- --ignored --exact "$1" --nocapture 2>&1 \
+  cargo test -q -p daily-app --bin nod -- --ignored --exact "$1" --nocapture 2>&1 \
     | grep -E "^snap:|panicked|error|warning: unused" || true
 }
 case "${1:-}" in
@@ -58,7 +58,7 @@ case "${1:-}" in
     # Fixtures in a throwaway home: never touches the real store or socket.
     home=$(mktemp -d)
     DAILY_FIXTURES=1 DAILY_HOME="$home" \
-      cargo run -q --release -p daily-app --bin daily -- --bench-anim
+      cargo run -q --release -p daily-app --bin nod -- --bench-anim
     rm -rf "$home"
     ;;
   *)
