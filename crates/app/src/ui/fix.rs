@@ -335,6 +335,34 @@ impl Fixes {
         })
     }
 
+    /// A card for a request made before this session (found by dd-link's
+    /// `existing_request` after a restart): pending until its stored
+    /// result is applied.
+    pub fn adopt(
+        &mut self,
+        request_id: String,
+        target: Target,
+        title: String,
+        label: &'static str,
+        step: Option<(String, String)>,
+        now: Instant,
+    ) -> usize {
+        if let Some(i) = self.list.iter().position(|f| f.request_id == request_id) {
+            return i;
+        }
+        self.list.push(Fix {
+            request_id,
+            target,
+            title,
+            prompt: step.as_ref().map(|s| s.1.clone()),
+            label,
+            step_id: step.map(|s| s.0),
+            since: now,
+            state: State::Pending,
+        });
+        self.list.len() - 1
+    }
+
     /// An approve/dismiss request was sent for action `action_id` of card
     /// `card`: its own result also updates that action.
     pub fn note_op(&mut self, op_id: &str, card: &str, action_id: &str, dismiss: bool) {

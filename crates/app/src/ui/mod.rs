@@ -1218,10 +1218,21 @@ impl App {
         let step_text = step.as_ref().map(|s| s.1.clone());
         // Reopening shows the request already made (live action states);
         // only "Run again" on its card sends a new one.
-        let card = match self
+        let existing = self
             .fixes
             .existing(&target, "DO IT FOR ME", step_text.as_deref(), now)
-        {
+            .or_else(|| {
+                let m = daily_core::matters::MatterRef {
+                    id: target.id.clone(),
+                    step_id: step.as_ref().map(|s| s.0.clone()),
+                };
+                self.restore_card(
+                    daily_core::AgentKind::DoIt,
+                    crate::agent::Target::Matter(m),
+                    (target.clone(), title.clone(), "DO IT FOR ME", step.clone()),
+                )
+            });
+        let card = match existing {
             Some(i) => Some(i),
             None => {
                 if let Some(out) = self.fixes.do_it(target, title, step, now) {
@@ -1240,6 +1251,33 @@ impl App {
         Task::none()
     }
 
+    /// After a restart: dd-link's store still has the request for this
+    /// (unresolved, or resolved within 24 h). Rebuild its card from the
+    /// stored result so reopening shows it instead of starting over.
+    fn restore_card(
+        &mut self,
+        kind: daily_core::AgentKind,
+        target: crate::agent::Target,
+        card: (fix::Target, String, &'static str, Option<(String, String)>),
+    ) -> Option<usize> {
+        if !self.agent_live {
+            return None;
+        }
+        let id = crate::agent::existing_request(kind, &target)?;
+        let (t, title, label, step) = card;
+        let i = self
+            .fixes
+            .adopt(id.clone(), t, title, label, step, Instant::now());
+        let stored = daily_store::Store::open(&daily_store::default_path())
+            .ok()
+            .and_then(|s| s.agent_result(&id).ok().flatten())
+            .and_then(|j| serde_json::from_str::<daily_core::AgentResult>(&j).ok());
+        if let Some(r) = stored {
+            self.fixes.apply(fix::Update::from(&r));
+        }
+        Some(i)
+    }
+
     /// Act button: open the AI panel with the prompt box for the item.
     fn act_for(&mut self, subj: FixSubject) -> Task<Message> {
         let Some((target, title)) = self.fix_target(subj) else {
@@ -1253,7 +1291,17 @@ impl App {
         self.refresh_agent();
         // An Act on this already exists: show it ("Run again" / "New
         // instruction" on the card), do not start over.
-        if let Some(i) = self.fixes.existing(&target, "ACT", None, Instant::now()) {
+        if let Some(i) = self
+            .fixes
+            .existing(&target, "ACT", None, Instant::now())
+            .or_else(|| {
+                self.restore_card(
+                    daily_core::AgentKind::Act,
+                    crate::agent::Target::Item(target.clone()),
+                    (target.clone(), title.clone(), "ACT", None),
+                )
+            })
+        {
             let mut sheet = ai_sheet::Sheet::new(self, sel);
             sheet.fix = Some(i);
             self.modal = Some(Modal::Ai(Box::new(sheet)));
