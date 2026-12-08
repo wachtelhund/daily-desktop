@@ -844,3 +844,120 @@ pub fn agent_draft() -> String {
     }
     d
 }
+
+/// Fabricated matters in the `daily ingest matters` wire format (brief v0.4.0).
+pub const MATTERS_JSON: &str = include_str!("../../fixtures/matters.json");
+/// Fabricated agent activity (requests with human titles and states).
+pub const ACTIVITY_JSON: &str = include_str!("../../fixtures/activity.json");
+
+#[cfg(test)]
+mod fixture_contract {
+    use super::{ACTIVITY_JSON, MATTERS_JSON};
+    use serde_json::Value;
+    use std::collections::HashSet;
+
+    fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+        v[k].as_str()
+            .unwrap_or_else(|| panic!("{k} missing in {v}"))
+    }
+
+    #[test]
+    fn matters_follow_the_ingest_contract() {
+        let doc: Value = serde_json::from_str(MATTERS_JSON).unwrap();
+        assert_eq!(s(&doc, "schema"), "v1");
+        assert_eq!(s(&doc, "source"), "agent");
+        assert_eq!(s(&doc, "mode"), "replace");
+        let items = doc["items"].as_array().unwrap();
+        assert!((6..=8).contains(&items.len()), "6-8 demo matters");
+        let mut ids = HashSet::new();
+        let mut types = HashSet::new();
+        let mut states = HashSet::new();
+        for m in items {
+            let id = s(m, "id");
+            assert!(id.starts_with("m-") && ids.insert(id), "{id}");
+            assert!(s(m, "title").chars().count() <= 200);
+            assert!(s(m, "status").chars().count() <= 300);
+            let st = s(m, "state");
+            assert!(
+                ["active", "waiting", "blocked", "done"].contains(&st),
+                "{st}"
+            );
+            states.insert(st);
+            assert!(m["priority"].as_u64().is_some_and(|p| p >= 1));
+            if let Some(p) = m.get("progress") {
+                assert!((0.0..=1.0).contains(&p.as_f64().unwrap()));
+            }
+            chrono::DateTime::parse_from_rfc3339(s(m, "updated_at")).unwrap();
+            let steps = m["next_steps"].as_array().map_or(&[][..], |v| v);
+            assert!(steps.len() <= 20);
+            let mut step_ids = HashSet::new();
+            for st in steps {
+                assert!(step_ids.insert(s(st, "id")));
+                assert!(st["done"].is_boolean());
+            }
+            let sources = m["sources"].as_array().map_or(&[][..], |v| v);
+            assert!(sources.len() <= 30);
+            for src in sources {
+                let t = s(src, "type");
+                assert!(
+                    [
+                        "mail", "thread", "pr", "issue", "arc", "event", "discord", "doc", "other"
+                    ]
+                    .contains(&t),
+                    "{t}"
+                );
+                types.insert(t);
+                if let Some(u) = src.get("url") {
+                    let u = u.as_str().unwrap();
+                    assert!(u.starts_with("https://") && u.contains("example"), "{u}");
+                }
+            }
+            if let Some(d) = m.get("do_it") {
+                assert!(!s(d, "label").is_empty() && !s(d, "preview").is_empty());
+            }
+        }
+        assert_eq!(types.len(), 9, "every source type appears: {types:?}");
+        assert_eq!(states.len(), 4, "every state appears: {states:?}");
+    }
+
+    #[test]
+    fn activity_has_titles_and_every_state_the_tray_groups() {
+        let doc: Value = serde_json::from_str(ACTIVITY_JSON).unwrap();
+        let items = doc["items"].as_array().unwrap();
+        let mut states = HashSet::new();
+        for a in items {
+            assert_eq!(s(a, "request_id").len(), 36);
+            assert!(!s(a, "title").is_empty());
+            let k = s(a, "kind");
+            assert!(
+                [
+                    "mark_read",
+                    "mark_unread",
+                    "draft_reply",
+                    "ask",
+                    "fix",
+                    "act",
+                    "approve",
+                    "dismiss",
+                    "do_it",
+                    "step_done",
+                    "step_undone"
+                ]
+                .contains(&k),
+                "{k}"
+            );
+            let st = s(a, "state");
+            assert!(
+                ["queued", "sent", "running", "needs_you", "done", "failed"].contains(&st),
+                "{st}"
+            );
+            states.insert(st);
+            if let Some(u) = a.get("link") {
+                assert!(u.as_str().unwrap().starts_with("https://"));
+            }
+        }
+        for want in ["running", "needs_you", "done", "failed", "queued"] {
+            assert!(states.contains(want), "{want}");
+        }
+    }
+}
