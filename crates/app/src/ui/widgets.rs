@@ -94,6 +94,34 @@ pub fn fit<'a>(s: &'a str, size: f32, font: iced::Font, c: Color) -> Element<'a,
     .into()
 }
 
+/// [`fit`] with a strike-through drawn to `p` (0..=1) over the shown
+/// (possibly shortened) text only, not the free space after it.
+pub fn fit_struck<'a>(
+    s: &'a str,
+    size: f32,
+    c: Color,
+    p: f32,
+    line: Color,
+) -> Element<'a, Message> {
+    container(
+        iced::widget::responsive(move |area| {
+            let t = text(ellipsize(s, chars_for(area.width, size, false)).into_owned())
+                .size(size)
+                .color(c)
+                .wrapping(text::Wrapping::None);
+            row![
+                super::anim::strike(t, p, line),
+                Space::new().width(Length::Fill)
+            ]
+            .into()
+        })
+        .height(Length::Fixed((size * LINE).ceil())),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()
+}
+
 /// [`fit`] for an owned string (computed labels).
 pub fn fit_owned<'a>(s: String, size: f32, c: Color) -> Element<'a, Message> {
     container(
@@ -248,19 +276,19 @@ pub fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
 // --- Actions ---------------------------------------------------------------------------
 
 pub fn primary<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
+    let b = button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
         .padding([space::SM, space::LG])
         .style(theme::button_primary)
-        .on_press_maybe(on_press)
-        .into()
+        .on_press_maybe(on_press);
+    super::press::press(b)
 }
 
 pub fn ghost<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label_text).size(size::SMALL))
+    let b = button(text(label_text).size(size::SMALL))
         .padding([space::XS + space::XXS, space::MD])
         .style(theme::button_ghost)
-        .on_press_maybe(on_press)
-        .into()
+        .on_press_maybe(on_press);
+    super::press::press(b)
 }
 
 pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> {
@@ -277,7 +305,7 @@ pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> 
 
 /// The magenta "Let AI fix it" call to action.
 pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
-    button(
+    let b = button(
         row![
             text("✦").size(size::SMALL),
             text("Let AI fix it")
@@ -289,8 +317,8 @@ pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
     )
     .padding([space::XS + space::XXS, space::MD])
     .style(theme::button_primary)
-    .on_press(on_press)
-    .into()
+    .on_press(on_press);
+    super::press::press(b)
 }
 
 // --- Lists ------------------------------------------------------------------------------

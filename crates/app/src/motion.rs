@@ -28,7 +28,7 @@ pub mod dur {
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
-    /// Hover / focus colour changes.
+    /// Hover / focus colour changes; hover lift / glow.
     pub const HOVER: Duration = ms(120);
     /// Small state changes (chips, toggles).
     pub const FAST: Duration = ms(160);
@@ -64,6 +64,10 @@ pub mod dur {
     pub const FLOW: Duration = ms(6000);
     /// Ambient grid drift: one grid cell.
     pub const DRIFT: Duration = ms(4000);
+    /// Press squeeze (quick, so a click still feels instant).
+    pub const PRESS: Duration = ms(90);
+    /// A card leaving the list (fade + shrink in place).
+    pub const EXIT: Duration = ms(200);
     /// Fades under Reduce motion.
     pub const FADE_REDUCED: Duration = ms(120);
 }
@@ -72,9 +76,16 @@ pub mod dur {
 pub mod dist {
     /// Card entrance rise.
     pub const RISE: f32 = 12.0;
-    /// Estimated height of one Ongoing card row plus its gap (the layout
-    /// animation's step; cards are not measured).
+    /// Height of one Ongoing card row plus its gap, used only when a card
+    /// was never drawn (cards are measured where they are drawn).
     pub const CARD_ROW: f32 = 212.0;
+    /// Hover lift of a button / card.
+    pub const HOVER_LIFT: f32 = 1.0;
+    pub const CARD_LIFT: f32 = 2.0;
+    /// Scale lost at full press (97 %).
+    pub const PRESS_SQUEEZE: f32 = 0.03;
+    /// Scale a leaving card shrinks to.
+    pub const EXIT_SCALE: f32 = 0.96;
     /// Side panel (AI, Activity) slide in/out.
     pub const PANEL: f32 = 48.0;
     /// View transition slide.

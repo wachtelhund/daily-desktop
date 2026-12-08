@@ -24,6 +24,7 @@ mod ongoing;
 mod page;
 mod pages;
 mod palette;
+mod press;
 mod settings;
 mod shell;
 #[cfg(test)]
@@ -203,6 +204,17 @@ enum Modal {
     Tray,
 }
 
+/// Where an Ongoing card comes from while the cards rearrange.
+#[derive(Debug, Clone, Copy)]
+enum CardFrom {
+    /// Drawn there last time (layout bounds).
+    Rect(iced::Rectangle),
+    /// Never drawn: its old index (row height estimated).
+    Index(usize),
+    /// Arrived with this change.
+    New,
+}
+
 pub struct App {
     snap: Snapshot,
     derived: Derived,
@@ -244,6 +256,17 @@ pub struct App {
     card_layout: Vec<String>,
     card_from: std::collections::HashMap<String, Option<usize>>,
     cards_moved: Instant,
+    /// Where each Ongoing card was last drawn (layout bounds, by matter
+    /// id), and those bounds as they were when the cards last changed: a
+    /// moved card glides from where it really was (FLIP).
+    card_rects: std::cell::RefCell<std::collections::HashMap<String, iced::Rectangle>>,
+    card_from_rect: std::collections::HashMap<String, iced::Rectangle>,
+    /// The order before the last change, and the cards that left it: they
+    /// fade out in place first, then the rest glide.
+    card_prev: Vec<String>,
+    card_leaving: Vec<daily_core::matters::Matter>,
+    /// The matters as last laid out (to draw one that left the snapshot).
+    card_matters: std::collections::HashMap<String, daily_core::matters::Matter>,
     /// Ongoing detail: the Sources expander is open.
     sources_open: bool,
     /// Ongoing: the "Nothing for you right now" footer is open.
@@ -451,6 +474,11 @@ impl App {
             card_layout: Vec::new(),
             card_from: std::collections::HashMap::new(),
             cards_moved: boot_t - Duration::from_secs(60),
+            card_rects: std::cell::RefCell::default(),
+            card_from_rect: std::collections::HashMap::new(),
+            card_prev: Vec::new(),
+            card_leaving: Vec::new(),
+            card_matters: std::collections::HashMap::new(),
             sources_open: false,
             quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
@@ -562,25 +590,95 @@ impl App {
                 .iter()
                 .map(|id| (id.clone(), self.card_layout.iter().position(|x| x == id)))
                 .collect();
+            self.card_from_rect = self.card_rects.borrow().clone();
+            self.card_leaving = self
+                .card_layout
+                .iter()
+                .filter(|id| !now.contains(id))
+                .filter_map(|id| {
+                    let live = self.snap.matters.iter().find(|m| &m.id == id);
+                    live.or_else(|| self.card_matters.get(id)).cloned()
+                })
+                .collect();
+            self.card_prev = std::mem::take(&mut self.card_layout);
             self.cards_moved = t;
-            self.clock.keep_until(t + motion::dur::REORDER);
+            self.clock
+                .keep_until(t + self.exit_delay() + motion::dur::REORDER + motion::dur::ENTER);
         }
+        self.card_matters = self
+            .snap
+            .matters
+            .iter()
+            .filter(|m| now.contains(&m.id))
+            .map(|m| (m.id.clone(), m.clone()))
+            .collect();
         self.card_layout = now;
     }
 
-    /// Where card `id` at `index` is drawn while the cards rearrange:
-    /// (progress, old index) — `None` when it just arrived.
-    fn card_move(&self, id: &str) -> Option<(f32, Option<usize>)> {
-        let p = motion::Tween::new(
+    /// Cards that left fade out for this long before the rest move (none
+    /// under Reduce motion).
+    fn exit_delay(&self) -> Duration {
+        if self.card_leaving.is_empty() || motion::reduced() {
+            Duration::ZERO
+        } else {
+            motion::dur::EXIT
+        }
+    }
+
+    /// While cards are leaving: their fade-out progress (the list is still
+    /// drawn in the old order). `None` once they are gone.
+    fn card_exit(&self) -> Option<f32> {
+        let d = self.exit_delay();
+        if d.is_zero() || self.clock.now >= self.cards_moved + d {
+            return None;
+        }
+        Some(
+            motion::Tween::new(self.cards_moved, d, motion::ease::out_cubic)
+                .fade()
+                .at(self.clock.now),
+        )
+    }
+
+    /// Record where card `id` is drawn now.
+    fn note_rect(&self, id: &str, r: iced::Rectangle) {
+        let mut rects = self.card_rects.borrow_mut();
+        if rects.get(id) != Some(&r) {
+            rects.insert(id.to_owned(), r);
+        }
+    }
+
+    /// How card `id` is drawn while the cards rearrange: progress and where
+    /// it was (measured, else its old index). `None` = at rest.
+    fn card_move(&self, id: &str) -> Option<(f32, CardFrom)> {
+        let t = motion::Tween::new(
             self.cards_moved,
             motion::dur::REORDER,
             motion::ease::out_cubic,
         )
-        .at(self.clock.now);
-        if p >= 1.0 {
+        .delay(self.exit_delay());
+        let p = t.at(self.clock.now);
+        let enter_end =
+            self.cards_moved + self.exit_delay() + motion::dur::REORDER / 2 + motion::dur::ENTER;
+        if t.done(self.clock.now) && (self.clock.now >= enter_end || motion::reduced()) {
             return None;
         }
-        Some((p, *self.card_from.get(id)?))
+        let from = match (self.card_from_rect.get(id), self.card_from.get(id)) {
+            (_, None) => return None,
+            // New cards wait until the others have mostly arrived (their
+            // fade would cover a card gliding under them).
+            (_, Some(None)) => {
+                let e = motion::Tween::new(
+                    self.cards_moved,
+                    motion::dur::ENTER,
+                    motion::ease::out_cubic,
+                )
+                .delay(self.exit_delay() + motion::dur::REORDER / 2);
+                return Some((e.at(self.clock.now), CardFrom::New));
+            }
+            (Some(r), Some(Some(_))) => CardFrom::Rect(*r),
+            (None, Some(Some(i))) => CardFrom::Index(*i),
+        };
+        Some((p, from))
     }
 
     /// Matter detail opens (slides in from the right) or closes (the list
@@ -2474,6 +2572,55 @@ mod tests {
             a.agent_out.last(),
             Some(fix::Outgoing::DoIt { .. })
         ));
+    }
+
+    /// A push removes one card and swaps two: the leaver fades out in its
+    /// old slot first (old order kept), then the rest glide from where they
+    /// were drawn, then all is at rest.
+    #[test]
+    fn cards_leave_then_glide_from_their_measured_places() {
+        let mut a = app();
+        a.snap = demo::snapshot();
+        a.rebuild();
+        let t = Instant::now();
+        a.note_cards(t - Duration::from_secs(10));
+        a.drawn = true;
+        let order = a.card_layout.clone();
+        assert!(order.len() >= 3);
+        for (i, id) in order.iter().enumerate() {
+            let r = iced::Rectangle::new(
+                iced::Point::new(0.0, i as f32 * 300.0),
+                iced::Size::new(500.0, 280.0),
+            );
+            a.note_rect(id, r);
+        }
+        let idx = |a: &App, id: &str| a.snap.matters.iter().position(|m| m.id == id).unwrap();
+        let (x, y) = (idx(&a, &order[0]), idx(&a, &order[1]));
+        let px = a.snap.matters[x].priority;
+        a.snap.matters[x].priority = a.snap.matters[y].priority + 1;
+        a.snap.matters[y].priority = px;
+        let gone = idx(&a, &order[2]);
+        let gone_id = a.snap.matters.remove(gone).id;
+        a.rebuild();
+        a.note_cards(t);
+        assert_eq!(a.card_leaving.len(), 1);
+        assert_eq!(a.card_leaving[0].id, gone_id);
+        assert_eq!(a.card_prev, order);
+        // 0-200 ms: the leaver fades, nothing moves yet.
+        a.clock.now = t + motion::dur::EXIT / 2;
+        assert!(a.card_exit().is_some_and(|p| p > 0.0 && p < 1.0));
+        // Then the swapped card glides from its measured old place.
+        a.clock.now = t + motion::dur::EXIT + motion::dur::REORDER / 4;
+        assert!(a.card_exit().is_none());
+        match a.card_move(&order[1]) {
+            Some((p, CardFrom::Rect(r))) => {
+                assert!(p > 0.0 && p < 1.0);
+                assert_eq!(r.y, 300.0);
+            }
+            other => panic!("expected a measured glide, got {other:?}"),
+        }
+        a.clock.now = t + Duration::from_secs(2);
+        assert!(a.card_move(&order[1]).is_none());
     }
 
     #[test]

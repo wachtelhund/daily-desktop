@@ -252,17 +252,21 @@ fn step_row<'a>(
     } else {
         motion::Lerp::lerp(color::TEXT_FAINT, color::TEXT, p.clamp(0.0, 1.0))
     };
-    let words: Element<'a, Message> = if wide {
-        text(s.text.as_str()).size(size::BODY).color(tone).into()
+    let txt: Element<'a, Message> = if wide {
+        row![
+            super::anim::strike(
+                text(s.text.as_str()).size(size::BODY).color(tone),
+                strike,
+                color::TEXT_FAINT
+            ),
+            Space::new().width(Length::Fill)
+        ]
+        .width(Length::Fill)
+        .into()
     } else {
-        fit(&s.text, size::SMALL, theme::SANS, tone)
+        // Struck over the shortened text only.
+        super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT)
     };
-    let txt: Element<'a, Message> = row![
-        super::anim::strike(words, strike, color::TEXT_FAINT),
-        Space::new().width(Length::Fill)
-    ]
-    .width(Length::Fill)
-    .into();
     let mut r = row![
         button(checkbox(done, pop))
             .padding(0)
@@ -293,7 +297,7 @@ fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         } else {
             d.label.as_str()
         };
-        r = r.push(
+        r = r.push(super::press::press(
             container(
                 button(
                     text(label_text)
@@ -307,7 +311,7 @@ fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             )
             .padding(1.5)
             .style(theme::edge_flow(flow, radius::MD + 1.5)),
-        );
+        ));
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -336,7 +340,11 @@ fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
 
 /// A home card.
 fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
-    let m = &app.snap.matters[mi as usize];
+    card_of(app, mi, &app.snap.matters[mi as usize])
+}
+
+/// The card for `m` (`mi` its index, for the card's messages).
+fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let done = m.state == MatterState::Done;
     let mut head = row![state_chip(m.state)]
         .spacing(space::SM)
@@ -401,13 +409,12 @@ fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
         },
     );
     // Done matters read muted (title, no actions) and leave after 24 h.
-    let el: Element<'a, Message> = button(body)
+    let el = button(body)
         .padding(0)
         .width(Length::Fill)
         .style(theme::button_link)
-        .on_press(Message::OpenMatter(mi))
-        .into();
-    el
+        .on_press(Message::OpenMatter(mi));
+    super::press::with(el, super::press::Feel::card())
 }
 
 /// Placeholder matter cards while the first matters are on their way.
@@ -562,23 +569,54 @@ fn list_view(app: &App) -> Element<'_, Message> {
                 iced::Vector::new(0.0, i as f32 * motion::dist::CARD_ROW)
             }
         };
-        let cards: Vec<Element<'_, Message>> = list
-            .iter()
-            .enumerate()
-            .map(|(n, &mi)| {
-                let c = card(app, mi);
-                match app.card_move(&app.snap.matters[mi as usize].id) {
-                    // Moved: glide from the old place.
-                    Some((p, Some(from))) => {
-                        let d = at(from) - at(n);
-                        super::anim::offset(c, d * (1.0 - p))
+        let cards: Vec<Element<'_, Message>> = match app.card_exit() {
+            // Cards left: draw the old order, those fading out in place
+            // (they take no input); the rest move once they are gone.
+            Some(p) => app
+                .card_prev
+                .iter()
+                .filter_map(|id| {
+                    if let Some(m) = app.card_leaving.iter().find(|m| &m.id == id) {
+                        let c = super::anim::veiled(card_of(app, 0, m), p, color::BG);
+                        let s = 1.0 - (1.0 - motion::dist::EXIT_SCALE) * p;
+                        return Some(super::press::shift(c, true, move |_| {
+                            (iced::Vector::ZERO, s)
+                        }));
                     }
-                    // New in this push: fade + rise in.
-                    Some((p, None)) => super::anim::enter(c, p, color::BG),
-                    None => super::anim::enter(c, app.card_progress(n.min(8)), color::BG),
-                }
-            })
-            .collect();
+                    let mi = app.snap.matters.iter().position(|m| &m.id == id)? as u32;
+                    Some(measured(app, mi, card(app, mi), None))
+                })
+                .collect(),
+            None => list
+                .iter()
+                .enumerate()
+                .map(|(n, &mi)| {
+                    let c = card(app, mi);
+                    match app.card_move(&app.snap.matters[mi as usize].id) {
+                        // Moved: glide from where it was drawn.
+                        Some((p, super::CardFrom::Rect(r))) => measured(app, mi, c, Some((p, r))),
+                        // Never drawn: from its old index (estimated rows).
+                        Some((p, super::CardFrom::Index(from))) => {
+                            let d = at(from) - at(n);
+                            measured(app, mi, super::anim::offset(c, d * (1.0 - p)), None)
+                        }
+                        // New in this push: fade + rise in.
+                        Some((p, super::CardFrom::New)) if p <= 0.0 => {
+                            super::press::shift(c, true, |_| (iced::Vector::ZERO, 0.0))
+                        }
+                        Some((p, super::CardFrom::New)) => {
+                            measured(app, mi, super::anim::enter(c, p, color::BG), None)
+                        }
+                        None => measured(
+                            app,
+                            mi,
+                            super::anim::enter(c, app.card_progress(n.min(8)), color::BG),
+                            None,
+                        ),
+                    }
+                })
+                .collect(),
+        };
         if two {
             // Two columns, filled row by row so priority reads left to right.
             let mut left = Column::new().spacing(space::LG).width(Length::Fill);
@@ -597,6 +635,25 @@ fn list_view(app: &App) -> Element<'_, Message> {
     })
     .height(Length::Shrink);
     column![cards, footer].spacing(space::LG).into()
+}
+
+/// Card `mi` drawn where it is laid out (and its place recorded), or on its
+/// way from `glide.1` (progress `glide.0`).
+fn measured<'a>(
+    app: &'a App,
+    mi: u32,
+    el: Element<'a, Message>,
+    glide: Option<(f32, iced::Rectangle)>,
+) -> Element<'a, Message> {
+    let id = app.snap.matters[mi as usize].id.as_str();
+    super::press::shift(el, false, move |b| {
+        app.note_rect(id, b);
+        let v = match glide {
+            Some((p, from)) => iced::Vector::new(from.x - b.x, from.y - b.y) * (1.0 - p),
+            None => iced::Vector::ZERO,
+        };
+        (v, 1.0)
+    })
 }
 
 /// "Nothing for you right now (N)": done and informational matters, collapsed.

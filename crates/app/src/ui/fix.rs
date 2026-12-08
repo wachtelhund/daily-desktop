@@ -1308,7 +1308,7 @@ pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Messag
 
 /// The "Act" button for a row or a reader.
 pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
-    iced::widget::button(
+    let b = iced::widget::button(
         row![
             text("➤").size(size::CAPTION).color(color::CYAN),
             text("Act").size(size::SMALL).font(theme::SANS_SEMIBOLD)
@@ -1318,8 +1318,8 @@ pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
     )
     .padding([space::XXS + space::XXS, space::MD])
     .style(theme::chip(false))
-    .on_press(on_press)
-    .into()
+    .on_press(on_press);
+    super::press::press(b)
 }
 
 /// The card for fix `fi`. `agent` is the agent's display name.
