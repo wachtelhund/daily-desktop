@@ -410,6 +410,43 @@ fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
     el
 }
 
+/// Placeholder matter cards while the first matters are on their way.
+fn skeleton_cards<'a>() -> Element<'a, Message> {
+    let bar = |w: f32, h: f32| -> Element<'a, Message> {
+        row![
+            container(Space::new())
+                .width(Length::FillPortion((w * 100.0) as u16))
+                .height(Length::Fixed(h))
+                .style(theme::skeleton),
+            Space::new().width(Length::FillPortion(((1.0 - w) * 100.0).max(1.0) as u16)),
+        ]
+        .into()
+    };
+    let card = |w: f32| -> Element<'a, Message> {
+        container(
+            column![
+                bar(0.14, size::LABEL),
+                bar(w, size::TITLE),
+                bar(w * 0.8, size::SMALL),
+                bar(0.9, 4.0),
+                bar(0.55, size::SMALL),
+                bar(0.45, size::SMALL),
+            ]
+            .spacing(space::MD),
+        )
+        .padding(space::LG)
+        .width(Length::Fill)
+        .style(theme::card)
+        .into()
+    };
+    column![
+        row![card(0.7), card(0.6)].spacing(space::LG),
+        row![card(0.5), card(0.65)].spacing(space::LG),
+    ]
+    .spacing(space::LG)
+    .into()
+}
+
 fn empty_state<'a>() -> Element<'a, Message> {
     container(
         column![
@@ -482,6 +519,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn list_view(app: &App) -> Element<'_, Message> {
     if app.derived.ongoing.is_empty() {
+        // Data truly missing (nothing synced yet, or a sync is running):
+        // card-shaped skeletons instead of a blank or a wrong "empty".
+        let never = !app.snap.sources.iter().any(|s| s.last_sync.is_some());
+        if never || app.sync_gate(app.clock.now) == super::sync_now::Gate::Running {
+            return skeleton_cards();
+        }
         return empty_state();
     }
     let (list, quiet) = split(app);

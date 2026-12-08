@@ -894,6 +894,37 @@ pub fn animations() -> Vec<super::snap::Anim> {
             },
         ),
         (
+            "sync-now",
+            "Sync now finishes: Syncing… spinner -> the check pops -> 'Synced just now'",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.update(Message::SyncNow);
+                    a.sync_now.started = Some(t0 - std::time::Duration::from_secs(150));
+                    let id = a.sync_now.request_id.clone().unwrap_or_default();
+                    for e in &mut a.tray.list {
+                        e.since = t0 - std::time::Duration::from_secs(150);
+                    }
+                    // The done result lands at 160 ms.
+                    if t >= std::time::Duration::from_millis(160) {
+                        a.tray.set_state(&id, super::tray::State::Done);
+                        a.sync_now.finished = Some(t0 + std::time::Duration::from_millis(160));
+                    }
+                })
+            },
+        ),
+        (
+            "tray-slide-in",
+            "A new request slides into the open Activity tray",
+            |t| {
+                at(tray_app(false, true), t, |a, t0| {
+                    let _ = a.update(Message::SyncNow);
+                    if let Some(e) = a.tray.list.last_mut() {
+                        e.since = t0;
+                    }
+                })
+            },
+        ),
+        (
             "step-tick",
             "Next step ticked: the check pops, the strike-through draws across",
             |t| {
