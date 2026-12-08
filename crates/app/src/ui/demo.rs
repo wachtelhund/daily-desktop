@@ -739,3 +739,16 @@ pub fn mail_body() -> String {
     }
     b
 }
+
+/// A fabricated reply draft "from the user's agent" for the draft-ready screen.
+pub fn agent_draft() -> String {
+    let mut d = String::from(
+        "Hi Maya,\n\nThanks for driving this. On 7.2: let's keep 90-day retention for raw telemetry \
+         and commit to deletion on request within 30 days. The annex B list is fine as is.\n\n\
+         Send it back to them today; I can countersign Monday.\n\nBest,\nHampus",
+    );
+    if LONG.with(std::cell::Cell::get) {
+        d.push_str("\n\nP.S. &lt;Region two &amp;amp; three&gt; pricing: yes, same as the pilot &ndash; for the first twelve months, then the standard list price applies unless we agree otherwise.");
+    }
+    d
+}

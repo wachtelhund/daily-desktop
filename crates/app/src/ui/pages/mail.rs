@@ -11,12 +11,13 @@ use super::mail_body::{Rendered, Seg};
 use super::{avatar, dec, dot_soft, empty_state, fit, hline, label, priority_badge};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::derived::MailFilter;
-use crate::ui::widgets::{ai_button, ghost, keys, mono, muted};
-use crate::ui::{App, Message, Sel};
+use crate::ui::widgets::{ghost, keys, mono, muted};
+use crate::ui::{App, DraftSource, FixSubject, Message, Sel};
 use crate::vlist;
 use chrono::{Datelike, Local};
 use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
 use iced::{Alignment, Element, Length, Padding};
+use std::time::Instant;
 
 pub const LIST_ID: &str = "mail-list";
 
@@ -438,8 +439,8 @@ fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
                     keys("k"),
                     muted("to move"),
                     iced::widget::space().width(space::SM),
-                    keys("a"),
-                    muted("to let AI draft a reply"),
+                    keys("u"),
+                    muted("to mark unread"),
                 ]
                 .spacing(space::XS)
                 .align_y(Alignment::Center),
@@ -463,6 +464,27 @@ fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
     }
     if m.unread {
         tags = tags.push(crate::ui::widgets::pill("Unread", color::CYAN));
+    }
+    // Tags wrap in the flexible part; "Mark unread" keeps its width.
+    let mut tags = row![container(tags.wrap().vertical_spacing(space::XS)).width(Length::Fill)]
+        .spacing(space::SM)
+        .align_y(Alignment::Start);
+    if !m.unread {
+        tags = tags.push(
+            button(
+                row![
+                    text("Mark unread")
+                        .size(size::SMALL)
+                        .wrapping(text::Wrapping::None),
+                    keys("u")
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center),
+            )
+            .padding([space::XXS, space::SM])
+            .style(theme::button_ghost)
+            .on_press(Message::MarkUnread),
+        );
     }
 
     let mut c = Column::new().spacing(space::LG).max_width(layout::READ_W);
@@ -659,34 +681,158 @@ fn insight_column(app: &App) -> Column<'_, Message> {
                 }
             }
 
-            c = c.push(
-                column![
-                    label("REPLY DRAFT"),
-                    text_editor(&app.draft)
-                        .placeholder("Write a reply, or let the AI draft one …")
-                        .on_action(Message::DraftEdit)
-                        .height(Length::Fixed(layout::EDITOR_H * 1.5))
-                        .padding(space::MD)
-                        .size(size::SMALL)
-                        .style(theme::editor),
-                    row![
-                        ghost(
-                            "Copy draft",
-                            (!app.draft.is_empty()).then_some(Message::CopyDraft)
-                        ),
-                        iced::widget::space::horizontal(),
-                        ai_button(Message::AiFor(Sel::Mail(i as u32))),
-                    ]
-                    .align_y(Alignment::Center),
-                    muted("Daily never sends mail. Copy the draft into your mail client.")
-                        .size(size::CAPTION),
-                ]
-                .spacing(space::SM),
-            );
+            // A fix proposal for this mail (ui3's component), inline.
+            let target = crate::ui::fix::Target {
+                kind: crate::ui::fix::Kind::Mail,
+                id: app.snap.mail[i].id.clone(),
+            };
+            if let Some(fi) = app.fixes.for_target(&target) {
+                c = c.push(crate::ui::fix::card(
+                    &app.fixes,
+                    fi,
+                    crate::ui::fix::agent_name(app),
+                    app.clock.now,
+                ));
+            }
+            c = c.push(draft_section(app, i));
         }
     }
 
     c
+}
+
+/// "REPLY DRAFT": who wrote it, the agent's pending / failed state, the
+/// editor, and the actions (draft with the agent, copy, fix).
+fn draft_section(app: &App, i: usize) -> Element<'_, Message> {
+    let agent = crate::ui::fix::agent_name(app);
+    let source: Element<'_, Message> = match app.draft_source {
+        DraftSource::Offline => crate::ui::widgets::pill("Offline draft", color::TEXT_MUTED),
+        DraftSource::Agent => crate::ui::widgets::pill("From your agent", color::CYAN),
+        DraftSource::None => iced::widget::space::horizontal().width(0).into(),
+    };
+    let mut c = Column::new().spacing(space::SM).push(
+        row![
+            label("REPLY DRAFT"),
+            iced::widget::space::horizontal(),
+            source
+        ]
+        .align_y(Alignment::Center),
+    );
+
+    let req = app
+        .draft_req
+        .as_ref()
+        .filter(|d| app.sel_mail.as_deref() == Some(d.mail_id.as_str()));
+    match req {
+        Some(d) if d.error.is_none() => c = c.push(drafting_card(agent, d.since, app.clock.now)),
+        Some(d) => {
+            c = c.push(
+                container(
+                    column![
+                        row![
+                            text("!").size(size::SMALL).color(color::ROSE),
+                            text(format!("{agent} could not draft a reply"))
+                                .size(size::SMALL)
+                                .font(theme::SANS_SEMIBOLD),
+                        ]
+                        .spacing(space::SM),
+                        muted(dec(d.error.as_deref().unwrap_or_default()).into_owned())
+                            .size(size::CAPTION),
+                        row![
+                            iced::widget::space::horizontal(),
+                            ghost("Retry", Some(Message::AgentDraft))
+                        ],
+                    ]
+                    .spacing(space::SM),
+                )
+                .padding(space::MD)
+                .width(Length::Fill)
+                .style(theme::fix_card(color::ROSE, false)),
+            );
+        }
+        None => {}
+    }
+
+    let drafting = req.is_some_and(|d| d.error.is_none());
+    c = c.push(
+        text_editor(&app.draft)
+            .placeholder("Write a reply, or ask your agent to draft one …")
+            .on_action(Message::DraftEdit)
+            .height(Length::Fixed(layout::EDITOR_H * 1.5))
+            .padding(space::MD)
+            .size(size::SMALL)
+            .style(theme::editor),
+    );
+    let ask = if app.draft_source == DraftSource::Agent {
+        "Redraft"
+    } else {
+        "Draft reply"
+    };
+    c = c.push(
+        row![
+            ghost(
+                "Copy draft",
+                (!app.draft.is_empty()).then_some(Message::CopyDraft)
+            ),
+            iced::widget::space::horizontal(),
+            crate::ui::fix::button(Message::FixFor(FixSubject::Item(Sel::Mail(i as u32)))),
+            crate::ui::widgets::primary(ask, (!drafting).then_some(Message::AgentDraft)),
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center),
+    );
+    c.push(
+        muted(if app.agent_configured {
+            "Your agent drafts; Daily never sends mail. Copy the draft into your mail client."
+        } else {
+            "Connect your agent in ~/.daily/agent.json to get drafts. Daily never sends mail."
+        })
+        .size(size::CAPTION),
+    )
+    .into()
+}
+
+/// "<agent> is drafting…": the shared synthwave sweep, breathing dots and the
+/// time waited. Static under reduce motion (the sweep and dots hold still).
+fn drafting_card<'a>(agent: &str, since: Instant, now: Instant) -> Element<'a, Message> {
+    let dots = (0..3).fold(row![].spacing(space::XXS), |r, k| {
+        let a = if crate::motion::reduced() {
+            0.7
+        } else {
+            let phase = since + std::time::Duration::from_millis(180 * k);
+            0.25 + 0.75 * crate::motion::breathe(phase, now)
+        };
+        r.push(
+            text("●")
+                .size(size::CAPTION)
+                .color(theme::alpha(color::MAGENTA, a)),
+        )
+    });
+    let secs = now.saturating_duration_since(since).as_secs();
+    container(
+        column![
+            row![
+                dots,
+                text(format!("{agent} is drafting…"))
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD),
+                iced::widget::space::horizontal(),
+                mono(format!("{secs}s"))
+                    .size(size::CAPTION)
+                    .color(color::TEXT_MUTED),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+            crate::ui::fix::sweep(since, now),
+            muted("The draft lands here when your agent answers. Keep reading meanwhile.")
+                .size(size::CAPTION),
+        ]
+        .spacing(space::SM),
+    )
+    .padding(space::MD)
+    .width(Length::Fill)
+    .style(theme::fix_card(color::MAGENTA, true))
+    .into()
 }
 
 #[cfg(test)]

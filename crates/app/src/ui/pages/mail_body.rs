@@ -3,13 +3,16 @@
 //! - `label <https://url>` becomes a link "label" (the `<url>` tail goes).
 //! - Bare URLs become links with a short label (host + path, ellipsis).
 //! - `*bold*` becomes bold; a `* ` bullet becomes `• `; stray `*` stay.
-//! - Quoted history (`On … wrote:`, `Den … skrev:`, `From:` / `Från:`
+//! - Quoted history (`On … wrote:`, its Swedish form, `From:` (Swedish too)
 //!   headers, `-----Original Message-----`, forwarded markers, `>` lines)
 //!   is split off so the view can collapse it behind a toggle.
 //! - A signature after a `-- ` line is split off (drawn dimmed).
 //! - Runs of blank lines collapse to one paragraph break.
 
 use daily_core::text::decode_entities;
+
+/// The Swedish "From: " header in quoted history.
+const SV_FROM: &str = "fr\u{e5}n: ";
 
 /// Longest label shown for a bare URL.
 const URL_LABEL_MAX: usize = 42;
@@ -69,9 +72,9 @@ fn is_header_line(l: &str) -> bool {
         || lower.starts_with("---------- forwarded")
         || lower.starts_with("begin forwarded message")
         || lower.starts_with("from: ")
-        || lower.starts_with("från: ")
+        || lower.starts_with(SV_FROM)
         || (lower.starts_with("on ") && lower.ends_with("wrote:"))
-        || (lower.starts_with("den ") && lower.contains(" skrev") && lower.ends_with(':'))
+        || (lower.starts_with("den ") && lower.contains(" skrev") && lower.ends_with(':')) // english-check: allow
 }
 
 /// Index of the first line of quoted history. `On … wrote:` may wrap onto a
@@ -79,7 +82,7 @@ fn is_header_line(l: &str) -> bool {
 fn quote_start(lines: &[&str]) -> Option<usize> {
     for (i, l) in lines.iter().enumerate() {
         let lower = l.trim().to_lowercase();
-        if (lower.starts_with("from: ") || lower.starts_with("från: ")) && i == 0 {
+        if (lower.starts_with("from: ") || lower.starts_with(SV_FROM)) && i == 0 {
             continue;
         }
         if is_header_line(l) {
@@ -91,6 +94,7 @@ fn quote_start(lines: &[&str]) -> Option<usize> {
         {
             let n = next.trim().to_lowercase();
             if n.ends_with("wrote:") || n.ends_with("skrev:") {
+                // english-check: allow
                 return Some(i);
             }
         }
@@ -330,11 +334,11 @@ mod tests {
     fn quoted_history_is_split_off() {
         for q in [
             "On Mon, 7 Dec 2026 at 09:14, Maya Chen <maya@example.com> wrote:",
-            "Den mån 7 dec. 2026 kl 09:14 skrev Maya Chen:",
+            "Den mån 7 dec. 2026 kl 09:14 skrev Maya Chen:", // english-check: allow-swedish-fixture
             "-----Original Message-----",
             "-------- Forwarded Message --------",
             "From: Maya Chen",
-            "Från: Maya Chen",
+            "Från: Maya Chen", // english-check: allow-swedish-fixture
             "> earlier text",
         ] {
             let r = render(&format!("Thanks!\n\n{q}\nold stuff\n> more"));

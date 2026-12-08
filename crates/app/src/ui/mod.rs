@@ -10,11 +10,13 @@
 mod ai_page;
 mod ai_sheet;
 mod anim;
+mod arc;
 mod bench;
 #[cfg(test)]
 mod demo;
 mod derived;
 mod first_run;
+mod fix;
 mod fuzzy;
 mod github;
 mod horizon;
@@ -109,15 +111,17 @@ pub enum Page {
     Mail,
     Calendar,
     Github,
+    Arc,
     Ai,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Overview,
         Page::Mail,
         Page::Calendar,
         Page::Github,
+        Page::Arc,
         Page::Ai,
     ];
 
@@ -127,6 +131,7 @@ impl Page {
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
+            Page::Arc => "Arc",
             Page::Ai => "AI",
         }
     }
@@ -138,6 +143,7 @@ impl Page {
             Page::Mail => "✉",
             Page::Calendar => "▦",
             Page::Github => "⑂",
+            Page::Arc => "◭",
             Page::Ai => "✦",
         }
     }
@@ -148,6 +154,7 @@ impl Page {
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
+            Page::Arc => "g r",
             Page::Ai => "g a",
         }
     }
@@ -161,6 +168,13 @@ pub enum Sel {
     Event(u32),
     Pr(u32),
     Issue(u32),
+}
+
+/// What a Fix button is for: a snapshot item or an Arc item (by index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixSubject {
+    Item(Sel),
+    Arc(u32),
 }
 
 #[derive(Debug)]
@@ -214,11 +228,11 @@ pub struct App {
     draft_source: DraftSource,
     /// The latest `draft_reply` request to the user's agent, if any.
     draft_req: Option<DraftReq>,
-    /// The user's agent, by name ("your agent" without a config).
-    agent_name: String,
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
+    /// `~/.daily/agent.json` exists (else "Connect your agent").
+    agent_configured: bool,
 
     // Calendar
     week_start: NaiveDate,
@@ -229,6 +243,15 @@ pub struct App {
     // GitHub
     sel_gh: Option<ItemRef>,
     gh_tab: github::Tab,
+
+    /// Arc projects and sites (read-only, pushed by the agent).
+    arc: Vec<arc::ArcItem>,
+    /// Fix requests to the user's agent and their proposals.
+    fixes: fix::Fixes,
+    /// `agent_name` from the local agent config ("Your agent" when unset).
+    agent_name: Option<String>,
+    /// Requests for the agent outbox (dd-link drains this; tests read it).
+    agent_out: Vec<fix::Outgoing>,
 
     // Palette
     query: String,
@@ -315,6 +338,12 @@ pub enum Message {
     OpenLink(String),
 
     GhTab(github::Tab),
+    /// Open an Arc item in the browser.
+    ArcOpen(u32),
+    /// Ask the agent to fix an item (opens the AI panel with the proposal).
+    FixFor(FixSubject),
+    /// A proposal card interaction.
+    Fix(fix::Msg),
 
     WeekShift(i32),
     WeekToday,
@@ -421,13 +450,17 @@ impl App {
             draft_for: None,
             draft_source: DraftSource::None,
             draft_req: None,
-            agent_name: crate::agent_req::agent_name(),
             read_local: HashMap::new(),
+            agent_configured: crate::agent_req::configured(),
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
             sel_gh: None,
             gh_tab: github::Tab::default(),
+            arc: Vec::new(),
+            fixes: fix::Fixes::default(),
+            agent_name: crate::agent_req::agent_name(),
+            agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
@@ -450,9 +483,12 @@ impl App {
             self.modal_since = t;
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
-        // Ambient motion (grid drift, breathing dots) only on the first-run screen.
-        // ...and while the agent drafts a reply (scanline on the pending card).
-        self.clock.continuous = self.first_run.is_first_run() || self.draft_pending().is_some();
+        // Ambient motion (grid drift, breathing dots) on the first-run screen;
+        // the agent "working" sweep while a fix is pending or running, or while
+        // the agent drafts a reply.
+        self.clock.continuous = self.first_run.is_first_run()
+            || self.fixes.animating()
+            || self.draft_pending().is_some();
     }
 
     /// Progress of the page's view transition.
@@ -577,6 +613,8 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
+            // Arc items are not AI subjects (read-only, no Sel).
+            Page::Arc => None,
             Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
@@ -670,6 +708,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
+            Page::Arc => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -701,6 +740,84 @@ impl App {
         let sheet = ai_sheet::Sheet::new(self, s);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// The wire target and a title for a Fix subject.
+    fn fix_target(&self, subj: FixSubject) -> Option<(fix::Target, String)> {
+        use fix::{Kind, Target};
+        let dec = |s: &str| daily_core::text::decode_entities(s).into_owned();
+        Some(match subj {
+            FixSubject::Item(Sel::Mail(i)) => {
+                let m = self.snap.mail.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Mail,
+                        id: m.id.to_string(),
+                    },
+                    dec(&m.subject),
+                )
+            }
+            FixSubject::Item(Sel::Event(i)) => {
+                let e = self.snap.events.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Event,
+                        id: e.id.to_string(),
+                    },
+                    dec(&e.title),
+                )
+            }
+            FixSubject::Item(Sel::Pr(i)) => {
+                let p = self.snap.pull_requests.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Pr,
+                        id: format!("{}#{}", p.repo, p.number),
+                    },
+                    dec(&p.title),
+                )
+            }
+            FixSubject::Item(Sel::Issue(i)) => {
+                let x = self.snap.issues.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Issue,
+                        id: format!("{}#{}", x.repo, x.number),
+                    },
+                    dec(&x.title),
+                )
+            }
+            FixSubject::Arc(i) => {
+                let a = self.arc.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Arc,
+                        id: a.id.clone(),
+                    },
+                    dec(&a.name),
+                )
+            }
+        })
+    }
+
+    /// Fix button: send (or reuse) a fix request and show its card in the
+    /// AI panel, focused on the item.
+    fn fix_for(&mut self, subj: FixSubject) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(subj) else {
+            return Task::none();
+        };
+        if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
+            self.agent_out.push(out);
+        }
+        let sel = match subj {
+            FixSubject::Item(s) => Some(s),
+            FixSubject::Arc(_) => None,
+        };
+        self.close_modal();
+        let mut sheet = ai_sheet::Sheet::new(self, sel);
+        sheet.fix = self.fixes.for_target(&target);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        Task::none()
     }
 
     /// Close any modal; a running AI request is cancelled.
@@ -785,6 +902,7 @@ impl App {
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
                     Go::Github => Page::Github,
+                    Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
                 };
                 Task::none()
@@ -1077,6 +1195,17 @@ impl App {
                 }
             }
 
+            Message::FixFor(subj) => return self.fix_for(subj),
+            Message::Fix(m) => {
+                if let Some(out) = self.fixes.update(m, Instant::now()) {
+                    self.agent_out.push(out);
+                }
+            }
+            Message::ArcOpen(i) => {
+                if let Some(u) = arc::url(self, i) {
+                    jobs::open_url(u);
+                }
+            }
             Message::GhTab(t) => {
                 if self.gh_tab != t {
                     self.gh_tab = t;
@@ -1449,7 +1578,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Ai(s) => (ai_sheet::view(s), false),
+        Modal::Ai(s) => (ai_sheet::view(app, s), false),
     };
     let _ = top;
     let placed = match modal {
@@ -1541,6 +1670,69 @@ mod tests {
         assert!(a.draft.text().starts_with("Hi Anna"));
         let _ = a.update(Message::Select(Sel::Mail(1)));
         assert!(a.draft.text().trim().is_empty());
+    }
+
+    #[test]
+    fn opening_mail_reads_it_optimistically_and_u_marks_unread() {
+        let mut a = app();
+        let id = a.snap.mail[0].id.clone();
+        a.snap.mail[0].unread = true;
+        a.rebuild();
+        let _ = a.update(Message::Select(Sel::Mail(0)));
+        assert!(!a.snap.mail[0].unread);
+        assert!(
+            crate::agent_req::sent()
+                .iter()
+                .any(|(_, r)| *r == crate::agent_req::Req::MarkRead(vec![id.clone()]))
+        );
+        // A stale refresh (still unread at the source) does not flip it back.
+        let mut stale = a.snap.mail.clone();
+        stale[0].unread = true;
+        let _ = a.update(Message::MailLoaded(Ok(stale)));
+        assert!(!a.snap.mail[0].unread);
+        // `u` in the mail page marks it unread again and queues that.
+        a.page = Page::Mail;
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('u'))));
+        assert!(a.snap.mail[0].unread);
+        assert!(
+            crate::agent_req::sent()
+                .iter()
+                .any(|(_, r)| *r == crate::agent_req::Req::MarkUnread(vec![id.clone()]))
+        );
+    }
+
+    #[test]
+    fn agent_draft_pending_then_result_or_error() {
+        let mut a = app();
+        let _ = a.update(Message::Select(Sel::Mail(1)));
+        let _ = a.update(Message::AgentDraft);
+        let rid = a.draft_pending().expect("pending").request_id.clone();
+        // Somebody else's result is ignored.
+        let _ = a.update(Message::AgentDrafted {
+            request_id: "other".into(),
+            result: Ok("nope".into()),
+        });
+        assert!(a.draft_pending().is_some());
+        // Failure: error state, retry makes a new pending request.
+        let _ = a.update(Message::AgentDrafted {
+            request_id: rid.clone(),
+            result: Err("busy".into()),
+        });
+        assert!(a.draft_pending().is_none());
+        assert_eq!(
+            a.draft_req.as_ref().and_then(|d| d.error.as_deref()),
+            Some("busy")
+        );
+        let _ = a.update(Message::AgentDraft);
+        let rid2 = a.draft_pending().expect("pending again").request_id.clone();
+        assert_ne!(rid, rid2);
+        let _ = a.update(Message::AgentDrafted {
+            request_id: rid2,
+            result: Ok("Hej Anna,\n\nlåter bra.".into()), // english-check: allow-swedish-fixture
+        });
+        assert!(a.draft_req.is_none());
+        assert_eq!(a.draft_source, DraftSource::Agent);
+        assert!(a.draft.text().starts_with("Hej Anna"));
     }
 
     #[test]

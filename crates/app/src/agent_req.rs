@@ -44,23 +44,25 @@ pub fn request(r: Req) -> String {
     id
 }
 
-/// Requests made so far (newest last). For tests and the status line.
+/// Requests made so far (newest last).
+#[cfg(test)]
 pub fn sent() -> Vec<(String, Req)> {
     SENT.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-/// The agent's display name (`agent_name` in `~/.daily/agent.json`), or the
-/// default ("your agent") when there is no config. Tests (and the snapshot
+/// `agent_name` from `~/.daily/agent.json`, if set. Tests (and the snapshot
 /// renderer, which runs as a test) never read the real config.
-pub fn agent_name() -> String {
+pub fn agent_name() -> Option<String> {
     if cfg!(test) {
-        return "your agent".into();
+        return None;
     }
     let dir = daily_agentlink::setup::setup_dir();
-    match daily_agentlink::webhook::load_config(&dir) {
-        Ok(Some(c)) => c.agent_name().to_owned(),
-        _ => "your agent".into(),
-    }
+    daily_agentlink::webhook::load_config(&dir)
+        .ok()
+        .flatten()
+        .and_then(|c| c.agent_name)
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
 }
 
 /// Whether `~/.daily/agent.json` exists (else the UI shows "Connect your agent").

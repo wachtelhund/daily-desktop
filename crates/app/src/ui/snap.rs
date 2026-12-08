@@ -24,6 +24,7 @@ pub fn demo_app(snap: Snapshot) -> App {
     a.now = demo::now();
     a.week_start = derived::monday_of(a.now.date_naive());
     a.cal_day = a.now.date_naive();
+    a.agent_configured = true;
     a.drawn = true;
     a.rebuild();
     settle(&mut a);
@@ -106,6 +107,62 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                     a.sel_mail.clone().unwrap_or_default(),
                     Ok(demo::mail_body()),
                 ));
+            }),
+        ),
+        (
+            "mail-draft-pending",
+            "Reply draft requested from the user's agent: drafting card with sweep",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+                let _ = a.update(Message::AgentDraft);
+                if let Some(d) = a.draft_req.as_mut() {
+                    d.since = a.clock.now - std::time::Duration::from_millis(14_600);
+                }
+            }),
+        ),
+        (
+            "mail-draft-ready",
+            "The agent's reply draft landed in the editor",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+                let _ = a.update(Message::AgentDraft);
+                let request_id = a
+                    .draft_req
+                    .as_ref()
+                    .map(|d| d.request_id.clone())
+                    .unwrap_or_default();
+                let _ = a.update(Message::AgentDrafted {
+                    request_id,
+                    result: Ok(demo::agent_draft()),
+                });
+            }),
+        ),
+        (
+            "mail-draft-failed",
+            "The agent could not draft: error with Retry",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::AgentDraft);
+                let request_id = a
+                    .draft_req
+                    .as_ref()
+                    .map(|d| d.request_id.clone())
+                    .unwrap_or_default();
+                let _ = a.update(Message::AgentDrafted {
+                    request_id,
+                    result: Err("Mailbox is locked for maintenance; try again in a minute.".into()),
+                });
             }),
         ),
         (
