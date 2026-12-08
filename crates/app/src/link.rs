@@ -14,6 +14,25 @@ fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("daily"))
 }
 
+/// `sources.configure` in full: the Arc base URL first (Arc only), then [`configure_source`].
+pub fn configure(
+    store: &mut Store,
+    kind: SourceKind,
+    enabled: bool,
+    provider: Option<ProviderId>,
+    base_url: Option<&str>,
+) -> Result<(SourceStatus, bool)> {
+    if let Some(url) = base_url {
+        if kind != SourceKind::Arc {
+            return Err(daily_core::Error::Command(
+                "--base-url is only for the arc source".into(),
+            ));
+        }
+        providers::set_arc_base(store, url)?;
+    }
+    configure_source(store, kind, enabled, provider)
+}
+
 /// Enable/disable a source and optionally switch its provider. Returns the new status and
 /// whether the provider changed (the source's cache was then cleared).
 pub fn configure_source(
@@ -120,6 +139,10 @@ pub fn augment_status(
 pub fn checklist(store: &Store, sources: &[SourceStatus]) -> Vec<Value> {
     SourceKind::ALL
         .iter()
+        .filter(|k| {
+            // Optional sources (Arc) join the checklist once enabled.
+            !state::is_optional(**k) || sources.iter().any(|s| s.kind == **k && s.enabled)
+        })
         .map(|k| {
             let st = sources.iter().find(|s| s.kind == *k);
             let enabled = st.is_some_and(|s| s.enabled);

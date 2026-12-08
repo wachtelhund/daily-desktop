@@ -21,7 +21,11 @@
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use daily_core::text::decode_entities;
-use daily_core::{Attendance, CalendarEvent, MailItem, Window};
+use daily_core::{
+    ActionStatus, AgentAction, AgentItem, AgentKind, AgentResult, ArcItem, ArcKind, Attendance,
+    CalendarEvent, MailItem, Proposal, ProposalAction, ProposalActionType, Recipient, ResultStatus,
+    Window,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -75,6 +79,9 @@ pub struct MailBatch {
     pub meta: Vec<(String, Meta)>,
     pub deleted: Vec<String>,
     pub warnings: Vec<String>,
+    /// Ids that sent `needs_reply` explicitly. For the others an existing item keeps its stored
+    /// value (absent = keep); only new items get the default heuristic.
+    pub needs_reply_given: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +94,25 @@ pub struct EventBatch {
     /// For `replace`: only events overlapping this window are replaced.
     pub window: Option<Window>,
     pub warnings: Vec<String>,
+    /// Ids that sent `response` explicitly (absent = keep the stored attendance).
+    pub response_given: HashSet<String>,
+}
+
+impl Meta {
+    /// Field by field: what the new push sent wins, what it left out is kept.
+    pub fn merged_over(self, old: Meta) -> Meta {
+        Meta {
+            source: self.source.or(old.source),
+            labels: if self.labels.is_empty() {
+                old.labels
+            } else {
+                self.labels
+            },
+            to_count: self.to_count.or(old.to_count),
+            attendees_count: self.attendees_count.or(old.attendees_count),
+            color: self.color.or(old.color),
+        }
+    }
 }
 
 /// Every problem found, each prefixed with its JSON path.
@@ -361,6 +387,7 @@ fn tombstones(e: &mut Errs, deleted: Vec<String>, ids: &HashSet<String>) -> Vec<
 /// Validate a mail payload.
 pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
     let mut e = Errs(Vec::new());
+    let mut needs_reply_given = HashSet::new();
     let Some(env) = envelope(v, &mut e) else {
         return Err(IngestError { errors: e.0 });
     };
@@ -439,6 +466,9 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         if let Some((b, _)) = body {
             bodies.push((m.id.clone(), b));
         }
+        if m.needs_reply.is_some() {
+            needs_reply_given.insert(m.id.clone());
+        }
         let needs_reply = m
             .needs_reply
             .unwrap_or_else(|| m.unread && !is_automated(email, &m.labels));
@@ -473,6 +503,7 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         meta,
         deleted,
         warnings,
+        needs_reply_given,
     })
 }
 
@@ -488,6 +519,7 @@ fn valid_color(c: &str) -> bool {
 /// Validate a calendar payload.
 pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
     let mut e = Errs(Vec::new());
+    let mut response_given = HashSet::new();
     let Some(env) = envelope(v, &mut e) else {
         return Err(IngestError { errors: e.0 });
     };
@@ -566,6 +598,9 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
                 ..Meta::default()
             },
         ));
+        if ev.response.is_some() {
+            response_given.insert(ev.id.clone());
+        }
         items.push(CalendarEvent {
             id: ev.id,
             calendar: if ev.calendar.trim().is_empty() {
@@ -595,6 +630,7 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
         deleted,
         window,
         warnings,
+        response_given,
     })
 }
 
@@ -699,6 +735,639 @@ pub fn as_params(batch: Value) -> Map<String, Value> {
     m
 }
 
+// ---------------------------------------------------------------------------
+// Arc (read-only projects and sites)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArcV1 {
+    id: String,
+    kind: ArcKind,
+    name: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    next_step: Option<String>,
+    #[serde(default)]
+    due: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    site: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    url: String,
+}
+
+/// A validated Arc payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArcBatch {
+    pub source: Option<String>,
+    pub mode: Mode,
+    pub items: Vec<ArcItem>,
+    pub deleted: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Is `base` usable as the Arc URL prefix (`https://host/`)?
+pub fn valid_arc_base(base: &str) -> bool {
+    base.starts_with("https://")
+        && base.ends_with('/')
+        && base.len() > "https://x/".len()
+        && !base.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn short(s: Option<String>, max: usize) -> Option<String> {
+    s.map(|x| cut_chars(&one_line(&decode_entities(&x)), max).0)
+        .filter(|x| !x.is_empty())
+}
+
+/// Validate an Arc payload. `base` is the allowed URL prefix configured on this Mac
+/// (`daily sources configure arc --base-url`); items whose `url` does not start with it are
+/// rejected with a warning (the rest of the batch still lands).
+pub fn parse_arc(v: &Value, base: Option<&str>) -> Result<ArcBatch, IngestError> {
+    let mut e = Errs(Vec::new());
+    let Some(env) = envelope(v, &mut e) else {
+        return Err(IngestError { errors: e.0 });
+    };
+    let base = match base {
+        Some(b) if valid_arc_base(b) => Some(b),
+        _ => {
+            e.push(
+                "$",
+                "the Arc base URL is not configured on this Mac: run `daily sources configure arc --base-url https://<arc host>/` first",
+            );
+            None
+        }
+    };
+    if env.window.is_some() {
+        e.push("window", "not used for arc");
+    }
+    let mut warnings = Vec::new();
+    let mut ids = HashSet::new();
+    let mut items = Vec::with_capacity(env.items.len());
+    for (i, raw) in env.items.into_iter().enumerate() {
+        let a: ArcV1 = match serde_json::from_value(raw) {
+            Ok(a) => a,
+            Err(err) => {
+                item_err(&mut e, i, err);
+                continue;
+            }
+        };
+        let p = |f: &str| format!("items[{i}].{f}");
+        check_id(&mut e, &p("id"), &a.id, &mut ids);
+        let name = cut_chars(&one_line(&decode_entities(&a.name)), MAX_TEXT_CHARS).0;
+        if name.is_empty() {
+            e.push(p("name"), "must not be empty");
+        }
+        let mut due_all_day = false;
+        let due = match a.due.as_deref() {
+            None => None,
+            Some(d) => {
+                due_all_day = NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok();
+                match parse_time(d) {
+                    Ok(t) => Some(t),
+                    Err(m) => {
+                        e.push(p("due"), m);
+                        None
+                    }
+                }
+            }
+        };
+        let updated_at = match a.updated_at.as_deref() {
+            None => None,
+            Some(d) => match DateTime::parse_from_rfc3339(d) {
+                Ok(t) => Some(t.with_timezone(&Utc)),
+                Err(_) => {
+                    e.push(
+                        p("updated_at"),
+                        format!("{d:?} is not an RFC 3339 timestamp"),
+                    );
+                    None
+                }
+            },
+        };
+        if let Some(b) = base
+            && (!a.url.starts_with(b)
+                || a.url.len() > 2048
+                || a.url.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            warnings.push(format!(
+                "{}: rejected, the url is not an Arc link on the configured host",
+                p("url")
+            ));
+            ids.remove(&a.id);
+            continue;
+        }
+        items.push(ArcItem {
+            id: a.id,
+            kind: a.kind,
+            name,
+            status: short(a.status, 200),
+            phase: short(a.phase, 200),
+            next_step: short(a.next_step, MAX_TEXT_CHARS),
+            due,
+            due_all_day,
+            owner: short(a.owner, 200),
+            site: short(a.site, 200),
+            updated_at,
+            url: a.url,
+        });
+    }
+    let deleted = tombstones(&mut e, env.deleted, &ids);
+    e.finish()?;
+    Ok(ArcBatch {
+        source: env.source,
+        mode: env.mode,
+        items,
+        deleted,
+        warnings,
+    })
+}
+
+/// Fabricated example payload (`base` is the configured Arc URL prefix).
+pub fn sample_arc(base: &str) -> Value {
+    serde_json::json!({
+        "schema": "v1",
+        "source": "arc",
+        "mode": "replace",
+        "items": [
+            {
+                "id": "proj-1042",
+                "kind": "project",
+                "name": "Battery retrofit, Example Street 12",
+                "status": "active",
+                "phase": "installation",
+                "next_step": "Confirm inverter delivery date",
+                "due": "2026-12-12",
+                "owner": "Ada Example",
+                "site": "Example Street 12",
+                "updated_at": "2026-12-08T08:15:00Z",
+                "url": format!("{base}projects/proj-1042")
+            },
+            {
+                "id": "site-77",
+                "kind": "site",
+                "name": "Example Street 12",
+                "status": "live",
+                "url": format!("{base}sites/site-77")
+            }
+        ]
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Agent results (`daily ingest agent`)
+// ---------------------------------------------------------------------------
+
+/// Longest draft or editable text the agent may send.
+pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
+/// Most actions in one proposal.
+pub const MAX_PROPOSAL_ACTIONS: usize = 3;
+/// Most hint actions in an `ask` answer.
+pub const MAX_HINTS: usize = 10;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentEnvelope {
+    schema: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    items: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HintV1 {
+    title: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipientV1 {
+    #[serde(default)]
+    name: Option<String>,
+    email: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionV1 {
+    action_id: String,
+    #[serde(rename = "type", default)]
+    kind: Option<ProposalActionType>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    preview: Option<String>,
+    #[serde(default)]
+    editable_text: Option<String>,
+    #[serde(default)]
+    to: Option<Vec<RecipientV1>>,
+    #[serde(default)]
+    cc: Option<Vec<RecipientV1>>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    target: Option<AgentItem>,
+    #[serde(default)]
+    status: Option<ActionStatus>,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposalV1 {
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    actions: Vec<ActionV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentV1 {
+    request_id: String,
+    kind: AgentKind,
+    status: ResultStatus,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    draft: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    actions: Option<Vec<HintV1>>,
+    #[serde(default)]
+    proposal: Option<ProposalV1>,
+}
+
+/// One action update: fields the agent sent (absent = keep what Daily has).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionUpdate {
+    pub action_id: String,
+    pub kind: Option<ProposalActionType>,
+    pub title: Option<String>,
+    pub preview: Option<String>,
+    pub editable_text: Option<String>,
+    pub to: Option<Vec<Recipient>>,
+    pub cc: Option<Vec<Recipient>>,
+    pub subject: Option<String>,
+    pub target: Option<AgentItem>,
+    pub status: Option<ActionStatus>,
+    pub link: Option<String>,
+    pub error: Option<String>,
+}
+
+/// One result update, merged over what Daily has for `request_id` ([`merge_result`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentUpdate {
+    pub request_id: String,
+    pub kind: AgentKind,
+    pub status: ResultStatus,
+    pub summary: Option<String>,
+    pub draft: Option<String>,
+    pub error: Option<String>,
+    pub link: Option<String>,
+    pub actions: Option<Vec<AgentAction>>,
+    pub proposal_summary: Option<String>,
+    pub proposal_actions: Option<Vec<ActionUpdate>>,
+}
+
+/// A validated `daily ingest agent` payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentBatch {
+    pub items: Vec<AgentUpdate>,
+    pub warnings: Vec<String>,
+}
+
+fn check_link(e: &mut Errs, path: &str, link: &Option<String>) {
+    if let Some(l) = link
+        && (!l.starts_with("https://")
+            || l.len() > 2048
+            || l.chars().any(|c| c.is_whitespace() || c.is_control()))
+    {
+        e.push(path, "must be an https:// URL");
+    }
+}
+
+fn long_text(e: &mut Errs, path: &str, t: Option<String>) -> Option<String> {
+    let t = t.map(|t| decode_entities(&t).into_owned())?;
+    if t.len() > MAX_DRAFT_BYTES {
+        e.push(path, format!("longer than {} KiB", MAX_DRAFT_BYTES / 1024));
+    }
+    Some(t)
+}
+
+/// Validate a `daily ingest agent` payload. Whether each `request_id` is known is checked by
+/// the app (unknown ones are warned about and ignored).
+pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
+    let mut e = Errs(Vec::new());
+    let Value::Object(_) = v else {
+        e.push("$", "expected a JSON object");
+        return Err(IngestError { errors: e.0 });
+    };
+    let env: AgentEnvelope = match serde_json::from_value(v.clone()) {
+        Ok(env) => env,
+        Err(err) => {
+            e.push("$", err);
+            return Err(IngestError { errors: e.0 });
+        }
+    };
+    match env.schema.as_deref() {
+        Some(SCHEMA) => {}
+        Some(other) => e.push("schema", format!("unsupported version {other:?}")),
+        None => e.push("schema", format!("missing; set \"schema\": \"{SCHEMA}\"")),
+    }
+    if env.source.as_deref().is_some_and(|s| s != "agent") {
+        e.push("source", "must be \"agent\"");
+    }
+    if env.items.len() > MAX_ITEMS {
+        e.push("items", format!("at most {MAX_ITEMS} per batch"));
+    }
+    let mut ids = HashSet::new();
+    let mut items = Vec::new();
+    for (i, raw) in env.items.into_iter().enumerate() {
+        let a: AgentV1 = match serde_json::from_value(raw) {
+            Ok(a) => a,
+            Err(err) => {
+                item_err(&mut e, i, err);
+                continue;
+            }
+        };
+        let p = |f: &str| format!("items[{i}].{f}");
+        check_id(&mut e, &p("request_id"), &a.request_id, &mut ids);
+        check_link(&mut e, &p("link"), &a.link);
+        let actions = a.actions.map(|v| {
+            if v.len() > MAX_HINTS {
+                e.push(p("actions"), format!("at most {MAX_HINTS}"));
+            }
+            v.into_iter()
+                .take(MAX_HINTS)
+                .map(|h| AgentAction {
+                    title: cut_chars(&one_line(&decode_entities(&h.title)), 200).0,
+                    detail: short(h.detail, MAX_TEXT_CHARS).unwrap_or_default(),
+                    tag: short(h.tag, 40).unwrap_or_default(),
+                })
+                .collect()
+        });
+        let (mut proposal_summary, mut proposal_actions) = (None, None);
+        if let Some(pr) = a.proposal {
+            if !a.kind.proposes() {
+                e.push(p("proposal"), "only for kinds \"fix\" and \"act\"");
+            }
+            if pr.actions.len() > MAX_PROPOSAL_ACTIONS {
+                e.push(
+                    p("proposal.actions"),
+                    format!("at most {MAX_PROPOSAL_ACTIONS} actions"),
+                );
+            }
+            proposal_summary = short(pr.summary, MAX_TEXT_CHARS);
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for (j, x) in pr.actions.into_iter().enumerate() {
+                let q = format!("items[{i}].proposal.actions[{j}]");
+                check_id(&mut e, &format!("{q}.action_id"), &x.action_id, &mut seen);
+                check_link(&mut e, &format!("{q}.link"), &x.link);
+                let mut people = |field: &str, v: Option<Vec<RecipientV1>>| {
+                    v.map(|v| {
+                        v.into_iter()
+                            .enumerate()
+                            .map(|(k, r)| {
+                                let email = r.email.trim().to_owned();
+                                if !email.contains('@') || email.len() > 320 {
+                                    e.push(
+                                        format!("{q}.{field}[{k}].email"),
+                                        "not an email address",
+                                    );
+                                }
+                                Recipient {
+                                    name: short(r.name, 200),
+                                    email,
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                };
+                let to = people("to", x.to);
+                let cc = people("cc", x.cc);
+                out.push(ActionUpdate {
+                    action_id: x.action_id,
+                    kind: x.kind,
+                    title: short(x.title, 200),
+                    preview: x
+                        .preview
+                        .map(|t| cut_chars(decode_entities(&t).trim(), MAX_SNIPPET_CHARS * 10).0),
+                    editable_text: long_text(
+                        &mut e,
+                        &format!("{q}.editable_text"),
+                        x.editable_text,
+                    ),
+                    to,
+                    cc,
+                    subject: short(x.subject, MAX_TEXT_CHARS),
+                    target: x.target,
+                    status: x.status,
+                    link: x.link,
+                    error: short(x.error, MAX_TEXT_CHARS),
+                });
+            }
+            proposal_actions = Some(out);
+        }
+        items.push(AgentUpdate {
+            request_id: a.request_id,
+            kind: a.kind,
+            status: a.status,
+            summary: short(a.summary, MAX_TEXT_CHARS * 4),
+            draft: long_text(&mut e, &p("draft"), a.draft),
+            error: short(a.error, MAX_TEXT_CHARS),
+            link: a.link,
+            actions,
+            proposal_summary,
+            proposal_actions,
+        });
+    }
+    e.finish()?;
+    Ok(AgentBatch {
+        items,
+        warnings: Vec::new(),
+    })
+}
+
+/// Merge an update over the stored result for the same request (upsert by `request_id`, then
+/// by `action_id`). A new action needs `type`, `title` and `preview`; its status defaults to
+/// `proposed`. Err = a warning: the update is ignored.
+pub fn merge_result(
+    prev: Option<AgentResult>,
+    u: AgentUpdate,
+    now: DateTime<Utc>,
+) -> Result<AgentResult, String> {
+    let mut r = prev.unwrap_or_else(|| AgentResult {
+        request_id: u.request_id.clone(),
+        kind: u.kind,
+        status: u.status,
+        summary: None,
+        draft: None,
+        error: None,
+        link: None,
+        actions: Vec::new(),
+        proposal: None,
+        item: None,
+        received_at: now,
+    });
+    if r.kind != u.kind {
+        return Err(format!(
+            "{}: kind {:?} does not match the request ({:?})",
+            u.request_id,
+            u.kind.as_str(),
+            r.kind.as_str()
+        ));
+    }
+    r.status = u.status;
+    r.received_at = now;
+    if u.summary.is_some() {
+        r.summary = u.summary;
+    }
+    if u.draft.is_some() {
+        r.draft = u.draft;
+    }
+    if u.error.is_some() {
+        r.error = u.error;
+    }
+    if u.link.is_some() {
+        r.link = u.link;
+    }
+    if let Some(a) = u.actions {
+        r.actions = a;
+    }
+    if u.proposal_summary.is_some() || u.proposal_actions.is_some() {
+        let mut p = r.proposal.take().unwrap_or(Proposal {
+            summary: String::new(),
+            actions: Vec::new(),
+        });
+        if let Some(s) = u.proposal_summary {
+            p.summary = s;
+        }
+        for x in u.proposal_actions.into_iter().flatten() {
+            match p.actions.iter_mut().find(|a| a.action_id == x.action_id) {
+                Some(a) => {
+                    if let Some(v) = x.kind {
+                        a.kind = v;
+                    }
+                    if let Some(v) = x.title {
+                        a.title = v;
+                    }
+                    if let Some(v) = x.preview {
+                        a.preview = v;
+                    }
+                    if x.editable_text.is_some() {
+                        a.editable_text = x.editable_text;
+                    }
+                    if let Some(v) = x.to {
+                        a.to = v;
+                    }
+                    if let Some(v) = x.cc {
+                        a.cc = v;
+                    }
+                    if x.subject.is_some() {
+                        a.subject = x.subject;
+                    }
+                    if x.target.is_some() {
+                        a.target = x.target;
+                    }
+                    if let Some(v) = x.status {
+                        a.status = v;
+                    }
+                    if x.link.is_some() {
+                        a.link = x.link;
+                    }
+                    if x.error.is_some() {
+                        a.error = x.error;
+                    }
+                }
+                None => {
+                    let (Some(kind), Some(title), Some(preview)) = (x.kind, x.title, x.preview)
+                    else {
+                        return Err(format!(
+                            "{}: new action {:?} needs type, title and preview",
+                            u.request_id, x.action_id
+                        ));
+                    };
+                    if kind == ProposalActionType::SendMail
+                        && (x.to.as_ref().is_none_or(Vec::is_empty) || x.editable_text.is_none())
+                    {
+                        return Err(format!(
+                            "{}: send_mail action {:?} needs to and editable_text",
+                            u.request_id, x.action_id
+                        ));
+                    }
+                    if p.actions.len() >= MAX_PROPOSAL_ACTIONS {
+                        return Err(format!(
+                            "{}: a proposal has at most {MAX_PROPOSAL_ACTIONS} actions",
+                            u.request_id
+                        ));
+                    }
+                    p.actions.push(ProposalAction {
+                        action_id: x.action_id,
+                        kind,
+                        title,
+                        preview,
+                        editable_text: x.editable_text,
+                        to: x.to.unwrap_or_default(),
+                        cc: x.cc.unwrap_or_default(),
+                        subject: x.subject,
+                        target: x.target,
+                        status: x.status.unwrap_or(ActionStatus::Proposed),
+                        link: x.link,
+                        error: x.error,
+                    });
+                }
+            }
+        }
+        r.proposal = Some(p);
+    }
+    Ok(r)
+}
+
+/// Fabricated example: the agent answers a `fix` request with a proposal.
+pub fn sample_agent() -> Value {
+    serde_json::json!({
+        "schema": "v1",
+        "source": "agent",
+        "items": [{
+            "request_id": "6f1c2a9e-3b4d-4e5f-8a7b-0c1d2e3f4a5b",
+            "kind": "fix",
+            "status": "done",
+            "summary": "The supplier asks for a delivery date; Ada handles deliveries.",
+            "proposal": {
+                "summary": "Forward to Ada and confirm receipt to the sender.",
+                "actions": [{
+                    "action_id": "a1",
+                    "type": "forward_mail",
+                    "title": "Forward to Ada",
+                    "preview": "Forward \"Delivery date?\" to ada@example.com with a one-line note.",
+                    "editable_text": "Hi Ada, could you confirm the delivery date? Thanks!",
+                    "to": [{"name": "Ada Example", "email": "ada@example.com"}],
+                    "status": "proposed"
+                }]
+            }
+        }]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,6 +1375,223 @@ mod tests {
 
     fn errs(r: Result<impl std::fmt::Debug, IngestError>) -> Vec<String> {
         r.unwrap_err().errors
+    }
+
+    const BASE: &str = "https://arc.example.invalid/";
+
+    /// Addendum 2: act proposals, mail sends through approve (cc, subject, sending -> sent).
+    #[test]
+    fn act_and_send_mail_results() {
+        let now = Utc::now();
+        let v = json!({"schema": "v1", "source": "agent", "items": [{
+            "request_id": "r-act", "kind": "act", "status": "done",
+            "proposal": {"summary": "Reply and loop in Bo.", "actions": [{
+                "action_id": "s1", "type": "send_mail", "title": "Send the reply",
+                "preview": "Send to ada@example.com, cc bo@example.com",
+                "subject": "Re: Delivery &amp; dates", "editable_text": "Hi Ada, Thursday works.",
+                "to": [{"name": "Ada Example", "email": "ada@example.com"}],
+                "cc": [{"email": "bo@example.com"}], "status": "proposed"
+            }]}
+        }]});
+        let u = parse_agent(&v).unwrap().items.remove(0);
+        let r = merge_result(None, u, now).unwrap();
+        let a = &r.proposal.as_ref().unwrap().actions[0];
+        assert_eq!(a.kind, ProposalActionType::SendMail);
+        assert!(a.kind.sends_mail());
+        assert_eq!(a.cc[0].email, "bo@example.com");
+        assert_eq!(a.subject.as_deref(), Some("Re: Delivery & dates"));
+
+        let mut prev = r;
+        for st in ["approved", "sending", "sent"] {
+            let mut x = json!({"action_id": "s1", "status": st});
+            if st == "sent" {
+                x["link"] = json!("https://mail.example.invalid/thread/9");
+            }
+            let v = json!({"schema": "v1", "items": [{"request_id": "r-act", "kind": "act",
+                "status": "running", "proposal": {"actions": [x]}}]});
+            prev = merge_result(Some(prev), parse_agent(&v).unwrap().items.remove(0), now).unwrap();
+        }
+        let a = &prev.proposal.as_ref().unwrap().actions[0];
+        assert_eq!(a.status, ActionStatus::Sent);
+        assert_eq!(a.cc.len(), 1, "absent cc keeps the stored one");
+        assert_eq!(
+            a.link.as_deref(),
+            Some("https://mail.example.invalid/thread/9")
+        );
+
+        // A new send_mail action without recipients or text is ignored with a reason.
+        let v = json!({"schema": "v1", "items": [{"request_id": "r-act", "kind": "act",
+            "status": "done", "proposal": {"actions": [{"action_id": "s2", "type": "send_mail",
+            "title": "Send", "preview": "Send it"}]}}]});
+        let u = parse_agent(&v).unwrap().items.remove(0);
+        assert!(
+            merge_result(Some(prev), u, now)
+                .unwrap_err()
+                .contains("needs to and editable_text")
+        );
+        // cc addresses are checked; proposals stay limited to fix and act.
+        let mut bad = v.clone();
+        bad["items"][0]["proposal"]["actions"][0]["cc"] = json!([{"email": "nobody"}]);
+        assert!(errs(parse_agent(&bad)).join("\n").contains("cc[0].email"));
+        bad["items"][0]["kind"] = json!("ask");
+        assert!(
+            errs(parse_agent(&bad))
+                .join("\n")
+                .contains("only for kinds")
+        );
+    }
+
+    #[test]
+    fn arc_payloads_validate_and_reject_foreign_links() {
+        let b = parse_arc(&sample_arc(BASE), Some(BASE)).unwrap();
+        assert_eq!(b.items.len(), 2);
+        assert_eq!(b.mode, Mode::Replace);
+        let p = &b.items[0];
+        assert_eq!(p.kind, ArcKind::Project);
+        assert!(p.due.is_some() && p.due_all_day);
+        assert_eq!(p.phase.as_deref(), Some("installation"));
+
+        // Not configured: the whole batch is refused with the command to fix it.
+        let e = errs(parse_arc(&sample_arc(BASE), None)).join("\n");
+        assert!(e.contains("daily sources configure arc --base-url"), "{e}");
+        assert!(parse_arc(&sample_arc(BASE), Some("http://arc.example.invalid/")).is_err());
+
+        // A link to another host: that item is rejected, the rest lands.
+        let mut v = sample_arc(BASE);
+        v["items"][1]["url"] = json!("https://evil.example.invalid/sites/site-77");
+        let b = parse_arc(&v, Some(BASE)).unwrap();
+        assert_eq!(b.items.len(), 1);
+        assert!(b.warnings[0].contains("items[1].url"), "{:?}", b.warnings);
+
+        let mut v = sample_arc(BASE);
+        v["items"][0]["due"] = json!("soon");
+        v["items"][0]["extra"] = json!(1);
+        v["items"][1]["kind"] = json!("portfolio");
+        let e = errs(parse_arc(&v, Some(BASE))).join("\n");
+        assert!(e.contains("items[0]") && e.contains("items[1]"), "{e}");
+        let mut v = sample_arc(BASE);
+        v["items"][0]["due"] = json!("next week");
+        assert!(errs(parse_arc(&v, Some(BASE)))[0].starts_with("items[0].due"));
+        v["window"] = json!({"from": "2026-12-01", "to": "2026-12-02"});
+        assert!(parse_arc(&v, Some(BASE)).is_err());
+    }
+
+    #[test]
+    fn agent_results_validate_strictly() {
+        let b = parse_agent(&sample_agent()).unwrap();
+        let u = &b.items[0];
+        assert_eq!(u.kind, AgentKind::Fix);
+        assert_eq!(
+            u.proposal_actions.as_ref().unwrap()[0].to.as_ref().unwrap()[0].email,
+            "ada@example.com"
+        );
+
+        let bad = |patch: &dyn Fn(&mut Value)| {
+            let mut v = sample_agent();
+            patch(&mut v);
+            errs(parse_agent(&v)).join("\n")
+        };
+        assert!(bad(&|v| v["items"][0]["status"] = json!("maybe")).contains("items[0]"));
+        assert!(
+            bad(&|v| v["items"][0]["link"] = json!("http://x.example.invalid"))
+                .contains("items[0].link")
+        );
+        assert!(
+            bad(&|v| v["items"][0]["proposal"]["actions"][0]["type"] = json!("delete_everything"))
+                .contains("items[0]")
+        );
+        assert!(
+            bad(&|v| v["items"][0]["proposal"]["actions"][0]["link"] = json!("ftp://x"))
+                .contains("actions[0].link")
+        );
+        assert!(
+            bad(&|v| v["items"][0]["proposal"]["actions"][0]["surprise"] = json!(1))
+                .contains("items[0]")
+        );
+        assert!(
+            bad(&|v| v["items"][0]["kind"] = json!("ask"))
+                .contains("only for kinds \"fix\" and \"act\"")
+        );
+        assert!(bad(&|v| v["source"] = json!("gmail")).contains("source"));
+        assert!(bad(&|v| v["mode"] = json!("replace")).contains("$"));
+        assert!(
+            bad(&|v| {
+                let a = v["items"][0]["proposal"]["actions"][0].clone();
+                v["items"][0]["proposal"]["actions"] = json!([a.clone(), a]);
+            })
+            .contains("duplicate")
+        );
+
+        // Plain ask answers with the legacy hint list and the short statuses.
+        let v = json!({"schema": "v1", "source": "agent", "items": [{
+            "request_id": "r-ask", "kind": "ask", "status": "ok", "summary": "Two things &amp; a note",
+            "actions": [{"title": "Reply to Ada", "detail": "she asked twice", "tag": "mail"}]
+        }]});
+        let b = parse_agent(&v).unwrap();
+        assert_eq!(b.items[0].summary.as_deref(), Some("Two things & a note"));
+        assert_eq!(b.items[0].actions.as_ref().unwrap()[0].tag, "mail");
+    }
+
+    #[test]
+    fn results_merge_by_request_and_action() {
+        let now = Utc::now();
+        let first = parse_agent(&sample_agent()).unwrap().items.remove(0);
+        let r = merge_result(None, first, now).unwrap();
+        let p = r.proposal.as_ref().unwrap();
+        assert_eq!(p.actions[0].status, ActionStatus::Proposed);
+        assert_eq!(
+            p.summary,
+            "Forward to Ada and confirm receipt to the sender."
+        );
+
+        // approved -> running -> done with a link, sending only what changed.
+        let mut prev = r;
+        for (st, link) in [
+            ("approved", None),
+            ("running", None),
+            ("done", Some("https://mail.example.invalid/sent/1")),
+        ] {
+            let mut a = json!({"action_id": "a1", "status": st});
+            if let Some(l) = link {
+                a["link"] = json!(l);
+            }
+            let v = json!({"schema": "v1", "items": [{
+                "request_id": prev.request_id, "kind": "fix", "status": "running",
+                "proposal": {"actions": [a]}
+            }]});
+            let u = parse_agent(&v).unwrap().items.remove(0);
+            prev = merge_result(Some(prev), u, now).unwrap();
+        }
+        let a = &prev.proposal.as_ref().unwrap().actions[0];
+        assert_eq!(a.status, ActionStatus::Done);
+        assert_eq!(
+            a.link.as_deref(),
+            Some("https://mail.example.invalid/sent/1")
+        );
+        assert_eq!(a.title, "Forward to Ada", "untouched fields are kept");
+        assert_eq!(
+            prev.proposal.as_ref().unwrap().summary,
+            "Forward to Ada and confirm receipt to the sender."
+        );
+
+        // A new action without its description, or a kind mismatch: ignored with a reason.
+        let v = json!({"schema": "v1", "items": [{
+            "request_id": prev.request_id, "kind": "fix", "status": "running",
+            "proposal": {"actions": [{"action_id": "a2", "status": "proposed"}]}
+        }]});
+        let u = parse_agent(&v).unwrap().items.remove(0);
+        assert!(
+            merge_result(Some(prev.clone()), u, now)
+                .unwrap_err()
+                .contains("needs type")
+        );
+        let v = json!({"schema": "v1", "items": [{"request_id": prev.request_id, "kind": "ask", "status": "ok"}]});
+        let u = parse_agent(&v).unwrap().items.remove(0);
+        assert!(
+            merge_result(Some(prev), u, now)
+                .unwrap_err()
+                .contains("does not match")
+        );
     }
 
     #[test]

@@ -142,15 +142,21 @@ impl Control {
                 source,
                 enabled,
                 provider,
+                base_url,
             } => {
-                let (s, switched) =
-                    crate::link::configure_source(&mut store, source, enabled, provider)?;
+                let (s, switched) = crate::link::configure(
+                    &mut store,
+                    source,
+                    enabled,
+                    provider,
+                    base_url.as_deref(),
+                )?;
                 if switched {
                     // The cache was cleared for the new provider.
                     match source {
                         SourceKind::Mail => self.emit(SyncEvent::Mail(Vec::new())),
                         SourceKind::Calendar => self.emit(SyncEvent::Events(Vec::new())),
-                        SourceKind::Github | SourceKind::Ai => {}
+                        SourceKind::Github | SourceKind::Ai | SourceKind::Arc => {}
                     }
                 }
                 self.emit(SyncEvent::SourceStatus(s.clone()));
@@ -184,6 +190,17 @@ impl Control {
             }
             Request::IngestCalendar { batch } => {
                 crate::ingest::ingest(&mut store, SourceKind::Calendar, &batch, &|e| self.emit(e))
+            }
+            Request::IngestArc { batch } => {
+                crate::ingest::ingest(&mut store, SourceKind::Arc, &batch, &|e| self.emit(e))
+            }
+            Request::IngestAgent { batch } => {
+                crate::ingest::ingest_agent(&store, &batch, &|e| self.emit(e))
+            }
+            Request::AgentStatus => {
+                let mut v = crate::agent::status_json(&store)?;
+                v["app_running"] = json!(true);
+                Ok(v)
             }
             Request::TestSource { .. }
             | Request::Permissions

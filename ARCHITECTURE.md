@@ -286,6 +286,9 @@ validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
   carry JSON paths (`items[3].date: …`); a bad batch writes nothing.
 - **Limits**: 16 MiB payload (the socket line limit follows it), 5,000 items, 20,000 tombstones per batch;
   bodies over 256 KiB and over-long subjects/titles are cut with a warning.
+- **Absent = keep**: a field an item leaves out keeps the stored value (mail `body_text`, `needs_reply`,
+  labels; event `response`, `attendees_count`, colour); an explicit value replaces it. New mail without
+  `needs_reply` gets the default heuristic.
 - **Writes**: one transaction per collection. `merge` upserts by id (idempotent) and deletes `deleted`;
   `replace` makes the batch the whole set (calendar: only inside `window`). Bodies live in kv
   `bridge.body.mail.<id>`, the extra v1 fields (labels, recipient count, colour, attendees, source) in
@@ -299,6 +302,63 @@ validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
   `SyncEvent::MailUpserted` / `EventsUpserted { items, new }`, where `new` lists the ids the cache had not
   seen (the UI animates exactly those), then the source's status. The store's change hub fires on the
   write, so the AI task re-runs at once.
+
+## The user's agent: signed webhook out, `daily ingest agent` back (v0.3.0)
+
+Code: `agentlink/src/webhook.rs` (config, secret, signature, request bodies),
+`agentlink/src/ingest.rs` (`parse_agent`, `merge_result`), `app/src/agent.rs` (API, outbox worker),
+`store` v3 tables `outbox`, `mail_marks`, `agent_results`.
+
+Daily's AI features (reply drafts, Fix, ask) and read/unread sync go to the **user's own agent**; the
+local `claude -p` path only keeps priority/insight badges.
+
+- **Config** (local only, never in the repo or logs): `~/.daily/agent.json`
+  `{"webhook_url": "https://...", "agent_name"?: "..."}` (strict; https, or http to loopback only).
+  Missing = the views show "Connect your agent"; requests wait in the outbox (`not_configured`) and go
+  out as soon as the file appears. `~/.daily/agent-webhook-secret`: 32 random bytes as hex, created on
+  first delivery, dir 700 / file 600; status says only "present".
+- **Request**: POST, `Content-Type: application/json`,
+  `X-Daily-Signature: t=<unix>,v1=hex(HMAC-SHA256(<secret file text>, "<t>.<raw body>"))`.
+  Body `{schema: "v1", request_id: <uuid v4>, kind, ...}`, unknown fields rejected:
+  `mark_read`/`mark_unread` `mail_ids`; `draft_reply` `mail_id, thread_id?, instruction?`;
+  `ask` `prompt, item?`; `fix` `item {type: mail|event|pr|issue|arc, id}, prompt?`;
+  `act` `item, prompt` (what the user typed; answered with a proposal like `fix`);
+  `approve {request_id, action_id, edited_text?}`; `dismiss {request_id, action_id?}`.
+- **Outbox**: persistent (survives restart and offline). 2xx = delivered; otherwise retry after 5 s,
+  doubling, capped at 5 min. Marks are coalesced per mail (last wins) and flushed at most every 5 s in
+  batches of 500. Delivery uses the system curl; the URL and headers go in a curl config on stdin and the
+  body in a 0600 temp file, so neither appears in argv, logs or errors. Delivered entries are pruned
+  after 7 days.
+- **Results**: `daily ingest agent --json <file|->` / JSON-RPC `ingest.agent`:
+  `{schema: "v1", source?: "agent", items: [{request_id, kind, status: pending|running|done|failed|ok|error,
+  summary?, draft?, error?, link?, actions?: [{title, detail, tag}], proposal?: {summary,
+  actions: [{action_id, type: send_mail|reply_mail|forward_mail|start_agents|arc_note|calendar_reply|other,
+  title, preview, editable_text?, to?, cc?, subject?, target?, status: proposed|approved|running|sending|sent|
+  done|failed|dismissed, link?, error?}]}}]}`. Upsert by `request_id`, then `action_id` (absent fields keep
+  their value; a new action needs type/title/preview, a new `send_mail` also `to` and `editable_text`; at
+  most 3). Links https only. Unknown request ids: warning, ignored.
+- **Mail sends only when the user approves**: mail actions (`ActionType::sends_mail`) show "Approve &
+  send" with the exact recipients and text, editable; the agent reports `sending` -> `sent` (link) or
+  `failed`.
+- **App API** (`crate::agent`): `request(Request::{Ask, DraftReply, Fix, Approve, Dismiss}) -> request_id`,
+  `mark(ids, read)`, `pending(id) -> Pending{kind, delivery, result}`, `agent_name()`, `configured()`.
+  Events: `SyncEvent::AgentRequest{request_id, kind, state: queued|delivered|retrying|not_configured|
+  answered}` and `SyncEvent::AgentResult(AgentResult)` (merged). Pushes from another process reach the
+  open UI through `runtime/watch.rs` (kv `agent.last_push`).
+- **CLI**: `daily agent status` (config/secret presence, outbox counts, last delivery), `daily agent
+  outbox` (counts), `daily agent test` (one signed `ask` ping now; exit 1 if not delivered).
+
+## Arc source (v0.3.0)
+
+Read-only projects and sites pushed by the agent: `daily ingest arc --json <file|->` / `ingest.arc`,
+`{schema: "v1", source?: "arc", mode?: merge|replace, items: [{id, kind: project|site, name, status?,
+phase?, next_step?, due? (YYYY-MM-DD or RFC 3339), owner?, site?, updated_at?, url}], deleted?}`.
+Every `url` must start with the Arc base URL configured on this Mac (`daily sources configure arc
+--base-url https://<host>/`, kv `arc.base_url`); other items are rejected with a warning, and nothing is
+accepted until it is set. The host is never in the repo (docs use `https://arc.example.invalid/`).
+Stored as `Collection::Arc`, `Snapshot.arc` sorted by due then name, `SyncEvent::ArcUpserted{items, new}`
+and `Removed{feed: arc}`. Arc is optional: it joins setup progress and the checklist only once enabled;
+stale after 26 h.
 
 ## macOS permissions (TCC)
 

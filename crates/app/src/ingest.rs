@@ -5,10 +5,10 @@
 
 use crate::providers::{self, IngestStats};
 use chrono::{DateTime, Utc};
-use daily_agentlink::ingest::{self, EventBatch, MailBatch, Meta, Mode};
+use daily_agentlink::ingest::{self, AgentBatch, ArcBatch, EventBatch, MailBatch, Meta, Mode};
 use daily_core::{
-    CalendarEvent, Error, Feed, ProviderId, Result, SourceKind, SourceState, SourceStatus,
-    SyncEvent,
+    AgentResult, CalendarEvent, Error, Feed, ProviderId, Result, SourceKind, SourceState,
+    SourceStatus, SyncEvent,
 };
 use daily_store::{Collection, Store};
 use serde_json::{Value, json};
@@ -99,20 +99,78 @@ fn record(store: &Store, kind: SourceKind, o: &Outcome, now: DateTime<Utc>) -> R
     )
 }
 
-fn meta_pairs(c: Collection, meta: &[(String, Meta)]) -> Result<Vec<(String, String)>> {
-    meta.iter()
-        .filter(|(_, m)| *m != Meta::default())
-        .map(|(id, m)| Ok((providers::meta_key(c, id), serde_json::to_string(m)?)))
-        .collect()
+/// Extra fields to write, each merged field by field over what is stored (absent = keep).
+fn meta_pairs(
+    store: &Store,
+    c: Collection,
+    meta: &[(String, Meta)],
+) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for (id, m) in meta {
+        let key = providers::meta_key(c, id);
+        let old: Meta = store
+            .get_kv(&key)?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let merged = m.clone().merged_over(old.clone());
+        if merged != old && merged != Meta::default() {
+            out.push((key, serde_json::to_string(&merged)?));
+        }
+    }
+    Ok(out)
+}
+
+/// Existing mail that did not send `needs_reply` keeps its stored value. (Bodies need nothing:
+/// a push without `body_text` writes no body, so the stored one stays.)
+fn keep_mail_fields(store: &Store, b: &mut MailBatch) -> Result<()> {
+    let ids: Vec<&str> = b
+        .items
+        .iter()
+        .filter(|m| !b.needs_reply_given.contains(&m.id))
+        .map(|m| m.id.as_str())
+        .collect();
+    let old: std::collections::HashMap<String, bool> = store
+        .get_many::<daily_core::MailItem>(&ids)?
+        .into_iter()
+        .map(|m| (m.id, m.needs_reply))
+        .collect();
+    for m in &mut b.items {
+        if let Some(v) = old.get(&m.id) {
+            m.needs_reply = *v;
+        }
+    }
+    Ok(())
+}
+
+/// Existing events that did not send `response` keep their stored attendance.
+fn keep_event_fields(store: &Store, b: &mut EventBatch) -> Result<()> {
+    let ids: Vec<&str> = b
+        .items
+        .iter()
+        .filter(|e| !b.response_given.contains(&e.id))
+        .map(|e| e.id.as_str())
+        .collect();
+    let old: std::collections::HashMap<String, daily_core::Attendance> = store
+        .get_many::<CalendarEvent>(&ids)?
+        .into_iter()
+        .map(|e| (e.id, e.attendance))
+        .collect();
+    for e in &mut b.items {
+        if let Some(v) = old.get(&e.id) {
+            e.attendance = v.clone();
+        }
+    }
+    Ok(())
 }
 
 /// Apply a mail batch. Returns the outcome and the events for the UI.
 pub fn apply_mail(
     store: &mut Store,
-    b: MailBatch,
+    mut b: MailBatch,
     now: DateTime<Utc>,
 ) -> Result<(Outcome, Vec<SyncEvent>)> {
     check_provider(store, SourceKind::Mail)?;
+    keep_mail_fields(store, &mut b)?;
     let existing: HashSet<String> = store.ids(Collection::Mail)?.into_iter().collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
     let new: Vec<String> = b
@@ -156,7 +214,7 @@ pub fn apply_mail(
         .into_iter()
         .map(|(id, body)| (providers::body_key(&id), body))
         .collect();
-    pairs.extend(meta_pairs(Collection::Mail, &b.meta)?);
+    pairs.extend(meta_pairs(store, Collection::Mail, &b.meta)?);
     store.set_kv_many(&pairs)?;
 
     let total = store.count(Collection::Mail)?;
@@ -193,10 +251,11 @@ pub fn apply_mail(
 /// Apply a calendar batch. `replace` with a window only replaces events overlapping it.
 pub fn apply_events(
     store: &mut Store,
-    b: EventBatch,
+    mut b: EventBatch,
     now: DateTime<Utc>,
 ) -> Result<(Outcome, Vec<SyncEvent>)> {
     check_provider(store, SourceKind::Calendar)?;
+    keep_event_fields(store, &mut b)?;
     let existing: HashSet<String> = store.ids(Collection::Events)?.into_iter().collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|e| e.id.as_str()).collect();
     let new: Vec<String> = b
@@ -235,7 +294,8 @@ pub fn apply_events(
         .map(|id| providers::meta_key(Collection::Events, id))
         .collect();
     store.delete_kv_many(&gone)?;
-    store.set_kv_many(&meta_pairs(Collection::Events, &b.meta)?)?;
+    let pairs = meta_pairs(store, Collection::Events, &b.meta)?;
+    store.set_kv_many(&pairs)?;
 
     let total = store.count(Collection::Events)?;
     let o = Outcome {
@@ -269,6 +329,179 @@ pub fn apply_events(
 }
 
 /// Validate and apply a raw payload for `kind` (mail or calendar).
+/// Apply an Arc batch (read-only projects and sites).
+pub fn apply_arc(
+    store: &mut Store,
+    b: ArcBatch,
+    now: DateTime<Utc>,
+) -> Result<(Outcome, Vec<SyncEvent>)> {
+    let existing: HashSet<String> = store.ids(Collection::Arc)?.into_iter().collect();
+    let batch_ids: HashSet<&str> = b.items.iter().map(|a| a.id.as_str()).collect();
+    let new: Vec<String> = b
+        .items
+        .iter()
+        .filter(|a| !existing.contains(&a.id))
+        .map(|a| a.id.clone())
+        .collect();
+    let mut removed: Vec<String> = match b.mode {
+        Mode::Replace => existing
+            .iter()
+            .filter(|id| !batch_ids.contains(id.as_str()))
+            .cloned()
+            .collect(),
+        Mode::Merge => b
+            .deleted
+            .iter()
+            .filter(|id| existing.contains(*id))
+            .cloned()
+            .collect(),
+    };
+    removed.sort();
+    match b.mode {
+        Mode::Replace => store.replace(&b.items)?,
+        Mode::Merge => {
+            store.upsert(&b.items)?;
+            let ids: Vec<&str> = removed.iter().map(String::as_str).collect();
+            store.delete(Collection::Arc, &ids)?;
+        }
+    }
+    let total = store.count(Collection::Arc)?;
+    let o = Outcome {
+        feed: Feed::Arc,
+        mode: b.mode,
+        source: b.source,
+        received: b.items.len(),
+        new: new.len(),
+        updated: b.items.len() - new.len(),
+        deleted: removed.len(),
+        total,
+        warnings: b.warnings,
+    };
+    record(store, SourceKind::Arc, &o, now)?;
+    let status = touch_status(store, SourceKind::Arc, total, now)?;
+    let mut events = Vec::with_capacity(3);
+    if !removed.is_empty() {
+        events.push(SyncEvent::Removed {
+            feed: Feed::Arc,
+            ids: removed,
+        });
+    }
+    if !b.items.is_empty() {
+        events.push(SyncEvent::ArcUpserted {
+            items: b.items,
+            new,
+        });
+    }
+    events.push(SyncEvent::SourceStatus(status));
+    Ok((o, events))
+}
+
+/// kv key recording the last agent-result push (so another process's push reaches the app).
+pub const AGENT_PUSH_KEY: &str = "agent.last_push";
+
+/// What the last `daily ingest agent` wrote (see `runtime/watch.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AgentPush {
+    pub at: DateTime<Utc>,
+    pub writer_pid: u32,
+    pub request_ids: Vec<String>,
+}
+
+/// Apply `daily ingest agent`: merge each result over what Daily has for its request. Results
+/// for requests Daily never made are ignored with a warning.
+pub fn apply_agent(
+    store: &Store,
+    b: AgentBatch,
+    now: DateTime<Utc>,
+) -> Result<(Value, Vec<SyncEvent>)> {
+    let mut warnings = b.warnings;
+    let (mut new, mut updated, mut ignored) = (0usize, 0usize, 0usize);
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    for u in b.items {
+        let id = u.request_id.clone();
+        let Some(sent) = store.outbox_get(&id)? else {
+            warnings.push(format!(
+                "{id}: unknown request_id (not sent by this Daily); ignored"
+            ));
+            ignored += 1;
+            continue;
+        };
+        if sent.kind != u.kind.as_str() {
+            warnings.push(format!(
+                "{id}: kind {:?} does not match the request ({:?}); ignored",
+                u.kind.as_str(),
+                sent.kind
+            ));
+            ignored += 1;
+            continue;
+        }
+        let prev: Option<AgentResult> = store
+            .agent_result(&id)?
+            .and_then(|j| serde_json::from_str(&j).ok());
+        let was_new = prev.is_none();
+        let mut r = match ingest::merge_result(prev, u, now) {
+            Ok(r) => r,
+            Err(w) => {
+                warnings.push(format!("{w}; ignored"));
+                ignored += 1;
+                continue;
+            }
+        };
+        if r.item.is_none() {
+            r.item = crate::agent::item_of(&sent);
+        }
+        store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
+        if was_new {
+            new += 1;
+        } else {
+            updated += 1;
+        }
+        let kind = r.kind;
+        let fin = r.status.is_final();
+        events.push(SyncEvent::AgentResult(r));
+        if fin {
+            events.push(SyncEvent::AgentRequest {
+                request_id: id.clone(),
+                kind,
+                state: daily_core::AgentDelivery::Answered,
+            });
+        }
+        ids.push(id);
+    }
+    if !ids.is_empty() {
+        let push = AgentPush {
+            at: now,
+            writer_pid: std::process::id(),
+            request_ids: ids,
+        };
+        store.set_kv(AGENT_PUSH_KEY, &serde_json::to_string(&push)?)?;
+    }
+    let more = warnings.len().saturating_sub(MAX_WARNINGS);
+    Ok((
+        json!({
+            "feed": "agent",
+            "received": new + updated + ignored,
+            "new": new,
+            "updated": updated,
+            "ignored": ignored,
+            "warnings": warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
+            "more_warnings": more,
+        }),
+        events,
+    ))
+}
+
+/// `daily ingest agent`, shared by the socket handler and the CLI.
+pub fn ingest_agent(store: &Store, payload: &Value, emit: &dyn Fn(SyncEvent)) -> Result<Value> {
+    let b = ingest::parse_agent(payload).map_err(|e| Error::Parse(e.to_string()))?;
+    let (out, events) = apply_agent(store, b, Utc::now())?;
+    for e in events {
+        emit(e);
+    }
+    Ok(out)
+}
+
 pub fn ingest(
     store: &mut Store,
     kind: SourceKind,
@@ -284,6 +517,12 @@ pub fn ingest(
         SourceKind::Calendar => {
             let b = ingest::parse_events(payload).map_err(|e| Error::Parse(e.to_string()))?;
             apply_events(store, b, now)?
+        }
+        SourceKind::Arc => {
+            let base = providers::arc_base(store);
+            let b = ingest::parse_arc(payload, base.as_deref())
+                .map_err(|e| Error::Parse(e.to_string()))?;
+            apply_arc(store, b, now)?
         }
         other => return Err(Error::Parse(format!("{other} does not take pushed data"))),
     };
@@ -309,6 +548,140 @@ mod tests {
         let ev = RefCell::new(Vec::new());
         let out = ingest(store, kind, &v, &|e| ev.borrow_mut().push(e)).unwrap();
         (out, ev.into_inner())
+    }
+
+    /// Addendum 2: a merge push that leaves out body_text / needs_reply (mail) or
+    /// attendees_count / response (events) keeps what is stored; an explicit value replaces.
+    #[test]
+    fn absent_fields_keep_stored_values() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut m = mail("k1", "2026-12-08T09:00:00Z");
+        m["needs_reply"] = json!(true);
+        m["labels"] = json!(["INBOX", "IMPORTANT"]);
+        push(
+            &mut store,
+            SourceKind::Mail,
+            json!({"schema": "v1", "items": [m]}),
+        );
+
+        // Read elsewhere: the agent pushes only the flags, nothing else.
+        let slim = json!({"schema": "v1", "items": [{"id": "k1", "from": "ada@example.com",
+            "subject": "Subject k1", "date": "2026-12-08T09:00:00Z", "unread": false}]});
+        push(&mut store, SourceKind::Mail, slim.clone());
+        let got = store
+            .get_many::<daily_core::MailItem>(&["k1"])
+            .unwrap()
+            .remove(0);
+        assert!(!got.unread);
+        assert!(got.needs_reply, "absent needs_reply keeps the stored true");
+        assert_eq!(
+            store.get_kv(&providers::body_key("k1")).unwrap().as_deref(),
+            Some("Body k1"),
+            "absent body_text keeps the stored body"
+        );
+        let meta = providers::meta(&store, Collection::Mail, "k1").unwrap();
+        assert_eq!(meta.labels, ["INBOX", "IMPORTANT"]);
+
+        // Explicit values replace.
+        let mut explicit = slim;
+        explicit["items"][0]["needs_reply"] = json!(false);
+        explicit["items"][0]["body_text"] = json!("New body");
+        push(&mut store, SourceKind::Mail, explicit);
+        let got = store
+            .get_many::<daily_core::MailItem>(&["k1"])
+            .unwrap()
+            .remove(0);
+        assert!(!got.needs_reply);
+        assert_eq!(
+            store.get_kv(&providers::body_key("k1")).unwrap().as_deref(),
+            Some("New body")
+        );
+
+        // New items without needs_reply: the default heuristic (unread from a person; not noreply).
+        let fresh = json!({"schema": "v1", "items": [
+            {"id": "k2", "from": "ada@example.com", "subject": "s", "date": "2026-12-08T10:00:00Z", "unread": true},
+            {"id": "k3", "from": "noreply@example.com", "subject": "s", "date": "2026-12-08T10:00:00Z", "unread": true}
+        ]});
+        push(&mut store, SourceKind::Mail, fresh);
+        let got = store
+            .get_many::<daily_core::MailItem>(&["k2", "k3"])
+            .unwrap();
+        assert!(got[0].needs_reply && !got[1].needs_reply);
+
+        // Events: response and attendees_count survive a push that leaves them out.
+        let ev = |extra: Value| {
+            let mut e = json!({"id": "e1", "calendar": "Work", "title": "Review",
+                "start": "2026-12-09T10:00:00Z", "end": "2026-12-09T11:00:00Z"});
+            e.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"schema": "v1", "items": [e]})
+        };
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            ev(json!({"response": "declined", "attendees_count": 5, "color": "#00f0ff"})),
+        );
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            ev(json!({"title": "Review (moved)"})),
+        );
+        let got = store.get_many::<CalendarEvent>(&["e1"]).unwrap().remove(0);
+        assert_eq!(got.title, "Review (moved)");
+        assert_eq!(got.attendance, daily_core::Attendance::Declined);
+        let meta = providers::meta(&store, Collection::Events, "e1").unwrap();
+        assert_eq!(
+            (meta.attendees_count, meta.color.as_deref()),
+            (Some(5), Some("#00f0ff"))
+        );
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            ev(json!({"response": "accepted", "attendees_count": 7})),
+        );
+        let got = store.get_many::<CalendarEvent>(&["e1"]).unwrap().remove(0);
+        assert_eq!(got.attendance, daily_core::Attendance::Accepted);
+        let meta = providers::meta(&store, Collection::Events, "e1").unwrap();
+        assert_eq!(
+            (meta.attendees_count, meta.color.as_deref()),
+            (Some(7), Some("#00f0ff"))
+        );
+    }
+
+    #[test]
+    fn arc_pushes_upsert_replace_and_need_a_base_url() {
+        let mut store = Store::open_in_memory().unwrap();
+        let base = "https://arc.example.invalid/";
+        let sample = ingest::sample_arc(base);
+        let e = ingest(&mut store, SourceKind::Arc, &sample, &|_| {}).unwrap_err();
+        assert!(e.to_string().contains("--base-url"), "{e}");
+        providers::set_arc_base(&store, "https://arc.example.invalid").unwrap();
+        let (out, ev) = push(&mut store, SourceKind::Arc, sample.clone());
+        assert_eq!(out["new"], 2);
+        assert!(matches!(&ev[0], SyncEvent::ArcUpserted { new, .. } if new.len() == 2));
+        let snap = store.load_snapshot().unwrap();
+        assert_eq!(snap.arc.len(), 2);
+        assert_eq!(snap.arc[0].id, "proj-1042", "dated items first");
+        // Same push again: idempotent. Replace with one item: the other is removed by id.
+        let (out, _) = push(&mut store, SourceKind::Arc, sample.clone());
+        assert_eq!(
+            (out["new"].as_u64(), out["updated"].as_u64()),
+            (Some(0), Some(2))
+        );
+        let mut one = sample;
+        one["items"].as_array_mut().unwrap().truncate(1);
+        let (out, ev) = push(&mut store, SourceKind::Arc, one);
+        assert_eq!(out["deleted"], 1);
+        assert!(
+            matches!(&ev[0], SyncEvent::Removed { feed: Feed::Arc, ids } if ids == &["site-77"])
+        );
+        let st = store.source_statuses().unwrap();
+        assert!(
+            st.iter()
+                .any(|s| s.kind == SourceKind::Arc && s.enabled && s.item_count == 1)
+        );
+        assert!(providers::set_arc_base(&store, "http://arc.example.invalid/").is_err());
     }
 
     #[test]

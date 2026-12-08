@@ -23,8 +23,8 @@
 
 use chrono::{DateTime, Duration as Dur, Utc};
 use daily_core::{
-    Brief, CalendarEvent, Error, Insight, Issue, ItemRef, MailItem, PrRole, PullRequest, Result,
-    Snapshot, SourceKind, SourceStatus, Window,
+    ArcItem, Brief, CalendarEvent, Error, Insight, Issue, ItemRef, MailItem, PrRole, PullRequest,
+    Result, Snapshot, SourceKind, SourceStatus, Window,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -59,6 +59,29 @@ pub const MIGRATIONS: &[&str] = &[
      CREATE INDEX items_kind_ts ON items(kind, ts);
      CREATE INDEX items_kind_end ON items(kind, ts_end);
      CREATE INDEX items_hot ON items(kind, ts) WHERE hot = 1;",
+    // v3: requests to the user's agent (persistent outbox), coalesced read/unread marks
+    // waiting for the batch window, and the agent's results.
+    "CREATE TABLE outbox (
+         request_id TEXT PRIMARY KEY,
+         kind TEXT NOT NULL,
+         body TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         attempts INTEGER NOT NULL DEFAULT 0,
+         next_attempt_at INTEGER NOT NULL,
+         delivered_at INTEGER,
+         last_error TEXT
+     );
+     CREATE INDEX outbox_due ON outbox(next_attempt_at) WHERE delivered_at IS NULL;
+     CREATE TABLE mail_marks (
+         mail_id TEXT PRIMARY KEY,
+         read INTEGER NOT NULL,
+         queued_at INTEGER NOT NULL
+     ) WITHOUT ROWID;
+     CREATE TABLE agent_results (
+         request_id TEXT PRIMARY KEY,
+         json TEXT NOT NULL,
+         received_at INTEGER NOT NULL
+     ) WITHOUT ROWID;",
 ];
 
 const KEY_SETUP: &str = "setup_complete";
@@ -96,6 +119,7 @@ pub enum Collection {
     PullRequests,
     Issues,
     Insights,
+    Arc,
 }
 
 impl Collection {
@@ -106,6 +130,7 @@ impl Collection {
             Self::PullRequests => "pr",
             Self::Issues => "issue",
             Self::Insights => "insight",
+            Self::Arc => "arc",
         }
     }
 }
@@ -126,6 +151,16 @@ pub trait Item: Serialize + DeserializeOwned {
     /// Legacy v1 ordering column (kept filled for old readers).
     fn sort_key(&self) -> i64 {
         self.ts()
+    }
+}
+
+impl Item for ArcItem {
+    const COLLECTION: Collection = Collection::Arc;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+    fn ts(&self) -> i64 {
+        self.due.or(self.updated_at).map_or(0, |t| t.timestamp())
     }
 }
 
@@ -257,6 +292,7 @@ pub struct Limits {
     pub pull_requests_max: usize,
     pub issues_max: usize,
     pub insights_max: usize,
+    pub arc_max: usize,
 }
 
 impl Default for Limits {
@@ -270,6 +306,7 @@ impl Default for Limits {
             pull_requests_max: 300,
             issues_max: 300,
             insights_max: 500,
+            arc_max: 2000,
         }
     }
 }
@@ -524,6 +561,19 @@ impl Store {
         Ok(n)
     }
 
+    /// The stored items of one type with these ids (missing ids are skipped).
+    pub fn get_many<T: Item>(&self, ids: &[&str]) -> Result<Vec<T>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.extend(self.query::<T>(
+                "SELECT json FROM items WHERE kind = ?1 AND id = ?2",
+                params![T::COLLECTION.as_str(), id],
+                1,
+            )?);
+        }
+        Ok(out)
+    }
+
     pub fn count(&self, c: Collection) -> Result<usize> {
         self.conn
             .prepare_cached("SELECT count(*) FROM items WHERE kind = ?1")
@@ -729,6 +779,15 @@ impl Store {
                 )?,
                 brief: self.brief()?,
                 sources: self.source_statuses()?,
+                arc: {
+                    let mut v: Vec<ArcItem> = self.query(
+                        "SELECT json FROM items WHERE kind = 'arc' ORDER BY ts LIMIT ?1",
+                        [l.arc_max as i64],
+                        64,
+                    )?;
+                    daily_core::sort_arc(&mut v);
+                    v
+                },
             })
         })();
         self.conn.execute_batch("COMMIT").map_err(st)?;
@@ -750,6 +809,274 @@ impl Store {
             self.put_source_status(src)?;
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The user's agent: outbox, coalesced marks, results (owner: dd-link)
+// ---------------------------------------------------------------------------
+
+/// One request to the user's agent, as stored. `body` is the exact JSON that is signed and sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxEntry {
+    pub request_id: String,
+    pub kind: String,
+    pub body: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub attempts: u32,
+    pub next_attempt_at: i64,
+    pub delivered_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+/// Outbox size by state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutboxCounts {
+    /// Not delivered yet (new or retrying).
+    pub pending: usize,
+    /// Of those, attempted at least once and failed.
+    pub retrying: usize,
+    pub delivered: usize,
+    /// Read/unread marks waiting for the batch window.
+    pub marks: usize,
+    pub last_delivery: Option<i64>,
+}
+
+fn outbox_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxEntry> {
+    Ok(OutboxEntry {
+        request_id: r.get(0)?,
+        kind: r.get(1)?,
+        body: r.get(2)?,
+        created_at: r.get(3)?,
+        attempts: r.get::<_, i64>(4)? as u32,
+        next_attempt_at: r.get(5)?,
+        delivered_at: r.get(6)?,
+        last_error: r.get(7)?,
+    })
+}
+
+const OUTBOX_COLS: &str =
+    "request_id, kind, body, created_at, attempts, next_attempt_at, delivered_at, last_error";
+
+impl Store {
+    /// Queue a request (idempotent by `request_id`).
+    pub fn outbox_push(&self, e: &OutboxEntry) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO outbox(request_id, kind, body, created_at, attempts,
+                     next_attempt_at, delivered_at, last_error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    e.request_id,
+                    e.kind,
+                    e.body,
+                    e.created_at,
+                    e.attempts as i64,
+                    e.next_attempt_at,
+                    e.delivered_at,
+                    e.last_error
+                ],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    /// Undelivered requests whose next attempt is due at `now` (unix seconds), oldest first.
+    pub fn outbox_due(&self, now: i64, limit: usize) -> Result<Vec<OutboxEntry>> {
+        let mut q = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {OUTBOX_COLS} FROM outbox
+                 WHERE delivered_at IS NULL AND next_attempt_at <= ?1
+                 ORDER BY next_attempt_at, created_at LIMIT ?2"
+            ))
+            .map_err(st)?;
+        let rows = q
+            .query_map(params![now, limit as i64], outbox_row)
+            .map_err(st)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(st)
+    }
+
+    /// The earliest next attempt among undelivered requests.
+    pub fn outbox_next_due(&self) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT min(next_attempt_at) FROM outbox WHERE delivered_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(st)
+    }
+
+    pub fn outbox_get(&self, request_id: &str) -> Result<Option<OutboxEntry>> {
+        self.conn
+            .query_row(
+                &format!("SELECT {OUTBOX_COLS} FROM outbox WHERE request_id = ?1"),
+                [request_id],
+                outbox_row,
+            )
+            .optional()
+            .map_err(st)
+    }
+
+    pub fn outbox_delivered(&self, request_id: &str, at: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE outbox SET delivered_at = ?2, attempts = attempts + 1, last_error = NULL
+                 WHERE request_id = ?1",
+                params![request_id, at],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    /// Record a failed attempt and when to try again.
+    pub fn outbox_failed(
+        &self,
+        request_id: &str,
+        next_attempt_at: i64,
+        error: &str,
+    ) -> Result<u32> {
+        self.conn
+            .query_row(
+                "UPDATE outbox SET attempts = attempts + 1, next_attempt_at = ?2, last_error = ?3
+                 WHERE request_id = ?1 RETURNING attempts",
+                params![request_id, next_attempt_at, error],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|a| a.unwrap_or(0) as u32)
+            .map_err(st)
+    }
+
+    /// Make every undelivered request due now (an agent was just configured, or "retry").
+    pub fn outbox_retry_all(&self, now: i64) -> Result<usize> {
+        self.conn
+            .execute(
+                "UPDATE outbox SET next_attempt_at = ?1 WHERE delivered_at IS NULL",
+                [now],
+            )
+            .map_err(st)
+    }
+
+    /// Drop delivered requests older than `before` (unix seconds).
+    pub fn outbox_prune(&self, before: i64) -> Result<usize> {
+        self.conn
+            .execute(
+                "DELETE FROM outbox WHERE delivered_at IS NOT NULL AND delivered_at < ?1",
+                [before],
+            )
+            .map_err(st)
+    }
+
+    pub fn outbox_counts(&self) -> Result<OutboxCounts> {
+        let (pending, retrying, delivered, last): (i64, i64, i64, Option<i64>) = self
+            .conn
+            .query_row(
+                "SELECT
+                     coalesce(sum(delivered_at IS NULL), 0),
+                     coalesce(sum(delivered_at IS NULL AND attempts > 0), 0),
+                     coalesce(sum(delivered_at IS NOT NULL), 0),
+                     max(delivered_at)
+                 FROM outbox",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(st)?;
+        let marks: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM mail_marks", [], |r| r.get(0))
+            .map_err(st)?;
+        Ok(OutboxCounts {
+            pending: pending as usize,
+            retrying: retrying as usize,
+            delivered: delivered as usize,
+            marks: marks as usize,
+            last_delivery: last,
+        })
+    }
+
+    /// Queue a read (`true`) or unread mark; a later mark for the same mail replaces it.
+    pub fn queue_mark(&self, mail_id: &str, read: bool, at: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO mail_marks(mail_id, read, queued_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(mail_id) DO UPDATE SET read = excluded.read",
+                params![mail_id, read, at],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    /// The oldest queued mark's time, if any (unix seconds).
+    pub fn marks_since(&self) -> Result<Option<i64>> {
+        self.conn
+            .query_row("SELECT min(queued_at) FROM mail_marks", [], |r| r.get(0))
+            .map_err(st)
+    }
+
+    /// Take every queued mark, `(mail_id, read)` sorted by id, and turn them into outbox entries
+    /// built by `to_entries` in the same transaction (a crash loses nothing).
+    pub fn take_marks(
+        &mut self,
+        to_entries: impl FnOnce(&[(String, bool)]) -> Result<Vec<OutboxEntry>>,
+    ) -> Result<Vec<OutboxEntry>> {
+        let tx = self.conn.transaction().map_err(st)?;
+        let marks: Vec<(String, bool)> = {
+            let mut q = tx
+                .prepare("SELECT mail_id, read FROM mail_marks ORDER BY mail_id")
+                .map_err(st)?;
+            let rows = q
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(st)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(st)?
+        };
+        if marks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries = to_entries(&marks)?;
+        tx.execute("DELETE FROM mail_marks", []).map_err(st)?;
+        for e in &entries {
+            tx.execute(
+                "INSERT OR IGNORE INTO outbox(request_id, kind, body, created_at, attempts,
+                     next_attempt_at, delivered_at, last_error)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, NULL, NULL)",
+                params![
+                    e.request_id,
+                    e.kind,
+                    e.body,
+                    e.created_at,
+                    e.next_attempt_at
+                ],
+            )
+            .map_err(st)?;
+        }
+        tx.commit().map_err(st)?;
+        Ok(entries)
+    }
+
+    pub fn put_agent_result(&self, request_id: &str, json: &str, at: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO agent_results(request_id, json, received_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(request_id) DO UPDATE SET json = excluded.json,
+                     received_at = excluded.received_at",
+                params![request_id, json, at],
+            )
+            .map_err(st)?;
+        Ok(())
+    }
+
+    pub fn agent_result(&self, request_id: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT json FROM agent_results WHERE request_id = ?1",
+                [request_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(st)
     }
 }
 

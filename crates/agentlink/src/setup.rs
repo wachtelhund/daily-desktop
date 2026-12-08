@@ -119,6 +119,9 @@ pub fn setup_markdown(cli: &str, socket_display: &str) -> String {
     }
     let mail = pretty(&ingest::sample_mail());
     let cal = pretty(&ingest::sample_calendar());
+    let arc = pretty(&ingest::sample_arc(ARC_EXAMPLE_BASE));
+    let result = pretty(&ingest::sample_agent());
+    let request = pretty(&sample_request());
     let stale = STALE_AFTER_HOURS;
     let max_items = ingest::MAX_ITEMS;
     let max_mib = ingest::MAX_PAYLOAD_BYTES / (1024 * 1024);
@@ -148,10 +151,15 @@ CLI: `{cli}`
    then push the inbox as described in "Feeding mail" below.
 5. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
    push events as described in "Feeding the calendar" below.
-6. Repeat `{cli} status` until every source is `ok` (`ready: true`).
+6. **Your webhook** (recommended): Daily's AI features (reply drafts, "Fix",
+   questions) and read/unread sync come to **you**. Write `~/.daily/agent.json`
+   and answer requests as described in "Requests from Daily" below; check with
+   `{cli} agent test`.
+7. **Arc** (optional, only if the user works with Arc): see "Arc" below.
+8. Repeat `{cli} status` until every source is `ok` (`ready: true`).
    Fix what `next_steps` says.
-7. `{cli} setup --complete`: Daily leaves the first-run screen.
-8. Tell the user which sources are connected and how mail and calendar will
+9. `{cli} setup --complete`: Daily leaves the first-run screen.
+10. Tell the user which sources are connected and how mail and calendar will
    stay fresh (see "Keeping it fresh").
 
 ## Feeding mail
@@ -215,6 +223,10 @@ Example (fabricated):
 - `"schema": "v1"` is required; unknown fields are rejected.
 - `source` (optional): a short name such as `gmail` or `gcal`.
 - `mode`: `merge` (default) or `replace`. `deleted`: ids to remove.
+- A field you leave out keeps what Daily has for that id (e.g. a push with only
+  `unread` changed keeps the stored `body_text` and `needs_reply`; an event
+  without `response` / `attendees_count` keeps them). Send a value to replace
+  it. New mail without `needs_reply` gets Daily's default.
 - `window` (calendar, with `replace` only): `{{"from", "to"}}`.
 - Ids are stable and unique within a batch. At most {max_items} items and {max_mib} MiB
   per push; send several `merge` batches for more.
@@ -229,6 +241,98 @@ cannot, ask the user whether you may set up a scheduled job (for example a
 launchd job that runs your agent CLI every 15 minutes with the prompt
 "push Gmail and Calendar to Daily as described in ~/.daily/SETUP.md").
 Never install a schedule without asking.
+
+## Requests from Daily (your webhook)
+
+Daily does not run its own AI for drafts or fixes: it asks you. Configure where:
+
+```sh
+mkdir -p ~/.daily && chmod 700 ~/.daily
+printf '%s' '{{"webhook_url": "https://example.invalid/hook", "agent_name": "Your name for yourself"}}' > ~/.daily/agent.json
+{cli} agent test        # sends one signed test request now
+{cli} agent status      # config, secret present?, outbox counts
+```
+
+`webhook_url` must be https (plain http only to 127.0.0.1/localhost).
+`agent_name` is shown in Daily ("<name> is drafting..."). Daily creates
+`~/.daily/agent-webhook-secret` (64 hex characters, mode 600) on the first
+delivery; your receiver reads it from there. Never print it.
+
+Every request is an HTTPS POST with `Content-Type: application/json` and
+`X-Daily-Signature: t=<unix seconds>,v1=<hex>`, where `<hex>` is
+HMAC-SHA256 with the secret file's text (trimmed) as key over
+`"<t>.<raw body>"`. Verify it and reject old timestamps (e.g. > 5 minutes).
+Answer 2xx quickly (do the work afterwards); anything else is retried with
+backoff (5 s doubling to 5 min), also across restarts, so handle a
+`request_id` you have seen before idempotently.
+
+Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
+
+- `mark_read` / `mark_unread`: `mail_ids` (batched, up to 500). Mark them in
+  Gmail. No answer needed.
+- `draft_reply`: `mail_id`, `thread_id`, optional `instruction` (what the user
+  typed). Write the draft in the thread's language; answer with `draft`.
+- `ask`: `prompt`, optional `item`. Answer with `summary` and optional
+  `actions` hints (`title`, `detail`, `tag`).
+- `fix`: `item` (`{{"type": "mail|event|pr|issue|arc", "id": "..."}}`),
+  optional `prompt`. Look into it and answer with a `proposal` of 1 to 3
+  actions; do **not** act yet.
+- `act`: `item` and `prompt` (what the user typed in the Act box, e.g. "ask
+  the installer for a new date"). Answer exactly like `fix`: a proposal.
+- `approve`: `approve: {{request_id, action_id, edited_text?}}`. The user
+  approved that action of your proposal (with their edits): now do it, and
+  report its status `running`, then `done` (with a `link`) or `failed`.
+- `dismiss`: `dismiss: {{request_id, action_id?}}`. Drop the proposal (or
+  one action).
+
+Example request (fabricated):
+
+```json
+{request}
+```
+
+Answer with `{cli} ingest agent --json <file|->` (or JSON-RPC `ingest.agent`).
+Push as often as the state changes: `pending`, `running`, `done`, `failed`
+(`ok` / `error` also work). Results are upserted by `request_id`, actions by
+`action_id`, so an update may carry only what changed (a field you leave out
+keeps its value). Action types: `send_mail`, `reply_mail`, `forward_mail`,
+`start_agents`, `arc_note`, `calendar_reply`, `other`; each action has a
+`preview` saying exactly what will happen, and `editable_text` when the user
+may edit a text before approving. Links must be https. Results for request
+ids Daily never sent are ignored.
+
+Mail goes out only when the user approves it. A `send_mail` / `reply_mail` /
+`forward_mail` action lists the exact recipients (`to`, optional `cc`, each
+`{{"name"?, "email"}}`), an optional `subject` and the text in
+`editable_text`; Daily shows them as "Approve & send" and lets the user edit
+them. After `approve` (with `edited_text` when the user changed the text),
+send exactly that, and report the action as `sending`, then `sent` with a
+`link` to the thread, or `failed` with an `error`. Action statuses: `proposed`,
+`approved`, `running`, `sending`, `sent`, `done`, `failed`, `dismissed`.
+
+Example answer to a `fix` request (fabricated):
+
+```json
+{result}
+```
+
+## Arc (optional)
+
+Only if the user works with Arc. Daily shows Arc projects and sites read-only;
+links open in the browser. Set the Arc host once (it stays on this Mac), then
+push what you read from Arc, at least once a day (stale after 26 hours):
+
+```sh
+{cli} sources configure arc --base-url https://<arc host>/
+{cli} ingest arc --json /path/to/arc.json
+```
+
+Every `url` must start with that base URL (other items are rejected).
+`mode` `replace` makes the batch the full set. Example (fabricated host):
+
+```json
+{arc}
+```
 
 ## The Mac's own Mail and Calendar apps (optional)
 
@@ -245,7 +349,9 @@ once, the user clicks **Allow**). `--provider agent-bridge` switches back.
 - Never read, print or store secrets, tokens or keys (gh, claude, Google).
 - Never print mail bodies, subjects or calendar details in your transcript;
   counts and states are enough. Delete temporary payload files.
-- Daily is read-only; do not change mail, calendar or GitHub data for it.
+- Change mail, calendar, GitHub or Arc only for a request from Daily: a
+  `mark_read` / `mark_unread`, or an action the user approved (`approve`).
+  A `fix` request only proposes.
 
 ## Control interface (optional)
 
@@ -262,6 +368,21 @@ per line, e.g. `{{"jsonrpc":"2.0","id":1,"method":"status"}}`, or run
 /// `DAILY_STALE_HOURS` overrides it at runtime).
 pub const STALE_AFTER_HOURS: u32 = 6;
 
+/// Base URL used in the fabricated Arc example (the real one is local config).
+pub const ARC_EXAMPLE_BASE: &str = "https://arc.example.invalid/";
+
+/// A fabricated `draft_reply` request body, as Daily sends it.
+fn sample_request() -> Value {
+    let mut b = crate::webhook::RequestBody::new(
+        "3e7d1c2b-9a8f-4c6d-b5e4-1f2a3b4c5d6e".into(),
+        daily_core::AgentKind::DraftReply,
+    );
+    b.mail_id = Some("msg-18c2f0a1".into());
+    b.thread_id = Some("thr-77".into());
+    b.instruction = Some("Say yes, Thursday works".into());
+    serde_json::to_value(&b).unwrap_or(Value::Null)
+}
+
 /// The machine-readable twin of SETUP.md.
 pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> Value {
     let sources: Vec<Value> = SourceKind::ALL
@@ -277,6 +398,11 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
                     Some("agent-bridge"),
                     "a fresh push",
                     Some(format!("{cli} ingest calendar --json <file|->")),
+                ),
+                SourceKind::Arc => (
+                    Some("agent-bridge"),
+                    "a fresh push",
+                    Some(format!("{cli} ingest arc --json <file|->")),
                 ),
                 SourceKind::Github => (None, "gh auth status", None),
                 SourceKind::Ai => (None, "claude CLI installed and signed in", None),
@@ -329,6 +455,17 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
             format!("{cli} setup --complete"),
         ],
         "done_when": "status.ready == true and status.setup_complete == true",
+        "agent": {
+            "config": format!("{setup_dir_display}/{}", crate::webhook::AGENT_JSON),
+            "config_example": { "webhook_url": "https://example.invalid/hook", "agent_name": "..." },
+            "secret_file": format!("{setup_dir_display}/{}", crate::webhook::SECRET_FILE),
+            "signature": "X-Daily-Signature: t=<unix>,v1=hex(HMAC-SHA256(secret file text, \"<t>.<raw body>\"))",
+            "kinds": daily_core::AgentKind::ALL.map(daily_core::AgentKind::as_str),
+            "answer": format!("{cli} ingest agent --json <file|->"),
+            "test": format!("{cli} agent test"),
+            "example_request": sample_request(),
+            "example_result": ingest::sample_agent(),
+        },
         "ingest": {
             "schema": ingest::SCHEMA,
             "max_items": ingest::MAX_ITEMS,
@@ -545,11 +682,29 @@ mod tests {
             .skip(1)
             .map(|b| b.split("\n```").next().unwrap())
             .collect();
-        assert_eq!(blocks.len(), 2);
-        let mail: Value = serde_json::from_str(blocks[0]).unwrap();
-        let cal: Value = serde_json::from_str(blocks[1]).unwrap();
-        assert!(crate::ingest::parse_mail(&mail).is_ok());
-        assert!(crate::ingest::parse_events(&cal).is_ok());
+        assert_eq!(blocks.len(), 5);
+        let v: Vec<Value> = blocks
+            .iter()
+            .map(|b| serde_json::from_str(b).unwrap())
+            .collect();
+        assert!(crate::ingest::parse_mail(&v[0]).is_ok());
+        assert!(crate::ingest::parse_events(&v[1]).is_ok());
+        let req: crate::webhook::RequestBody = serde_json::from_value(v[2].clone()).unwrap();
+        req.validate().unwrap();
+        assert!(crate::ingest::parse_agent(&v[3]).is_ok());
+        assert!(crate::ingest::parse_arc(&v[4], Some(ARC_EXAMPLE_BASE)).is_ok());
+        for needle in [
+            "X-Daily-Signature: t=<unix seconds>,v1=<hex>",
+            "daily agent test",
+            "daily ingest agent --json",
+            "daily sources configure arc --base-url",
+            "A `fix` request only proposes",
+        ] {
+            assert!(md.contains(needle), "SETUP.md misses {needle:?}");
+        }
+        let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
+        assert_eq!(j["agent"]["kinds"].as_array().unwrap().len(), 8);
+        assert!(crate::ingest::parse_agent(&j["agent"]["example_result"]).is_ok());
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
         assert_eq!(j["sources"][0]["provider"], "agent-bridge");
         assert_eq!(j["sources"][0]["push"], "daily ingest mail --json <file|->");
@@ -598,7 +753,8 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.join(SETUP_JSON)).unwrap()).unwrap();
         assert_eq!(j["schema"], SETUP_SCHEMA);
         assert_eq!(j["socket"], "~/.daily/daily.sock");
-        assert_eq!(j["sources"].as_array().unwrap().len(), 4);
+        assert_eq!(j["sources"].as_array().unwrap().len(), 5);
+        assert_eq!(j["sources"][4]["id"], "arc");
         assert_eq!(j["permissions"].as_array().unwrap().len(), 3);
         assert_eq!(
             j["permissions"][1]["request"],
