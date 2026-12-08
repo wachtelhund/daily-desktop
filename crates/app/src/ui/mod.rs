@@ -238,8 +238,6 @@ pub struct App {
     sel_gh: Option<ItemRef>,
     gh_tab: github::Tab,
 
-    /// Arc projects and sites (read-only, pushed by the agent).
-    arc: Vec<arc::ArcItem>,
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
     /// `agent_name` from the local agent config ("Your agent" when unset).
@@ -412,7 +410,6 @@ impl App {
             cal_day: now.date_naive(),
             sel_gh: None,
             gh_tab: github::Tab::default(),
-            arc: Vec::new(),
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_out: Vec::new(),
@@ -665,7 +662,7 @@ impl App {
                 )
             }
             FixSubject::Arc(i) => {
-                let a = self.arc.get(i as usize)?;
+                let a = self.snap.arc.get(i as usize)?;
                 (
                     Target {
                         kind: Kind::Arc,
@@ -890,6 +887,11 @@ impl App {
                 );
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
+                }
+                if let SyncEvent::AgentResult(r) = &e
+                    && r.kind == daily_core::AgentKind::Fix
+                {
+                    self.fixes.apply(fix::Update::from(r));
                 }
                 self.snap.apply(e);
                 self.rebuild();
