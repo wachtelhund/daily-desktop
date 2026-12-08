@@ -234,6 +234,9 @@ pub struct App {
     anim_bench: Option<bench::AnimBench>,
     /// Ongoing: the matter open in the detail view (by id: survives pushes).
     matter_open: Option<String>,
+    /// When the matter detail last opened or closed (its slide), and which way.
+    matter_since: Instant,
+    matter_back: bool,
     /// Ongoing detail: the Sources expander is open.
     sources_open: bool,
     /// Ongoing: the "Nothing for you right now" footer is open.
@@ -241,6 +244,9 @@ pub struct App {
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
+    /// When each (matter, step) was last ticked/unticked here (its tick
+    /// and strike-through animation).
+    step_since: std::collections::HashMap<(String, String), Instant>,
     /// The global activity tray (every request, survives panel close).
     tray: tray::Tray,
     sync_now: sync_now::SyncNow,
@@ -431,9 +437,12 @@ impl App {
             sel_mail: None,
             anim_bench: None,
             matter_open: None,
+            matter_since: boot_t - Duration::from_secs(60),
+            matter_back: false,
             sources_open: false,
             quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
+            step_since: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
             sync_now: sync_now::SyncNow::default(),
             mail_body: None,
@@ -502,6 +511,10 @@ impl App {
         let done = !ongoing::step_done(self, m, si as usize);
         let key = (m.id.clone(), m.next_steps[si as usize].id.clone());
         self.step_overrides.insert(key.clone(), done);
+        let t = Instant::now();
+        self.step_since.insert(key.clone(), t);
+        self.clock
+            .keep_until(t + motion::dur::STRIKE + motion::dur::CHECK);
         if self.agent_live
             && let Err(e) = crate::agent::tick_step(&key.0, &key.1, done)
         {
@@ -509,6 +522,34 @@ impl App {
             self.notice = Some("Could not queue the request for your agent");
         }
         Task::none()
+    }
+
+    /// Matter detail opens (slides in from the right) or closes (the list
+    /// slides back from the left).
+    fn start_matter_slide(&mut self, back: bool) {
+        let t = Instant::now();
+        self.matter_since = t;
+        self.matter_back = back;
+        self.clock.keep_until(t + motion::Spring::VIEW.settle());
+    }
+
+    /// Progress of the matter detail slide.
+    fn matter_progress(&self) -> f32 {
+        motion::Tween::spring(self.matter_since, motion::Spring::VIEW).at(self.clock.now)
+    }
+
+    /// (check, strike) progress of a step's tick animation: (1, 1) when it
+    /// was not toggled here recently.
+    fn step_progress(&self, matter: &str, step: &str) -> (f32, f32) {
+        let Some(&t) = self.step_since.get(&(matter.to_owned(), step.to_owned())) else {
+            return (1.0, 1.0);
+        };
+        let check =
+            motion::Tween::new(t, motion::dur::CHECK, motion::ease::out_back).at(self.clock.now);
+        let strike = motion::Tween::new(t, motion::dur::STRIKE, motion::ease::out_cubic)
+            .delay(motion::dur::CHECK / 3)
+            .at(self.clock.now);
+        (check, strike)
     }
 
     /// Index of the matter open in the Ongoing detail, if it still exists.
@@ -1303,14 +1344,18 @@ impl App {
                 self.page = p;
             }
             Message::OpenMatter(i) => {
-                if let Some(m) = self.snap.matters.get(i as usize) {
-                    self.matter_open = Some(m.id.clone());
+                if let Some(id) = self.snap.matters.get(i as usize).map(|m| m.id.clone()) {
+                    self.start_matter_slide(false);
+                    self.matter_open = Some(id);
                     self.sources_open = false;
                     self.evidence = None;
                     self.page = Page::Ongoing;
                 }
             }
             Message::CloseMatter => {
+                if self.matter_open.is_some() {
+                    self.start_matter_slide(true);
+                }
                 self.matter_open = None;
                 self.evidence = None;
             }

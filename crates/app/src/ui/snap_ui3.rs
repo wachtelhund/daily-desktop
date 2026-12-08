@@ -802,3 +802,39 @@ fn snap_ui3_sizes() {
         }
     }
 }
+
+/// Motion polish (v0.5.1) frame sequences (`scripts/snap.sh --frames`).
+pub fn animations() -> Vec<super::snap::Anim> {
+    use super::snap::at;
+    vec![
+        (
+            "matter-detail-open",
+            "Matter detail opens: slides in from the right (spring, ~260 ms)",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.update(Message::OpenMatter(0));
+                    a.matter_since = t0;
+                })
+            },
+        ),
+        (
+            "step-tick",
+            "Next step ticked: the check pops, the strike-through draws across",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.update(Message::OpenMatter(0));
+                    a.matter_since = t0 - std::time::Duration::from_secs(5);
+                    let si = a.snap.matters[0]
+                        .next_steps
+                        .iter()
+                        .position(|s| !s.done)
+                        .unwrap_or(0);
+                    let _ = a.update(Message::StepToggle(0, si as u32));
+                    for v in a.step_since.values_mut() {
+                        *v = t0;
+                    }
+                })
+            },
+        ),
+    ]
+}

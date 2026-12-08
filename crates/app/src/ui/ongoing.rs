@@ -218,16 +218,20 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
         })
 }
 
-fn checkbox<'a>(done: bool) -> Element<'a, Message> {
-    container(if done {
-        text("✓").size(size::CAPTION).color(color::TEXT_ON_ACCENT)
+fn checkbox<'a>(done: bool, pop: f32) -> Element<'a, Message> {
+    let mark: Element<'a, Message> = if done {
+        super::anim::pop(
+            text("✓").size(size::CAPTION).color(color::TEXT_ON_ACCENT),
+            pop,
+        )
     } else {
-        text("")
-    })
-    .center_x(Length::Fixed(layout::CHECK))
-    .center_y(Length::Fixed(layout::CHECK))
-    .style(theme::checkbox(done))
-    .into()
+        text("").into()
+    };
+    container(mark)
+        .center_x(Length::Fixed(layout::CHECK))
+        .center_y(Length::Fixed(layout::CHECK))
+        .style(theme::checkbox(done))
+        .into()
 }
 
 /// One next step: checkbox + text (+ its own "Do it" when the agent offers one).
@@ -240,24 +244,27 @@ fn step_row<'a>(
 ) -> Element<'a, Message> {
     let s = &m.next_steps[si];
     let done = step_done(app, m, si);
-    let txt: Element<'a, Message> = if wide {
-        text(s.text.as_str())
-            .size(size::BODY)
-            .color(if done { color::TEXT_FAINT } else { color::TEXT })
-            .width(Length::Fill)
-            .into()
+    let (pop, p) = app.step_progress(&m.id, &s.id);
+    // Ticked: the line draws in; unticked: it retracts.
+    let strike = if done { p } else { 1.0 - p };
+    let tone = if done {
+        motion::Lerp::lerp(color::TEXT, color::TEXT_FAINT, p.clamp(0.0, 1.0))
     } else {
-        container(fit(
-            &s.text,
-            size::SMALL,
-            theme::SANS,
-            if done { color::TEXT_FAINT } else { color::TEXT },
-        ))
-        .width(Length::Fill)
-        .into()
+        motion::Lerp::lerp(color::TEXT_FAINT, color::TEXT, p.clamp(0.0, 1.0))
     };
+    let words: Element<'a, Message> = if wide {
+        text(s.text.as_str()).size(size::BODY).color(tone).into()
+    } else {
+        fit(&s.text, size::SMALL, theme::SANS, tone)
+    };
+    let txt: Element<'a, Message> = row![
+        super::anim::strike(words, strike, color::TEXT_FAINT),
+        Space::new().width(Length::Fill)
+    ]
+    .width(Length::Fill)
+    .into();
     let mut r = row![
-        button(checkbox(done))
+        button(checkbox(done, pop))
             .padding(0)
             .style(theme::button_link)
             .on_press(Message::StepToggle(mi, si as u32)),
@@ -463,9 +470,17 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    let p = app.matter_progress();
     if let Some(mi) = app.open_matter() {
-        return detail(app, mi);
+        return super::anim::slide_from(detail(app, mi), p, color::BG, motion::dist::SLIDE * 2.0);
     }
+    if app.matter_back {
+        return super::anim::slide_from(list_view(app), p, color::BG, -motion::dist::SLIDE * 2.0);
+    }
+    list_view(app)
+}
+
+fn list_view(app: &App) -> Element<'_, Message> {
     if app.derived.ongoing.is_empty() {
         return empty_state();
     }
