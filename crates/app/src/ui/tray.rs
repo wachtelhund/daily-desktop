@@ -89,6 +89,10 @@ pub struct Entry {
     pub opens: Opens,
     /// Finished (or needs you) and not looked at in the tray yet.
     pub unseen: bool,
+    /// The agent said the proposal expired: offer "Run Fix again".
+    pub expired: bool,
+    /// Already run again as this request.
+    pub retried_as: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -105,6 +109,9 @@ pub enum Msg {
     Link(usize),
     /// Re-send the original request of card N (its proposal expired).
     Rerun(usize),
+    /// Re-send the original request behind tray row N (no card for it,
+    /// e.g. after a restart).
+    RetryRow(usize),
 }
 
 /// A human title for a request: kind + subject + the first words of a prompt.
@@ -162,6 +169,8 @@ impl Tray {
             link: None,
             opens,
             unseen: false,
+            expired: false,
+            retried_as: None,
         });
     }
 
@@ -205,6 +214,10 @@ impl Tray {
                         x.finished = Some(e.finished_at.map_or(now, ago));
                     }
                     x.unseen = unseen;
+                    x.expired = e.expired;
+                    if e.retried_as.is_some() {
+                        x.retried_as = e.retried_as;
+                    }
                 }
                 None => self.list.push(Entry {
                     request_id: e.request_id,
@@ -218,6 +231,8 @@ impl Tray {
                     link: e.link,
                     opens: Opens::Inline,
                     unseen,
+                    expired: e.expired,
+                    retried_as: e.retried_as,
                 }),
             }
         }
@@ -273,6 +288,7 @@ impl Tray {
         }
         if state != e.state {
             e.unseen = state.finished() || state == State::NeedsYou;
+            e.expired = r.is_expired();
             if state.finished() {
                 e.finished = Some(Instant::now());
             }
@@ -558,6 +574,29 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             ));
         }
     }
+    if expired.is_none() && matches!(e.opens, Opens::Inline) && e.expired {
+        match &e.retried_as {
+            None => {
+                links = links.push(super::widgets::primary(
+                    if e.kind == AgentKind::Act {
+                        "Run Act again"
+                    } else if e.kind == AgentKind::DoIt {
+                        "Run it again"
+                    } else {
+                        "Run Fix again"
+                    },
+                    Some(Message::Tray(Msg::RetryRow(i))),
+                ));
+            }
+            Some(_) => {
+                links = links.push(
+                    text("Ran again: see the newer request above.")
+                        .size(size::SMALL)
+                        .color(color::TEXT_MUTED),
+                );
+            }
+        }
+    }
     if matches!(e.opens, Opens::Card(_)) {
         links = links.push(super::widgets::link(
             if e.state == State::NeedsYou {
@@ -667,6 +706,7 @@ mod tests {
         AgentResult {
             request_id: id.into(),
             matter_id: None,
+            error_code: None,
             kind: AgentKind::Ask,
             status,
             summary: Some("ok".into()),
@@ -741,6 +781,9 @@ mod tests {
             matter_id: None,
             has_proposal: false,
             seen,
+            expired: false,
+            retried_as: None,
+            retry_of: None,
         };
         // A fresh app (after a restart) gets the list back.
         let mut t = Tray::default();

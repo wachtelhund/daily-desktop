@@ -358,6 +358,7 @@ fn push_result(
     let r = daily_core::AgentResult {
         request_id: request_id.into(),
         matter_id: None,
+        error_code: None,
         kind,
         status,
         summary: summary.map(Into::into),
@@ -428,6 +429,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         let mut r = daily_core::AgentResult {
             request_id: rid,
             matter_id: None,
+            error_code: None,
             kind: K::Fix,
             status: R::Done,
             summary: None,
@@ -459,6 +461,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         let mut f = daily_core::AgentResult {
             request_id: fid,
             matter_id: None,
+            error_code: None,
             kind: K::Fix,
             status: R::Failed,
             summary: None,
@@ -544,6 +547,7 @@ pub fn expired_app(tray: bool) -> App {
     let r = daily_core::AgentResult {
         request_id: approve_id,
         matter_id: None,
+        error_code: None,
         kind: daily_core::AgentKind::Approve,
         status: daily_core::ResultStatus::Failed,
         summary: None,
