@@ -160,6 +160,10 @@ pub mod layout {
     pub const STAT_BAR_H: f32 = 3.0;
     /// Gradient edge thickness of panels.
     pub const EDGE: f32 = 1.0;
+    /// Do-next source icon tile.
+    pub const KIND_ICON: f32 = 28.0;
+    /// Do-next right-aligned time column.
+    pub const WHEN_W: f32 = 104.0;
     /// First-run logo tile.
     pub const HERO_LOGO: f32 = 64.0;
     /// Boot scanline thickness.
@@ -773,6 +777,30 @@ pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
         text_color: text,
         border: border(edge, radius::MD),
         shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The per-item "Fix" button: neon magenta outline; fills and glows on hover.
+pub fn button_fix(_: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if hovered {
+            color::MAGENTA
+        } else {
+            alpha(color::MAGENTA, 0.10)
+        })),
+        text_color: if hovered {
+            color::TEXT_ON_ACCENT
+        } else {
+            color::MAGENTA
+        },
+        border: border(alpha(color::MAGENTA, 0.7), radius::PILL),
+        shadow: if hovered {
+            glow(color::MAGENTA, glow::ALPHA)
+        } else {
+            Shadow::default()
+        },
         snap: true,
     }
 }

@@ -135,6 +135,7 @@ pub enum Group {
     Mail,
     Calendar,
     Github,
+    Arc,
 }
 
 impl Group {
@@ -145,6 +146,7 @@ impl Group {
             Self::Mail => "MAIL",
             Self::Calendar => "EVENTS",
             Self::Github => "PRS & ISSUES",
+            Self::Arc => "ARC",
         }
     }
 }
@@ -161,6 +163,8 @@ pub enum Target {
     Event(u32),
     Pr(u32),
     Issue(u32),
+    /// An Arc project/site (index into `snap.arc`): opens it in the browser.
+    Arc(u32),
 }
 
 pub struct Entry {
@@ -362,6 +366,7 @@ pub struct Derived {
     mail_starred: Vec<u32>,
     pub events: Vec<EventRow>,
     /// Today's events by start time.
+    #[allow(dead_code)] // calendar day agenda
     pub today_events: Vec<u32>,
     /// Days that have at least one event (mini-month dots).
     pub event_days: std::collections::HashSet<NaiveDate>,
@@ -372,6 +377,95 @@ pub struct Derived {
     pub kpi: Kpis,
     pub palette: Vec<Entry>,
     pub week: Week,
+    /// Home: the ranked "Do next" list.
+    pub do_next: Vec<DoRow>,
+}
+
+/// One "Do next" row, display-ready.
+pub struct DoRow {
+    pub item: daily_core::rank::DoItem,
+    /// Where a click goes (an item page), or else
+    pub sel: Option<super::Sel>,
+    /// the link a click opens (Arc items).
+    pub url: Option<String>,
+    /// What its Fix button is for.
+    pub fix: Option<super::FixSubject>,
+    /// "12m ago", "in 10 min", "Due Fri 11 Dec".
+    pub when: String,
+}
+
+fn do_rows(snap: &Snapshot, now: DateTime<Local>) -> Vec<DoRow> {
+    use daily_core::rank::DoKind;
+    let pos = |v: &[&str], id: &str| v.iter().position(|x| *x == id).map(|i| i as u32);
+    let mail_ids: Vec<&str> = snap.mail.iter().map(|m| m.id.as_str()).collect();
+    let event_ids: Vec<&str> = snap.events.iter().map(|e| e.id.as_str()).collect();
+    let pr_ids: Vec<&str> = snap.pull_requests.iter().map(|p| p.id.as_str()).collect();
+    let issue_ids: Vec<&str> = snap.issues.iter().map(|i| i.id.as_str()).collect();
+    daily_core::rank::do_next(snap, &now)
+        .into_iter()
+        .map(|item| {
+            let at = item.at.map(|t| t.with_timezone(&Local));
+            let (sel, when) = match item.kind {
+                DoKind::Mail => (
+                    pos(&mail_ids, &item.id).map(super::Sel::Mail),
+                    at.map(|t| ago(t, now)),
+                ),
+                DoKind::Event => (
+                    pos(&event_ids, &item.id).map(super::Sel::Event),
+                    at.map(|t| {
+                        let m = (t - now).num_minutes();
+                        if (0..60).contains(&m) {
+                            format!("in {m} min")
+                        } else {
+                            format!("{:02}:{:02}", t.hour(), t.minute())
+                        }
+                    }),
+                ),
+                DoKind::Pr => (
+                    pos(&pr_ids, &item.id).map(super::Sel::Pr),
+                    at.map(|t| ago(t, now)),
+                ),
+                DoKind::Issue => (
+                    pos(&issue_ids, &item.id).map(super::Sel::Issue),
+                    at.map(|t| ago(t, now)),
+                ),
+                DoKind::Arc => (
+                    None,
+                    at.map(|t| {
+                        format!(
+                            "Due {} {} {}",
+                            WEEKDAYS_SHORT[t.weekday().num_days_from_monday() as usize],
+                            t.day(),
+                            MONTHS_SHORT[t.month0() as usize]
+                        )
+                    }),
+                ),
+            };
+            let url = match item.kind {
+                DoKind::Arc => snap
+                    .arc
+                    .iter()
+                    .find(|a| a.id == item.id)
+                    .map(|a| a.url.clone()),
+                _ => None,
+            };
+            let fix = match item.kind {
+                DoKind::Arc => snap
+                    .arc
+                    .iter()
+                    .position(|a| a.id == item.id)
+                    .map(|i| super::FixSubject::Arc(i as u32)),
+                _ => sel.map(super::FixSubject::Item),
+            };
+            DoRow {
+                item,
+                sel,
+                url,
+                fix,
+                when: when.unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 impl Derived {
@@ -626,6 +720,28 @@ impl Derived {
                 "",
             ));
         }
+        for (i, a) in snap.arc.iter().enumerate() {
+            let kind = match a.kind {
+                daily_core::ArcKind::Project => "Project",
+                daily_core::ArcKind::Site => "Site",
+            };
+            let sub = [
+                Some(kind),
+                a.phase.as_deref().or(a.status.as_deref()),
+                a.owner.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            palette.push(Entry::new(
+                Target::Arc(i as u32),
+                Group::Arc,
+                a.name.clone(),
+                sub,
+                "",
+            ));
+        }
 
         Self {
             today: Some(today),
@@ -644,6 +760,7 @@ impl Derived {
             kpi,
             palette,
             week: week_layout(&snap.events, week_start),
+            do_next: do_rows(snap, now),
         }
     }
 

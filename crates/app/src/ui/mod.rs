@@ -7,6 +7,7 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
+mod activity;
 mod ai_page;
 mod ai_sheet;
 mod anim;
@@ -56,6 +57,22 @@ use std::time::{Duration, Instant};
 /// Decode HTML entities that leak from providers (`&amp;`, `&#39;`,
 /// `&amp;lt;` …) in every text the UI shows, once per data change. Borrowing
 /// fast path: strings without '&' are not touched.
+/// The webhook `item` for a Do-next entry.
+fn kind_item(kind: daily_core::rank::DoKind, id: &str) -> daily_core::AgentItem {
+    use daily_core::AgentItemType as T;
+    use daily_core::rank::DoKind as K;
+    daily_core::AgentItem {
+        kind: match kind {
+            K::Mail => T::Mail,
+            K::Event => T::Event,
+            K::Pr => T::Pr,
+            K::Issue => T::Issue,
+            K::Arc => T::Arc,
+        },
+        id: id.to_owned(),
+    }
+}
+
 fn decode_snapshot(s: &mut Snapshot) {
     fn fix(t: &mut String) {
         if t.contains('&')
@@ -85,6 +102,14 @@ fn decode_snapshot(s: &mut Snapshot) {
     }
     for i in &mut s.issues {
         fix(&mut i.title);
+    }
+    for a in &mut s.arc {
+        fix(&mut a.name);
+        fix_opt(&mut a.status);
+        fix_opt(&mut a.phase);
+        fix_opt(&mut a.next_step);
+        fix_opt(&mut a.owner);
+        fix_opt(&mut a.site);
     }
     for i in &mut s.insights {
         fix(&mut i.why);
@@ -127,7 +152,7 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Overview",
+            Page::Overview => "Home",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
@@ -217,6 +242,8 @@ pub struct App {
     scroll_bench: Option<bench::ScrollBench>,
     /// `--bench-anim` state.
     anim_bench: Option<bench::AnimBench>,
+    /// Live agent requests and results (Home rail).
+    activity: activity::Feed,
     mail_body: Option<(String, Result<String, String>)>,
     /// The loaded body, rendered once (links, quotes, signature) for the reader.
     mail_render: Option<(String, pages::mail_body::Rendered)>,
@@ -308,11 +335,12 @@ pub enum Message {
     Focus(bool),
 
     Select(Sel),
+    /// Click on a Do-next row (index into `derived.do_next`).
+    DoOpen(usize),
     /// Go to the item's page and select it.
     Show(Sel),
     Open(Sel),
     CopyLink(Sel),
-    BriefOpen(usize),
 
     MailFilter(MailFilter),
     MailScrolled(vlist::Scroll),
@@ -334,7 +362,7 @@ pub enum Message {
         request_id: String,
         result: Result<String, String>,
     },
-    /// A link in a mail body (opened only if https).
+    /// Open a link (mail body, agent results and actions); only https opens.
     OpenLink(String),
 
     GhTab(github::Tab),
@@ -449,6 +477,7 @@ impl App {
             mail_scroll: vlist::Scroll::default(),
             scroll_bench: None,
             anim_bench: None,
+            activity: activity::Feed::default(),
             mail_body: None,
             mail_render: None,
             show_quoted: false,
@@ -489,12 +518,13 @@ impl App {
             self.modal_since = t;
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
-        // Ambient motion (grid drift, breathing dots) on the first-run screen;
-        // the agent "working" sweep while a fix is pending or running, or while
-        // the agent drafts a reply.
+        // Ambient motion: first-run grid drift and breathing dots, the agent
+        // "working" sweep while a fix is pending or running or a reply is being
+        // drafted, and the pulse of agent requests still running on Home.
         self.clock.continuous = self.first_run.is_first_run()
             || self.fixes.animating()
-            || self.draft_pending().is_some();
+            || self.draft_pending().is_some()
+            || (self.page == Page::Overview && self.activity.live());
     }
 
     /// Progress of the page's view transition.
@@ -774,7 +804,10 @@ impl App {
         let local = out.request_id().to_owned();
         if self.agent_live {
             match crate::agent::request(out.to_request()) {
-                Ok(id) => return id,
+                Ok(id) => {
+                    self.record_sent(&id, &out);
+                    return id;
+                }
                 Err(e) => {
                     log::warn!("agent outbox: {e}");
                     self.notice = Some("Could not queue the request for your agent");
@@ -783,6 +816,26 @@ impl App {
         }
         self.agent_out.push(out);
         local
+    }
+
+    /// Show a just-queued request in Agent activity at once (the worker
+    /// reports delivery later on the bus).
+    fn record_sent(&mut self, id: &str, out: &fix::Outgoing) {
+        use daily_core::{AgentDelivery, AgentKind};
+        let (kind, item) = match out {
+            fix::Outgoing::Fix { target, .. } => (AgentKind::Fix, Some(target.clone())),
+            fix::Outgoing::Act { target, .. } => (AgentKind::Act, Some(target.clone())),
+            fix::Outgoing::Ask { item, .. } => (AgentKind::Ask, item.clone()),
+            fix::Outgoing::Approve { .. } => (AgentKind::Approve, None),
+            fix::Outgoing::Dismiss { .. } => (AgentKind::Dismiss, None),
+        };
+        let state = if crate::agent::configured() {
+            AgentDelivery::Queued
+        } else {
+            AgentDelivery::NotConfigured
+        };
+        self.activity
+            .on_queued(id, kind, item, state, chrono::Utc::now());
     }
 
     /// The wire target and a title for a Fix subject.
@@ -933,6 +986,12 @@ impl App {
                 self.page = Page::Github;
                 self.select(Sel::Issue(i))
             }
+            Target::Arc(i) => {
+                if let Some(a) = self.snap.arc.get(i as usize) {
+                    jobs::open_url(&a.url);
+                }
+                Task::none()
+            }
         }
     }
 
@@ -943,7 +1002,7 @@ impl App {
     }
 
     fn copy(&mut self, s: String) -> Task<Message> {
-        self.notice = Some("Kopierat");
+        self.notice = Some("Copied");
         iced::clipboard::write(s)
     }
 
@@ -1111,6 +1170,22 @@ impl App {
                         }
                     }
                 }
+                match e {
+                    SyncEvent::AgentRequest {
+                        request_id,
+                        kind,
+                        state,
+                    } => {
+                        self.activity
+                            .on_request(&request_id, kind, state, chrono::Utc::now());
+                        return Task::none();
+                    }
+                    SyncEvent::AgentResult(r) => {
+                        self.activity.on_result(r, chrono::Utc::now());
+                        return Task::none();
+                    }
+                    _ => {}
+                }
                 self.snap.apply(e);
                 self.rebuild();
                 if mail_changed && self.page == Page::Mail {
@@ -1171,6 +1246,17 @@ impl App {
             }
 
             Message::Select(s) => return self.select(s),
+            Message::DoOpen(n) => {
+                let Some(r) = self.derived.do_next.get(n) else {
+                    return Task::none();
+                };
+                if let Some(s) = r.sel {
+                    return self.update(Message::Show(s));
+                }
+                if let Some(u) = &r.url {
+                    jobs::open_url(u);
+                }
+            }
             Message::Show(s) => {
                 return self.run_target(match s {
                     Sel::Mail(i) => Target::Mail(i),
@@ -1187,17 +1273,6 @@ impl App {
             Message::CopyLink(s) => {
                 if let Some(u) = self.url(s).map(str::to_owned) {
                     return self.copy(u);
-                }
-            }
-            Message::BriefOpen(i) => {
-                let item = self
-                    .snap
-                    .brief
-                    .as_ref()
-                    .and_then(|b| b.priorities.get(i))
-                    .and_then(|p| p.item.clone());
-                if let Some(s) = item.and_then(|r| self.resolve(&r)) {
-                    return self.update(Message::Show(s));
                 }
             }
 

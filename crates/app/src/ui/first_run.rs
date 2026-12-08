@@ -24,6 +24,25 @@ pub struct State {
     handshake: Option<daily_agentlink::Handshake>,
     /// One line of feedback under the first-run button.
     note: Option<Result<String, String>>,
+    /// The agent's webhook config (`~/.daily/agent.json`) exists: AI actions
+    /// (drafts, "Let AI fix it", ask) can reach the agent. Presence only; the
+    /// file is never read here.
+    pub webhook: bool,
+}
+
+/// Whether `~/.daily/agent.json` exists (follows `DAILY_HOME`). Tests and
+/// screenshots never look at the real home.
+fn webhook_configured() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        daily_agentlink::setup::home_dir()
+            .join("agent.json")
+            .is_file()
+    }
 }
 
 impl State {
@@ -32,7 +51,13 @@ impl State {
             phase: SetupPhase::initial(setup_complete),
             handshake: None,
             note: None,
+            webhook: webhook_configured(),
         }
+    }
+
+    /// Re-check the webhook config (on agent contact / setup changes: cheap stat).
+    pub fn refresh_webhook(&mut self) {
+        self.webhook = webhook_configured();
     }
 
     pub fn is_first_run(&self) -> bool {
@@ -40,11 +65,19 @@ impl State {
     }
 
     pub fn on_setup_changed(&mut self, complete: bool) {
+        self.refresh_webhook();
         self.phase = self.phase.next(if complete {
             SetupEvent::SetupCompleted
         } else {
             SetupEvent::Reset
         });
+    }
+
+    /// Screenshots: the state right after the click (prompt copied).
+    #[cfg(test)]
+    pub fn force_prompt_ready(&mut self) {
+        self.phase = SetupPhase::PromptReady { copied: true };
+        self.note = Some(Ok("Setup prompt copied. Paste it into your agent.".into()));
     }
 
     /// Screenshots: jump straight to the live checklist.
@@ -54,6 +87,7 @@ impl State {
     }
 
     pub fn on_agent_contact(&mut self) {
+        self.refresh_webhook();
         self.phase = self.phase.next(SetupEvent::AgentContact);
     }
 
@@ -155,7 +189,7 @@ pub fn checklist_mark(s: &SourceState) -> Mark {
 }
 
 /// The live checklist while the agent configures Daily: one row per source, nothing to click.
-fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
+fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
     let (green, total) = daily_agentlink::state::progress(&snap.sources);
     let mut col = column![
         row![
@@ -206,6 +240,45 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
+    // The agent webhook: where AI actions (drafts, "Let AI fix it", ask) go.
+    let (m, detail, detail_color) = if webhook {
+        (
+            checklist_mark(&SourceState::Ok),
+            "webhook configured".to_owned(),
+            color::TEXT_MUTED,
+        )
+    } else {
+        (
+            checklist_mark(&SourceState::Off),
+            "webhook not set yet".to_owned(),
+            color::TEXT_MUTED,
+        )
+    };
+    col = col.push(super::widgets::divider_h());
+    col = col.push(
+        row![
+            container(iced::widget::space())
+                .width(Length::Fixed(layout::DOT))
+                .height(Length::Fixed(layout::DOT))
+                .style(theme::status_dot(m.color, m.filled, m.active)),
+            text("Agent")
+                .size(size::BODY)
+                .width(Length::Fixed(space::CHECKLIST_LABEL)),
+            super::widgets::fit_owned(detail, size::SMALL, detail_color),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center),
+    );
+    if !webhook {
+        col = col.push(
+            text(
+                "Drafts and \"Let AI fix it\" go to your agent. Ask it to save its webhook in \
+                 ~/.daily/agent.json; Daily signs every request.",
+            )
+            .size(size::CAPTION)
+            .color(color::TEXT_FAINT),
+        );
+    }
     container(col)
         .padding(space::XL)
         .width(Length::Fixed(space::CHECKLIST))
@@ -238,7 +311,7 @@ pub fn view<'a>(
     let phase = motion::cycle(clock.boot, dur::DRIFT, clock.now);
     let bg = super::horizon::view(phase);
     if state.phase == SetupPhase::AgentConnected {
-        let content = above_horizon(setup_checklist(snap));
+        let content = above_horizon(setup_checklist(snap, state.webhook));
         return stack![bg, content].into();
     }
     let reveal = |i: usize| motion::stagger(clock.boot, i + 2, clock.now);
@@ -303,6 +376,18 @@ pub fn view<'a>(
             col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE));
         }
         _ => {}
+    }
+    // After the click: where AI actions will go.
+    if !state.webhook && matches!(state.phase, SetupPhase::PromptReady { .. }) {
+        col = col.push(Space::new().height(Length::Fixed(space::MD)));
+        col = col.push(
+            text(
+                "Your agent also saves its webhook in ~/.daily/agent.json, \
+                 so drafts and Fix go to it.",
+            )
+            .size(size::CAPTION)
+            .color(color::TEXT_FAINT),
+        );
     }
     let content = above_horizon(col);
     stack![bg, content].into()
