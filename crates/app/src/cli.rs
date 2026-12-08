@@ -237,12 +237,8 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         Request::Sync { source } => {
             let mut store = open_store()?;
             let req = source.map_or(runtime::SyncRequest::All, runtime::SyncRequest::One);
-            runtime::sync_once(
-                &mut store,
-                &runtime::Sources::new(runtime::fixtures_mode()),
-                req,
-                &|_| {},
-            )?;
+            let mut tasks = runtime::sync::tasks(runtime::fixtures_mode(), None);
+            runtime::sync::run_pass(&mut store, &mut tasks, req, &|_| {})?;
             Ok(serde_json::to_value(store.source_statuses()?)?)
         }
         Request::SetupComplete => {
@@ -252,7 +248,7 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         Request::Update { action } => match action {
             UpdateAction::Check | UpdateAction::Status => Ok(json!({
                 "current": daily_updater::CURRENT_VERSION,
-                "update": runtime::check_update(&daily_updater::GithubReleases::default()),
+                "update": runtime::update::check_update(&daily_updater::GithubReleases::default()),
             })),
             UpdateAction::Install | UpdateAction::Rollback => Err(daily_core::Error::Command(
                 "install/rollback: not implemented yet (milestone 1)".into(),

@@ -3,6 +3,7 @@
 //! [`Bus`] messages streamed from background threads. No spinners; no IO here.
 
 use crate::runtime::{self, Bus, Handles};
+use crate::startup;
 use crate::theme::{self, color, size, space};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
@@ -10,12 +11,6 @@ use daily_core::{ItemRef, PrRole, Snapshot, SourceState, SyncEvent};
 use daily_updater::UpdateState;
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
-
-static START: OnceLock<Instant> = OnceLock::new();
-static FIRST_VIEW: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -58,6 +53,8 @@ pub struct App {
     link_note: Option<Result<String, String>>,
     update: UpdateState,
     load_error: Option<String>,
+    /// Set once the first frame has been drawn (stops the frame probe).
+    drawn: bool,
     _handles: Handles,
 }
 
@@ -70,17 +67,21 @@ pub enum Message {
     AgentOpened(AgentTarget, Result<AgentOpened, String>),
     Bus(Bus),
     Restart,
+    /// First redraw after boot (frame probe).
+    Drawn,
 }
 
 pub fn run() -> iced::Result {
-    START.get_or_init(Instant::now);
+    // Fonts + snapshot load in parallel with window and GPU setup.
+    startup::prewarm();
     let mut app = iced::application(boot, update, view)
         .title("Daily")
         .theme(|_: &App| theme::theme())
         .subscription(subscription)
         .default_font(theme::SANS)
         .window_size((1200.0, 800.0))
-        .antialiasing(true);
+        // MSAA only affects canvas/mesh widgets (none used); skipping it saves a pipeline at startup.
+        .antialiasing(false);
     for f in theme::FONT_FILES {
         app = app.font(f);
     }
@@ -88,14 +89,16 @@ pub fn run() -> iced::Result {
 }
 
 fn boot() -> (App, Task<Message>) {
-    // Store read is one transaction (single-digit ms); data is in the first frame.
-    let (snap, load_error) = match daily_store::Store::open(&daily_store::default_path())
-        .and_then(|s| s.load_snapshot())
-    {
+    startup::mark("boot");
+    // The snapshot was read on a helper thread since `main`; join it so the
+    // first frame already shows cached data.
+    let (snap, load_error) = match startup::take_snapshot() {
         Ok(s) => (s, None),
-        Err(e) => (Snapshot::default(), Some(e.to_string())),
+        Err(e) => (Snapshot::default(), Some(e)),
     };
+    // Spawns threads only; they idle until the first frame.
     let handles = runtime::start();
+    startup::mark("boot done");
     (
         App {
             phase: SetupPhase::initial(snap.setup_complete),
@@ -105,6 +108,7 @@ fn boot() -> (App, Task<Message>) {
             link_note: None,
             update: UpdateState::Idle,
             load_error,
+            drawn: false,
             _handles: handles,
         },
         Task::none(),
@@ -185,6 +189,10 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
         }
         Message::Bus(Bus::AgentContact) => app.phase = app.phase.next(SetupEvent::AgentContact),
         Message::Bus(Bus::Update(s)) => app.update = s,
+        Message::Drawn => {
+            app.drawn = true;
+            startup::first_frame();
+        }
         Message::Restart => {
             // Install + relaunch belongs to the updater (owner: daily-update).
         }
@@ -192,8 +200,14 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
     Task::none()
 }
 
-fn subscription(_: &App) -> Subscription<Message> {
-    Subscription::run(bus_stream)
+fn subscription(app: &App) -> Subscription<Message> {
+    let bus = Subscription::run(bus_stream);
+    if app.drawn {
+        bus
+    } else {
+        // Probe for the first redraw; dropped right after so it costs nothing later.
+        Subscription::batch([bus, iced::window::frames().map(|_| Message::Drawn)])
+    }
 }
 
 fn bus_stream() -> impl iced::futures::Stream<Item = Message> {
@@ -229,14 +243,8 @@ fn bus_stream() -> impl iced::futures::Stream<Item = Message> {
 // ---------------------------------------------------------------------------
 
 fn view(app: &App) -> Element<'_, Message> {
-    if !FIRST_VIEW.swap(true, Ordering::Relaxed)
-        && std::env::var_os("DAILY_TRACE_STARTUP").is_some()
-        && let Some(s) = START.get()
-    {
-        eprintln!(
-            "startup: first view after {:.1} ms",
-            s.elapsed().as_secs_f64() * 1000.0
-        );
+    if !app.drawn {
+        startup::mark("view");
     }
     let body = if app.phase.is_first_run() {
         first_run(app)

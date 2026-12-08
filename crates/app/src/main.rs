@@ -6,6 +6,7 @@
 mod cli;
 mod link;
 mod runtime;
+mod startup;
 mod theme;
 mod ui;
 
@@ -13,6 +14,7 @@ use clap::Parser;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    startup::begin();
     let mut args = cli::Cli::parse();
     let Some(cmd) = args.cmd.take() else {
         return match ui::run() {
