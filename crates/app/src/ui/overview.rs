@@ -7,7 +7,7 @@ use super::{App, Message, Page, Sel};
 use crate::theme::{self, color, size, space};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use daily_core::{CiState, PrRole};
-use iced::widget::{button, column, container, row, scrollable, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Element, Length};
 
 const ROWS: usize = 6;
@@ -37,7 +37,16 @@ pub fn greeting(now: DateTime<Local>) -> &'static str {
     }
 }
 
-fn header(app: &App) -> Element<'_, Message> {
+pub fn header(app: &App) -> Option<super::page::Header<'_>> {
+    Some(super::page::Header {
+        title: greeting(app.now),
+        subtitle: date_title(app.now).into(),
+        actions: None,
+    })
+}
+
+#[allow(dead_code)]
+fn old_header(app: &App) -> Element<'_, Message> {
     column![
         row![
             muted("Översikt"),
@@ -223,18 +232,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         card_with("GitHub", Some(Message::Navigate(Page::Github)), github(app))
     ]
     .spacing(space::LG);
-    scrollable(
-        column![
-            header(app),
-            kpis,
-            row![brief(app), cal].spacing(space::LG),
-            lower
-        ]
+    column![kpis, row![brief(app), cal].spacing(space::LG), lower]
         .spacing(space::XL)
-        .padding(space::XXL),
-    )
-    .height(Length::Fill)
-    .into()
+        .into()
 }
 
 #[cfg(test)]

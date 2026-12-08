@@ -1,9 +1,26 @@
-//! Small building blocks shared by the pages. Styling comes only from `theme`.
+//! The component kit every page builds from. Styling comes only from `theme`;
+//! motion only from `crate::motion`. Pages should not need raw containers
+//! with custom styles: reach for these first, add a helper here if missing.
+//!
+//! - Text: [`mono`] (numbers, times, counts, shortcuts), [`muted`], [`faint`],
+//!   [`label`] (small-caps section label), [`line`] (single line, clipped).
+//! - Surfaces: [`panel`] (gradient-edged card), [`section`] (panel with a
+//!   label header and an optional action), [`card`]/[`card_with`] (titled
+//!   panels), [`inset`].
+//! - Accents: [`dot`] (neon status dot), [`pill`] (badge), [`stat`] (big
+//!   mono number with a glowing underline), [`keys`] (key caps), [`ci_dot`].
+//! - Actions: [`primary`], [`ghost`], [`link`], [`ai_button`].
+//! - Lists: [`item_row`], [`rows`], [`empty`], [`skeleton_rows`].
+//! - Layout: [`divider_h`], [`divider_v`], [`page_title`].
+
+#![allow(dead_code)] // design-system kit: pages adopt it progressively
 
 use super::Message;
 use crate::theme::{self, color, layout, size, space};
-use iced::widget::{Column, button, column, container, row, text};
+use iced::widget::{Column, Space, button, column, container, row, text};
 use iced::{Alignment, Color, Element, Length};
+
+// --- Text ---------------------------------------------------------------------
 
 pub fn mono<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).font(theme::MONO)
@@ -13,16 +30,119 @@ pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(size::SMALL).color(color::TEXT_MUTED)
 }
 
+pub fn faint<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(size::CAPTION).color(color::TEXT_FAINT)
+}
+
+/// Small-caps section label ("TODAY IN BRIEF"). Pass the text in capitals.
+pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s)
+        .size(size::LABEL)
+        .font(theme::SANS_SEMIBOLD)
+        .color(color::TEXT_FAINT)
+}
+
 /// One line, clipped instead of wrapped (fixed-height rows).
 pub fn line<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).wrapping(text::Wrapping::None)
 }
 
+// --- Surfaces --------------------------------------------------------------------
+
+/// The standard card: surface with the violet->magenta->cyan gradient edge.
+pub fn panel<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(
+        container(content)
+            .padding(space::XL)
+            .width(Length::Fill)
+            .style(theme::panel_body),
+    )
+    .padding(layout::EDGE)
+    .width(Length::Fill)
+    .style(theme::panel_edge)
+}
+
+/// A panel with a small-caps label, an optional right-aligned action and a body.
+pub fn section<'a>(
+    title: &'a str,
+    action: Option<Element<'a, Message>>,
+    body: impl Into<Element<'a, Message>>,
+) -> container::Container<'a, Message> {
+    let mut head = row![label(title)].align_y(Alignment::Center);
+    if let Some(a) = action {
+        head = head.push(Space::new().width(Length::Fill)).push(a);
+    }
+    panel(column![head, body.into()].spacing(space::LG))
+}
+
+pub fn card<'a>(title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
+    card_with(title, None, body)
+}
+
+/// A titled panel; with `on_title`, a "View all" link navigates to the full page.
+pub fn card_with<'a>(
+    title: &'a str,
+    on_title: Option<Message>,
+    body: Element<'a, Message>,
+) -> Element<'a, Message> {
+    section(title, on_title.map(|m| link("View all  →", m)), body).into()
+}
+
+pub fn inset<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(content)
+        .padding(space::LG)
+        .width(Length::Fill)
+        .style(theme::inset)
+}
+
+// --- Accents -------------------------------------------------------------------------
+
+/// Neon status dot; `lit` adds the glow (status dots glow, per the spec).
+pub fn dot<'a>(c: Color, lit: bool) -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fixed(layout::DOT))
+        .height(Length::Fixed(layout::DOT))
+        .style(theme::status_dot(c, true, lit))
+        .into()
+}
+
+/// CI state as a dot.
+pub fn ci_dot<'a>(ci: &daily_core::CiState) -> Element<'a, Message> {
+    use daily_core::CiState;
+    match ci {
+        CiState::Passing => dot(color::CYAN, true),
+        CiState::Failing => dot(color::ORANGE, true),
+        CiState::Pending => dot(color::MAGENTA, true),
+        CiState::None => container(Space::new())
+            .width(Length::Fixed(layout::DOT))
+            .height(Length::Fixed(layout::DOT))
+            .style(theme::status_dot(color::TEXT_FAINT, false, false))
+            .into(),
+    }
+}
+
 pub fn pill<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
-    container(text(label).size(size::CAPTION))
+    container(text(label).size(size::CAPTION).font(theme::SANS_SEMIBOLD))
         .padding([space::XXS, space::SM])
         .style(theme::pill(c))
         .into()
+}
+
+/// A big stat: mono number, glowing accent underline, small label.
+pub fn stat<'a>(value: String, label_text: &'a str, accent: Color) -> Element<'a, Message> {
+    column![
+        mono(value)
+            .size(size::KPI)
+            .font(theme::MONO_BOLD)
+            .color(accent),
+        container(Space::new())
+            .width(Length::Fixed(layout::STAT_BAR_W))
+            .height(Length::Fixed(layout::STAT_BAR_H))
+            .style(theme::accent_bar(accent)),
+        muted(label_text),
+    ]
+    .spacing(space::SM)
+    .into()
 }
 
 /// Key caps: "g o" → [g] [o].
@@ -38,43 +158,61 @@ pub fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
     r.into()
 }
 
-pub fn card<'a>(title: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
-    card_with(title, None, body)
-}
+// --- Actions ---------------------------------------------------------------------------
 
-/// A card whose title is clickable (navigates to the full page).
-pub fn card_with<'a>(
-    title: &'a str,
-    on_title: Option<Message>,
-    body: Element<'a, Message>,
-) -> Element<'a, Message> {
-    let head: Element<'a, Message> = match on_title {
-        Some(m) => button(
-            row![
-                text(title).size(size::TITLE).font(theme::SANS_SEMIBOLD),
-                mono("→").size(size::SMALL).color(color::TEXT_MUTED)
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center),
-        )
-        .padding(0)
-        .style(theme::row_item(false))
-        .on_press(m)
-        .into(),
-        None => text(title)
-            .size(size::TITLE)
-            .font(theme::SANS_SEMIBOLD)
-            .into(),
-    };
-    container(column![head, body].spacing(space::MD))
-        .padding(space::LG)
-        .width(Length::Fill)
-        .style(theme::card)
+pub fn primary<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
+    button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
+        .padding([space::SM, space::LG])
+        .style(theme::button_primary)
+        .on_press_maybe(on_press)
         .into()
 }
 
+pub fn ghost<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
+    button(text(label_text).size(size::SMALL))
+        .padding([space::XS + space::XXS, space::MD])
+        .style(theme::button_ghost)
+        .on_press_maybe(on_press)
+        .into()
+}
+
+pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> {
+    button(
+        text(label_text)
+            .size(size::CAPTION)
+            .font(theme::SANS_SEMIBOLD),
+    )
+    .padding(0)
+    .style(theme::button_link)
+    .on_press(on_press)
+    .into()
+}
+
+/// The magenta "Let AI fix it" call to action.
+pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
+    button(
+        row![
+            text("✦").size(size::SMALL),
+            text("Let AI fix it")
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XS + space::XXS, space::MD])
+    .style(theme::button_primary)
+    .on_press(on_press)
+    .into()
+}
+
+// --- Lists ------------------------------------------------------------------------------
+
 pub fn empty<'a>(s: &'a str) -> Element<'a, Message> {
-    muted(s).into()
+    container(muted(s))
+        .padding([space::LG, 0.0])
+        .width(Length::Fill)
+        .into()
 }
 
 /// A compact clickable row: lead (mono) · title/sub · optional tag.
@@ -93,7 +231,7 @@ pub fn item_row<'a>(
             .color(lead_color)
             .width(Length::Fixed(layout::LEAD)),
         column![
-            line(title).size(size::BODY),
+            line(title).size(size::BODY).font(theme::SANS_SEMIBOLD),
             line(sub).size(size::SMALL).color(color::TEXT_MUTED)
         ]
         .spacing(space::XXS)
@@ -106,46 +244,75 @@ pub fn item_row<'a>(
     }
     button(r)
         .width(Length::Fill)
-        .padding([space::SM, space::SM])
+        .padding([space::SM, space::MD])
         .style(theme::row_item(selected))
         .on_press(on_press)
         .into()
 }
 
 pub fn rows<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> {
-    Column::with_children(items).spacing(space::XS).into()
+    Column::with_children(items).spacing(space::XXS).into()
 }
 
-/// The magenta "Let AI fix it" call to action.
-pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
-    button(
+/// Shimmer placeholders: only where data is truly missing (never over cache).
+pub fn skeleton_rows<'a>(n: usize) -> Element<'a, Message> {
+    let bar = |w: f32, h: f32| {
+        container(Space::new())
+            .width(Length::FillPortion((w * 100.0) as u16))
+            .height(Length::Fixed(h))
+            .style(theme::skeleton)
+    };
+    Column::with_children((0..n).map(|i| {
+        let w = [0.9, 0.7, 0.8, 0.6][i % 4];
         row![
-            text("✦").size(size::SMALL),
-            text("Let AI fix it")
-                .size(size::SMALL)
-                .font(theme::SANS_SEMIBOLD)
+            container(Space::new())
+                .width(Length::Fixed(layout::LEAD - space::LG))
+                .height(Length::Fixed(size::SMALL))
+                .style(theme::skeleton),
+            column![
+                row![
+                    bar(w, size::BODY),
+                    Space::new().width(Length::FillPortion(((1.0 - w) * 100.0) as u16))
+                ],
+                row![
+                    bar(w * 0.6, size::CAPTION),
+                    Space::new().width(Length::FillPortion(((1.0 - w * 0.6) * 100.0) as u16))
+                ],
+            ]
+            .spacing(space::SM)
+            .width(Length::Fill),
         ]
-        .spacing(space::XS)
-        .align_y(Alignment::Center),
-    )
-    .padding([space::XS, space::MD])
-    .style(theme::button_primary)
-    .on_press(on_press)
+        .spacing(space::LG)
+        .padding([space::SM, space::MD])
+        .into()
+    }))
+    .spacing(space::SM)
     .into()
 }
 
-pub fn ghost<'a>(label: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    button(text(label).size(size::SMALL))
-        .padding([space::XS, space::MD])
-        .style(theme::button_ghost)
-        .on_press_maybe(on_press)
+// --- Layout -------------------------------------------------------------------------------
+
+pub fn divider_h<'a>() -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(theme::divider)
         .into()
 }
 
+pub fn divider_v<'a>() -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(theme::divider)
+        .into()
+}
+
+/// A page title block for pages that draw their own header.
 pub fn page_title<'a>(title: &'a str, sub: &'a str) -> Element<'a, Message> {
     column![
-        muted(sub),
-        text(title).size(size::HEADLINE).font(theme::SANS_BOLD)
+        text(title).size(size::PAGE).font(theme::SANS_BOLD),
+        muted(sub)
     ]
     .spacing(space::XS)
     .into()
