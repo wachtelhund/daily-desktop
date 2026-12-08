@@ -50,16 +50,16 @@ pub fn bulk_mail(n: usize) -> Vec<MailItem> {
         "Anna Berg",
         "Johan Lind",
         "Sara Ek",
-        "Driftlarm",
-        "Nyhetsbrev",
-        "Kalle Ström",
+        "Ops alerts",
+        "Newsletter",
+        "Karl Stone",
     ];
     const SUBJECT: [&str; 5] = [
-        "Avstämning",
-        "Fråga om offerten",
-        "Veckorapport",
-        "Möte nästa vecka",
-        "Faktura",
+        "Check-in",
+        "Question about the quote",
+        "Weekly report",
+        "Meeting next week",
+        "Invoice",
     ];
     (0..n)
         .map(|i| {
@@ -67,7 +67,7 @@ pub fn bulk_mail(n: usize) -> Vec<MailItem> {
                 i as u32 + 1000,
                 FROM[i % FROM.len()],
                 SUBJECT[i % SUBJECT.len()],
-                "Fiktivt utdrag för test.",
+                "Fictional snippet for tests.",
                 i as i64 * 11,
                 i % 50 == 0,
             );
@@ -82,32 +82,32 @@ pub fn mail() -> Vec<MailItem> {
         mail_item(
             1,
             "Anna Berg",
-            "Avtal för pilotprojektet",
-            "Hej! Kan du titta på bilagan innan fredag?",
+            "Pilot project contract",
+            "Hi! Could you look at the attachment before Friday?",
             25,
             true,
         ),
         mail_item(
             2,
             "Johan Lind",
-            "Lunch på torsdag?",
-            "Ska vi ses på torsdag kl 12?",
+            "Lunch on Thursday?",
+            "Shall we meet on Thursday at 12?",
             90,
             true,
         ),
         mail_item(
             3,
-            "Driftlarm",
-            "Veckorapport: allt grönt",
-            "Inga incidenter denna vecka.",
+            "Ops alerts",
+            "Weekly report: all green",
+            "No incidents this week.",
             300,
             false,
         ),
         mail_item(
             4,
             "Sara Ek",
-            "Återkoppling på offerten",
-            "Vi har några frågor om tidplanen.",
+            "Feedback on the quote",
+            "We have a few questions about the timeline.",
             1440,
             true,
         ),
@@ -118,7 +118,7 @@ fn event(n: u32, title: &str, start_h: i64, len_min: i64, att: Attendance) -> Ca
     let start = now() + Dur::hours(start_h);
     CalendarEvent {
         id: format!("fixture-event-{n}"),
-        calendar: "Arbete".to_owned(),
+        calendar: "Work".to_owned(),
         title: title.to_owned(),
         start,
         end: start + Dur::minutes(len_min),
@@ -131,10 +131,10 @@ fn event(n: u32, title: &str, start_h: i64, len_min: i64, att: Attendance) -> Ca
 
 pub fn events() -> Vec<CalendarEvent> {
     vec![
-        event(1, "Morgonmöte", 1, 15, Attendance::Accepted),
-        event(2, "Genomgång av pilot", 3, 60, Attendance::NeedsAction),
-        event(3, "Fokustid", 5, 120, Attendance::Organizer),
-        event(4, "Kundsamtal", 26, 30, Attendance::Tentative),
+        event(1, "Morning standup", 1, 15, Attendance::Accepted),
+        event(2, "Pilot walkthrough", 3, 60, Attendance::NeedsAction),
+        event(3, "Focus time", 5, 120, Attendance::Organizer),
+        event(4, "Customer call", 26, 30, Attendance::Tentative),
     ]
 }
 
@@ -157,7 +157,7 @@ pub fn pull_requests() -> Vec<PullRequest> {
         pr(
             42,
             "example/daily",
-            "Snabbare kallstart",
+            "Faster cold start",
             "octo",
             PrRole::ReviewRequested,
             CiState::Passing,
@@ -166,7 +166,7 @@ pub fn pull_requests() -> Vec<PullRequest> {
         pr(
             43,
             "example/daily",
-            "Ny kalendervy",
+            "New calendar view",
             "me",
             PrRole::Authored,
             CiState::Failing,
@@ -175,7 +175,7 @@ pub fn pull_requests() -> Vec<PullRequest> {
         pr(
             7,
             "example/infra",
-            "Uppdatera beroenden",
+            "Update dependencies",
             "bot",
             PrRole::ReviewRequested,
             CiState::Pending,
@@ -189,7 +189,7 @@ pub fn issues() -> Vec<Issue> {
         id: "example/daily#40".to_owned(),
         repo: "example/daily".to_owned(),
         number: 40,
-        title: "Kraschar när kalendern är tom".to_owned(),
+        title: "Crashes when the calendar is empty".to_owned(),
         url: "https://github.com/example/daily/issues/40".to_owned(),
         labels: vec!["bug".to_owned()],
         updated: now() - Dur::hours(30),
@@ -201,16 +201,17 @@ pub fn insights() -> Vec<Insight> {
         Insight {
             item: ItemRef::Mail("fixture-mail-1".to_owned()),
             priority: Priority::Urgent,
-            why: "Avtalet ska vara klart före fredag.".to_owned(),
+            why: "The contract must be signed before Friday.".to_owned(),
             draft: Some(
-                "Hej Anna! Jag tittar på bilagan i dag och återkommer senast i morgon.".to_owned(),
+                "Hi Anna! I will look at the attachment today and get back to you by tomorrow."
+                    .to_owned(),
             ),
             created: now(),
         },
         Insight {
             item: ItemRef::Mail("fixture-mail-2".to_owned()),
             priority: Priority::Normal,
-            why: "Enkel ja/nej-fråga.".to_owned(),
+            why: "Simple yes/no question.".to_owned(),
             draft: None,
             created: now(),
         },
@@ -220,17 +221,17 @@ pub fn insights() -> Vec<Insight> {
 pub fn brief() -> Brief {
     Brief {
         text:
-            "Två mejl väntar på svar och en granskning är begärd. Eftermiddagen är fri för fokus."
+            "Two mails are waiting for a reply and a review is requested. The afternoon is free for focus."
                 .to_owned(),
         priorities: vec![
             BriefPriority {
-                title: "Svara Anna om avtalet".to_owned(),
-                why: Some("Deadline fredag".to_owned()),
+                title: "Reply to Anna about the contract".to_owned(),
+                why: Some("Due Friday".to_owned()),
                 item: Some(ItemRef::Mail("fixture-mail-1".to_owned())),
             },
             BriefPriority {
-                title: "Granska \"Snabbare kallstart\"".to_owned(),
-                why: Some("CI är grön".to_owned()),
+                title: "Review \"Faster cold start\"".to_owned(),
+                why: Some("CI is green".to_owned()),
                 item: Some(ItemRef::PullRequest("example/daily#42".to_owned())),
             },
         ],

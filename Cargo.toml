@@ -23,7 +23,7 @@ serde_json = "1"
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
-iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "thread-pool", "crisp"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "thread-pool", "crisp", "canvas"] }
 iced_graphics = { version = "0.14", default-features = false }
 log = "0.4"
 clap = { version = "4", features = ["derive"] }

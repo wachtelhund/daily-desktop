@@ -72,7 +72,7 @@ pub enum Action {
     /// `j` / `k`: next / previous item in the current list.
     Next,
     Prev,
-    /// `a`: "Låt AI fixa" for the selected item.
+    /// `a`: "Let AI fix it" for the selected item.
     Ai,
     /// `[` / `]`: previous / next week in the calendar.
     PrevWeek,
@@ -154,37 +154,38 @@ impl Shortcuts {
 /// What the "?" overlay lists: (group, [(keys, label)]).
 pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
-        "Gå till",
+        "Go to",
         &[
-            ("g o", "Översikt"),
-            ("g m", "Mejl"),
-            ("g k", "Kalender"),
+            ("g o", "Overview"),
+            ("g m", "Mail"),
+            ("g k", "Calendar"),
             ("g p", "GitHub"),
+            ("g a", "AI"),
         ],
     ),
     (
-        "Allmänt",
+        "General",
         &[
-            ("⌘K /", "Öppna sökrutan"),
-            ("r", "Uppdatera källor"),
-            ("?", "Visa kortkommandon"),
-            ("Esc", "Stäng"),
+            ("⌘K /", "Open the command palette"),
+            ("r", "Refresh sources"),
+            ("?", "Show keyboard shortcuts"),
+            ("Esc", "Close"),
         ],
     ),
     (
-        "Listor",
+        "Lists",
         &[
-            ("j k", "Nästa / föregående"),
-            ("a", "Låt AI fixa"),
-            ("[ ]", "Föregående / nästa vecka"),
+            ("j k", "Next / previous"),
+            ("a", "Let AI fix it"),
+            ("[ ]", "Previous / next week"),
         ],
     ),
     (
-        "I sökrutan och AI-fönstret",
+        "In the palette and AI sheet",
         &[
-            ("↑ ↓", "Flytta markeringen"),
-            ("↵", "Öppna"),
-            ("⌘↵", "Kopiera länk / skicka till AI"),
+            ("↑ ↓", "Move the selection"),
+            ("↵", "Open"),
+            ("⌘↵", "Copy link / send to AI"),
         ],
     ),
 ];
