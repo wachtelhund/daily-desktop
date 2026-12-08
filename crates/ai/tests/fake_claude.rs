@@ -2,8 +2,8 @@
 //! search PATH. Nothing here runs the real CLI or touches real data.
 
 use daily_ai::{
-    ActionKind, AiError, AiRunner, ClaudeCli, Context, Job, JobEvent, JobOutput, MemoryCache,
-    RunCtl,
+    ActionKind, AiError, AiRunner, ClaudeCli, Context, Job, JobEvent, JobOutput, MailInput,
+    MemoryCache, RunCtl, event_inputs, mail_inputs,
 };
 use daily_core::{AiEngine, ItemRef, Priority, fixtures};
 use serde_json::json;
@@ -84,8 +84,8 @@ fn envelope(text: &str) -> String {
 
 fn ctx() -> Context {
     Context {
-        mail: fixtures::mail(),
-        events: fixtures::events(),
+        mail: mail_inputs(&fixtures::mail()),
+        events: event_inputs(&fixtures::events()),
         pull_requests: fixtures::pull_requests(),
         issues: fixtures::issues(),
         now: fixtures::now(),
@@ -96,7 +96,7 @@ fn priorities_answer() -> String {
     let items: Vec<_> = fixtures::mail()
         .iter()
         .enumerate()
-        .map(|(i, m)| json!({"id": m.id, "score": if i == 0 { 92 } else { 20 }, "priority": if i == 0 { "urgent" } else { "low" }, "why": "Testskäl"}))
+        .map(|(i, m)| json!({"id": m.id, "score": if i == 0 { 92 } else { 20 }, "priority": if i == 0 { "urgent" } else { "low" }, "why": "Test reason"}))
         .collect();
     json!({ "items": items }).to_string()
 }
@@ -134,7 +134,7 @@ fn structured_output_wins_over_result_text() {
         .cli()
         .run(
             &Job::Prioritize {
-                mail: fixtures::mail(),
+                mail: mail_inputs(&fixtures::mail()),
             },
             &mut RunCtl::default(),
         )
@@ -148,7 +148,7 @@ fn big_inbox_is_batched() {
     // Every call gets all 30 ids back; each batch keeps only the ids it sent.
     let mut mail = Vec::new();
     for i in 0..30 {
-        let mut m = fixtures::mail().remove(0);
+        let mut m = MailInput::from(&fixtures::mail()[0]);
         m.id = format!("fixture-batch-{i}");
         mail.push(m);
     }
@@ -175,7 +175,7 @@ fn cache_skips_the_cli_unless_fresh() {
     let cache = Arc::new(MemoryCache::default());
     let cli = f.cli().with_cache(cache.clone());
     let job = Job::Prioritize {
-        mail: fixtures::mail(),
+        mail: mail_inputs(&fixtures::mail()),
     };
     let a = cli.run(&job, &mut RunCtl::default()).unwrap();
     let b = cli.run(&job, &mut RunCtl::default()).unwrap();
@@ -201,19 +201,22 @@ fn cache_skips_the_cli_unless_fresh() {
 #[test]
 fn unparseable_answer_gets_one_repair_round() {
     let f = Fake::recording();
-    f.put("out.1", &envelope("Här är min bedömning: allt är viktigt!"));
+    f.put(
+        "out.1",
+        &envelope("Here is my assessment: everything is important!"),
+    );
     f.put(
         "out.2",
-        &envelope(r#"{"text":"Två möten i dag.","priorities":[]}"#),
+        &envelope(r#"{"text":"Two meetings today.","priorities":[]}"#),
     );
     let cache = Arc::new(MemoryCache::default());
     let cli = f.cli().with_cache(cache.clone());
     let out = cli
         .run(&Job::DayOverview { ctx: ctx() }, &mut RunCtl::default())
         .unwrap();
-    assert!(matches!(out, JobOutput::Overview(b) if b.text == "Två möten i dag."));
+    assert!(matches!(out, JobOutput::Overview(b) if b.text == "Two meetings today."));
     assert_eq!(f.calls(), 2);
-    assert!(f.get("stdin.2").contains("Förra svaret"));
+    assert!(f.get("stdin.2").contains("Previous answer"));
     // The repaired answer is what gets cached.
     cli.run(&Job::DayOverview { ctx: ctx() }, &mut RunCtl::default())
         .unwrap();
@@ -236,15 +239,15 @@ fn fix_returns_a_validated_proposal() {
     let c = ctx();
     let mail_id = c.mail[0].id.clone();
     let answer = json!({
-        "summary": "Svara Anna och granska PR:en.",
+        "summary": "Reply to Anna and review the PR.",
         "actions": [
-            {"kind":"reply","title":"Svara Anna","detail":null,"ref":format!("mail:{mail_id}"),"draft":"Hej Anna!"},
-            {"kind":"review","title":"Granska","detail":"CI är grön","ref":"pr:finns/inte#1","draft":null}
+            {"kind":"reply","title":"Reply to Anna","detail":null,"ref":format!("mail:{mail_id}"),"draft":"Hi Anna!"},
+            {"kind":"review","title":"Review","detail":"CI is green","ref":"pr:does/not#1","draft":null}
         ]
     });
     f.put("out", &envelope(&answer.to_string()));
     let job = Job::Fix {
-        task: "Fixa det viktigaste".into(),
+        task: "Fix the most important thing".into(),
         focus: Some(ItemRef::Mail(mail_id.clone())),
         ctx: c,
     };
@@ -256,7 +259,10 @@ fn fix_returns_a_validated_proposal() {
     assert_eq!(plan.actions[0].item, Some(ItemRef::Mail(mail_id.clone())));
     assert_eq!(plan.actions[1].item, None, "unknown refs are dropped");
     let stdin = f.get("stdin.1");
-    assert!(stdin.contains("Fixa det viktigaste") && stdin.contains(&format!("mail:{mail_id}")));
+    assert!(
+        stdin.contains("Fix the most important thing")
+            && stdin.contains(&format!("mail:{mail_id}"))
+    );
 
     let empty = Job::Fix {
         task: "  ".into(),
@@ -274,19 +280,18 @@ fn draft_streams_partials_through_the_runner() {
     let f = Fake::recording();
     let lines = [
         json!({"type":"system","subtype":"init"}),
-        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hej "}}}),
+        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}}),
         json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Anna!"}}}),
-        json!({"type":"result","subtype":"success","is_error":false,"result":"Hej Anna!"}),
+        json!({"type":"result","subtype":"success","is_error":false,"result":"Hi Anna!"}),
     ];
     let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
     f.put("out", &body);
 
     let runner = AiRunner::new(f.cli(), 2, None);
-    let mail = fixtures::mail().remove(0);
+    let mail = MailInput::from(&fixtures::mail()[0]);
     let h = runner.submit(Job::DraftReply {
         mail,
-        body: "Kan du titta på avtalet?".into(),
-        instructions: Some("Säg ja".into()),
+        instructions: Some("Say yes".into()),
     });
     let mut events = Vec::new();
     for ev in h.events().iter() {
@@ -300,15 +305,15 @@ fn draft_streams_partials_through_the_runner() {
         events,
         [
             JobEvent::Started,
-            JobEvent::Partial("Hej ".into()),
+            JobEvent::Partial("Hi ".into()),
             JobEvent::Partial("Anna!".into()),
-            JobEvent::Done(JobOutput::Draft("Hej Anna!".into())),
+            JobEvent::Done(JobOutput::Draft("Hi Anna!".into())),
         ]
     );
     let args = f.get("args.1");
     assert!(args.contains("stream-json\n--verbose\n--include-partial-messages\n"));
     assert!(!args.contains("--json-schema"));
-    assert!(f.get("stdin.1").contains("Säg ja"));
+    assert!(f.get("stdin.1").contains("Say yes"));
 }
 
 #[test]
@@ -442,4 +447,121 @@ rm -f "$D/run.$$"
     assert_eq!(finished.load(Ordering::Relaxed), 5);
     ids.dedup();
     assert_eq!(ids.len(), 5);
+}
+
+/// A Swedish email (written with escapes so the source stays English-only):
+/// "Hi! Can you look at the contract before Friday? We need an answer this
+/// week, otherwise the pilot is postponed. Regards, Anna"
+fn swedish_mail() -> MailInput {
+    let mut m = MailInput::from(&fixtures::mail()[0]);
+    m.subject = "Avtal f\u{f6}r pilotprojektet".into();
+    m.snippet = "Hej! Kan du titta p\u{e5} avtalet innan fredag?".into();
+    m.with_body(
+        "Hej! Kan du titta p\u{e5} avtalet innan fredag? Vi beh\u{f6}ver ett svar den h\u{e4}r \
+         veckan, annars skjuts piloten upp. H\u{e4}lsningar, Anna",
+    )
+}
+
+#[test]
+fn swedish_mail_gets_an_english_insight() {
+    let f = Fake::recording();
+    // First answer mirrors the input language; the rewrite is English.
+    f.put(
+        "out.1",
+        &envelope(
+            r#"{"summary":"Anna vill att du tittar p\u00e5 avtalet innan fredag.","key_points":[],"needs_reply":true,"suggested_action":null,"priority":"high"}"#,
+        ),
+    );
+    f.put(
+        "out.2",
+        &envelope(
+            r#"{"summary":"Anna asks you to review the contract before Friday, or the pilot is postponed.","key_points":["Deadline: Friday"],"needs_reply":true,"suggested_action":"Review the contract and reply to Anna.","priority":"urgent"}"#,
+        ),
+    );
+    let out = f
+        .cli()
+        .run(
+            &Job::MailInsight {
+                mail: swedish_mail(),
+            },
+            &mut RunCtl::default(),
+        )
+        .unwrap();
+    let JobOutput::MailInsight(i) = out else {
+        panic!("expected an insight")
+    };
+    assert!(i.summary.starts_with("Anna asks you"));
+    assert!(!daily_ai::language::looks_non_english(&i.summary));
+    assert_eq!(f.calls(), 2, "non-English answer got one rewrite round");
+    // The Swedish input reached the model untouched, with the English rule.
+    let stdin = f.get("stdin.1");
+    assert!(stdin.contains("beh\u{f6}ver ett svar"));
+    assert!(stdin.contains(daily_ai::prompts::ENGLISH_RULE));
+    assert!(f.get("stdin.2").contains("in English"));
+}
+
+#[test]
+fn swedish_mail_gets_an_english_draft_by_default() {
+    let f = Fake::recording();
+    f.put(
+        "out.1",
+        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."),
+    );
+    f.put(
+        "out.2",
+        &envelope("Hi Anna,\n\nThanks, I'll review the contract before Friday."),
+    );
+    let job = Job::DraftReply {
+        mail: swedish_mail(),
+        instructions: None,
+    };
+    let JobOutput::Draft(d) = f.cli().run(&job, &mut RunCtl::default()).unwrap() else {
+        panic!("expected a draft")
+    };
+    assert!(d.starts_with("Hi Anna"));
+    assert!(
+        f.get("stdin.2")
+            .contains("Rewrite the text below in natural English")
+    );
+
+    // Asked for Swedish: the answer is kept as is.
+    let g = Fake::recording();
+    g.put(
+        "out",
+        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."),
+    );
+    let job = Job::DraftReply {
+        mail: swedish_mail(),
+        instructions: Some("Reply in Swedish".into()),
+    };
+    assert!(g.cli().run(&job, &mut RunCtl::default()).is_ok());
+    assert_eq!(g.calls(), 1);
+}
+
+#[test]
+fn assist_through_the_engine_trait() {
+    let f = Fake::recording();
+    f.put(
+        "out",
+        &[
+            json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Anna asks "}}}),
+            json!({"type":"result","subtype":"success","is_error":false,"result":"Anna asks for a contract review by Friday."}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>(),
+    );
+    let m = swedish_mail();
+    let task = daily_core::AiTask {
+        item: ItemRef::Mail(m.id.clone()),
+        action: daily_core::AiAction::Summarize,
+        title: m.subject.clone(),
+        context: m.text().to_owned(),
+        extra: String::new(),
+    };
+    assert_eq!(
+        f.cli().assist(&task).unwrap(),
+        "Anna asks for a contract review by Friday."
+    );
+    assert!(f.get("stdin.1").contains("Summarise the item"));
 }
