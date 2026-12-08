@@ -341,7 +341,7 @@ fn synced_review_requests_and_assigned_issues_reach_do_next() {
         ..Default::default()
     };
     let now = "2026-12-08T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
-    let d = daily_core::rank::do_next(&snap, now);
+    let d = daily_core::rank::do_next(&snap, &now);
     let has =
         |kind: daily_core::rank::DoKind, id: &str| d.iter().any(|x| x.kind == kind && x.id == id);
     use daily_core::rank::DoKind;
