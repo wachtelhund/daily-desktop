@@ -16,6 +16,7 @@ mod bench;
 mod demo;
 mod derived;
 mod first_run;
+mod fix;
 mod fuzzy;
 mod github;
 mod horizon;
@@ -168,6 +169,13 @@ pub enum Sel {
     Issue(u32),
 }
 
+/// What a Fix button is for: a snapshot item or an Arc item (by index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixSubject {
+    Item(Sel),
+    Arc(u32),
+}
+
 #[derive(Debug)]
 enum Modal {
     Palette,
@@ -224,6 +232,12 @@ pub struct App {
 
     /// Arc projects and sites (read-only, pushed by the agent).
     arc: Vec<arc::ArcItem>,
+    /// Fix requests to the user's agent and their proposals.
+    fixes: fix::Fixes,
+    /// `agent_name` from the local agent config ("Your agent" when unset).
+    agent_name: Option<String>,
+    /// Requests for the agent outbox (dd-link drains this; tests read it).
+    agent_out: Vec<fix::Outgoing>,
 
     // Palette
     query: String,
@@ -276,6 +290,10 @@ pub enum Message {
     GhTab(github::Tab),
     /// Open an Arc item in the browser.
     ArcOpen(u32),
+    /// Ask the agent to fix an item (opens the AI panel with the proposal).
+    FixFor(FixSubject),
+    /// A proposal card interaction.
+    Fix(fix::Msg),
 
     WeekShift(i32),
     WeekToday,
@@ -384,6 +402,9 @@ impl App {
             sel_gh: None,
             gh_tab: github::Tab::default(),
             arc: Vec::new(),
+            fixes: fix::Fixes::default(),
+            agent_name: None,
+            agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
@@ -406,8 +427,9 @@ impl App {
             self.modal_since = t;
             self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
         }
-        // Ambient motion (grid drift, breathing dots) only on the first-run screen.
-        self.clock.continuous = self.first_run.is_first_run();
+        // Ambient motion (grid drift, breathing dots) on the first-run screen;
+        // the agent "working" sweep while a fix is pending or running.
+        self.clock.continuous = self.first_run.is_first_run() || self.fixes.animating();
     }
 
     /// Progress of the page's view transition.
@@ -584,6 +606,84 @@ impl App {
         let sheet = ai_sheet::Sheet::new(self, s);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// The wire target and a title for a Fix subject.
+    fn fix_target(&self, subj: FixSubject) -> Option<(fix::Target, String)> {
+        use fix::{Kind, Target};
+        let dec = |s: &str| daily_core::text::decode_entities(s).into_owned();
+        Some(match subj {
+            FixSubject::Item(Sel::Mail(i)) => {
+                let m = self.snap.mail.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Mail,
+                        id: m.id.to_string(),
+                    },
+                    dec(&m.subject),
+                )
+            }
+            FixSubject::Item(Sel::Event(i)) => {
+                let e = self.snap.events.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Event,
+                        id: e.id.to_string(),
+                    },
+                    dec(&e.title),
+                )
+            }
+            FixSubject::Item(Sel::Pr(i)) => {
+                let p = self.snap.pull_requests.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Pr,
+                        id: format!("{}#{}", p.repo, p.number),
+                    },
+                    dec(&p.title),
+                )
+            }
+            FixSubject::Item(Sel::Issue(i)) => {
+                let x = self.snap.issues.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Issue,
+                        id: format!("{}#{}", x.repo, x.number),
+                    },
+                    dec(&x.title),
+                )
+            }
+            FixSubject::Arc(i) => {
+                let a = self.arc.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Arc,
+                        id: a.id.clone(),
+                    },
+                    dec(&a.name),
+                )
+            }
+        })
+    }
+
+    /// Fix button: send (or reuse) a fix request and show its card in the
+    /// AI panel, focused on the item.
+    fn fix_for(&mut self, subj: FixSubject) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(subj) else {
+            return Task::none();
+        };
+        if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
+            self.agent_out.push(out);
+        }
+        let sel = match subj {
+            FixSubject::Item(s) => Some(s),
+            FixSubject::Arc(_) => None,
+        };
+        self.close_modal();
+        let mut sheet = ai_sheet::Sheet::new(self, sel);
+        sheet.fix = self.fixes.for_target(&target);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        Task::none()
     }
 
     /// Close any modal; a running AI request is cancelled.
@@ -903,6 +1003,12 @@ impl App {
                 }
             }
 
+            Message::FixFor(subj) => return self.fix_for(subj),
+            Message::Fix(m) => {
+                if let Some(out) = self.fixes.update(m, Instant::now()) {
+                    self.agent_out.push(out);
+                }
+            }
             Message::ArcOpen(i) => {
                 if let Some(u) = arc::url(self, i) {
                     jobs::open_url(u);
@@ -1280,7 +1386,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Ai(s) => (ai_sheet::view(s), false),
+        Modal::Ai(s) => (ai_sheet::view(app, s), false),
     };
     let _ = top;
     let placed = match modal {

@@ -164,14 +164,16 @@ struct Cols {
 const DUE_W: f32 = 84.0;
 const OWNER_W: f32 = 132.0;
 const PHASE_W: f32 = 150.0;
+/// The Fix button column.
+const FIX_W: f32 = 72.0;
 const ROW_PAD: f32 = 2.0 * space::MD + 2.0 * space::SM;
 
 impl Cols {
     fn new(w: f32) -> Self {
         let wide = w >= 900.0;
         let owner = wide.then_some(OWNER_W);
-        let gaps = space::LG * if wide { 4.0 } else { 3.0 };
-        let flex = (w - ROW_PAD - DUE_W - PHASE_W - owner.unwrap_or(0.0) - gaps).max(160.0);
+        let gaps = space::LG * if wide { 5.0 } else { 4.0 };
+        let flex = (w - ROW_PAD - DUE_W - PHASE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(160.0);
         Self {
             name: flex * 0.5,
             phase: PHASE_W,
@@ -212,6 +214,7 @@ fn header_row<'a>(c: Cols) -> Element<'a, Message> {
     if let Some(w) = c.owner {
         r = r.push(container(caps("OWNER")).width(Length::Fixed(w)));
     }
+    r = r.push(iced::widget::space().width(Length::Fixed(FIX_W)));
     container(r)
         .padding([space::XS, space::MD + space::SM])
         .into()
@@ -281,6 +284,13 @@ fn item_row(app: &App, i: u32, c: Cols, today: NaiveDate) -> Element<'_, Message
             color::TEXT_MUTED,
         ));
     }
+    r = r.push(
+        container(super::fix::button(Message::FixFor(super::FixSubject::Arc(
+            i,
+        ))))
+        .width(Length::Fixed(FIX_W))
+        .align_x(iced::alignment::Horizontal::Right),
+    );
     button(r)
         .width(Length::Fill)
         .padding([space::SM + space::XXS, space::MD])

@@ -189,11 +189,124 @@ pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
     v
 }
 
+/// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / running / failed.
+fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
+    use super::fix::{Action, ActionStatus as S, ActionType as T, Recipient, Update};
+    let ext = |s: &str| {
+        if long {
+            format!(
+                "{s}, and also keep the release manager, the security reviewer and the on-call engineer in the loop until the rollout is fully verified"
+            )
+        } else {
+            s.to_owned()
+        }
+    };
+    let st = |done: S| if stage == 0 { S::Proposed } else { done };
+    let mut a = vec![
+        Action {
+            action_id: "a1".into(),
+            kind: T::StartAgents,
+            title: ext("Start an agent to fix the failing staging check"),
+            preview: ext(
+                "Starts one coding agent on the PR branch. It reruns the migration test, fixes the timeout and pushes a commit",
+            ),
+            editable_text: None,
+            to: vec![],
+            status: st(S::Done),
+            link: (stage > 0).then(|| "https://example.invalid/pr/42/commits".into()),
+            error: None,
+        },
+        Action {
+            action_id: "a2".into(),
+            kind: T::ReplyMail,
+            title: ext("Tell Maya the review lands after the fix"),
+            preview: "Replies in the thread \"Postgres bump\" with the text below.".into(),
+            editable_text: Some(ext(
+                "Hi Maya, the checks fail on a migration timeout. An agent is on it; I will review as soon as it is green",
+            )),
+            to: vec![Recipient {
+                name: Some("Maya Chen".into()),
+                email: "maya@example.invalid".into(),
+            }],
+            status: st(S::Running),
+            link: None,
+            error: None,
+        },
+        Action {
+            action_id: "a3".into(),
+            kind: T::ArcNote,
+            title: ext("Note the delay on the Northwind pilot"),
+            preview: ext("Adds a note to the Arc project: database upgrade slips one day"),
+            editable_text: None,
+            to: vec![],
+            status: st(S::Failed),
+            link: None,
+            error: (stage > 0)
+                .then(|| "Arc returned 403: the agent has no write access to this project.".into()),
+        },
+    ];
+    if stage == 0 && !long {
+        a.truncate(3);
+    }
+    Update {
+        request_id: rid.into(),
+        failed: None,
+        summary: Some(ext(
+            "The checks fail on a migration timeout in staging, not on the change itself. Fix the test first, then tell the author and note the slip",
+        )),
+        actions: a,
+    }
+}
+
+/// The app with a fix for PR 0 at `stage` (None = still pending).
+fn fix_app(long: bool, stage: Option<u8>) -> App {
+    let mut a = if long {
+        demo_app(long_snapshot())
+    } else {
+        base()
+    };
+    a.page = Page::Github;
+    a.agent_name = Some("Master Chief".into());
+    let _ = a.update(Message::FixFor(super::FixSubject::Item(Sel::Pr(0))));
+    if let Some(st) = stage {
+        let rid = a.fixes.list[0].request_id.clone();
+        a.fixes.apply(fix_update(&rid, long, st));
+        if st > 0 {
+            a.fixes.list[0].since -= std::time::Duration::from_millis(500);
+        }
+    } else {
+        a.fixes.list[0].since -= std::time::Duration::from_secs(14);
+    }
+    a
+}
+
 pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     let ready = |v: &str| daily_updater::UpdateState::Ready {
         version: v.parse().expect("version"),
     };
     vec![
+        (
+            "fix-pending",
+            "Fix: the agent is looking into it",
+            fix_app(false, None),
+        ),
+        (
+            "fix-proposal",
+            "Fix: summary and three proposed actions",
+            fix_app(false, Some(0)),
+        ),
+        (
+            "fix-proposal-edit",
+            "Fix: editing the reply text before approving",
+            with(fix_app(false, Some(0)), |a| {
+                let _ = a.update(Message::Fix(super::fix::Msg::Edit(0, 1)));
+            }),
+        ),
+        (
+            "fix-running-done",
+            "Fix: done with link, running, failed",
+            fix_app(false, Some(1)),
+        ),
         (
             "arc",
             "Arc: projects and sites grouped by kind and status",
@@ -385,6 +498,9 @@ pub fn long_snapshot() -> Snapshot {
 fn long_screens() -> Vec<(&'static str, App)> {
     let base = || demo_app(long_snapshot());
     vec![
+        ("fix-pending", fix_app(true, None)),
+        ("fix-proposal", fix_app(true, Some(0))),
+        ("fix-running-done", fix_app(true, Some(1))),
         (
             "arc-long",
             with(base(), |a| {
