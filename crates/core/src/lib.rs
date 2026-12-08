@@ -16,6 +16,7 @@ pub mod fixtures;
 pub mod process;
 pub mod rank;
 pub mod text;
+pub mod tools;
 
 /// Unix timestamp wrapper used across the crate boundary.
 pub type Timestamp = DateTime<Utc>;

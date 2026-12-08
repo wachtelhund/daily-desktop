@@ -235,10 +235,9 @@ fn missing_gh_is_setup_needed() {
     let gh = GhCli::with_bin("/nonexistent/gh", Duration::from_secs(1));
     let e = gh.pull_requests().unwrap_err();
     assert!(matches!(e, Error::SetupNeeded { ref tool, .. } if tool == "gh"));
-    assert_eq!(
-        e.to_string(),
-        "setup needed: gh: gh is not installed: install the GitHub CLI (brew install gh)"
-    );
+    let msg = e.to_string();
+    assert!(msg.starts_with("setup needed: gh: gh not found"), "{msg}");
+    assert!(msg.contains("/opt/homebrew/bin") && msg.contains("brew install gh"));
 }
 
 #[test]

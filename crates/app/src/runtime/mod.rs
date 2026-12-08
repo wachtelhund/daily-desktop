@@ -76,6 +76,21 @@ pub fn set_source(store: &Store, kind: SourceKind, enabled: bool) -> Result<Sour
     Ok(s)
 }
 
+/// `{"gh": "/opt/homebrew/bin/gh", "claude": "~/.local/bin/claude", "git": …}`.
+pub fn tools_json() -> serde_json::Value {
+    use daily_core::tools;
+    let mut m = serde_json::Map::new();
+    for name in ["gh", "claude", "git"] {
+        m.insert(
+            name.into(),
+            tools::resolve(name)
+                .map(|p| json!(tools::display(&p)))
+                .unwrap_or(serde_json::Value::Null),
+        );
+    }
+    serde_json::Value::Object(m)
+}
+
 pub fn status_json(
     store: &Store,
     update: &UpdateState,
@@ -91,6 +106,8 @@ pub fn status_json(
         "data_dir": tilde(&daily_store::data_dir()),
         "sources": sources,
         "update": update,
+        // Resolved CLI paths (`null` = not found), as the sources see them.
+        "tools": tools_json(),
     });
     crate::link::augment_status(&mut v, store, &sources, setup_complete);
     Ok(v)

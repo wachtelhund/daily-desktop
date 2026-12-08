@@ -188,8 +188,13 @@ pub struct TestResult {
 }
 
 /// Exit status only; output (which may mention accounts) is discarded.
+/// `program` is resolved like the sources do ([`daily_core::tools`]), so a
+/// Finder-launched app finds Homebrew's `gh` too.
 pub fn command_succeeds(program: &str, args: &[&str]) -> bool {
-    let mut cmd = Command::new(program);
+    let Some(bin) = daily_core::tools::resolve(program) else {
+        return false;
+    };
+    let mut cmd = daily_core::tools::command(&bin);
     cmd.args(args);
     process::run(cmd, None, PROBE_TIMEOUT).is_ok()
 }
