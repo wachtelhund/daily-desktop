@@ -10,6 +10,8 @@
 mod ai_sheet;
 mod bench;
 mod calendar;
+#[cfg(test)]
+mod demo;
 mod derived;
 mod first_run;
 mod github;
@@ -17,6 +19,8 @@ mod keys;
 mod mail;
 mod overview;
 mod palette;
+#[cfg(test)]
+mod snap;
 mod widgets;
 
 use crate::jobs;
