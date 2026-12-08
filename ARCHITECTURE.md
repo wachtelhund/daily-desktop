@@ -232,11 +232,19 @@ added, never renamed; agents should ignore unknown fields.
                  "hint": "Mail has no account: open Mail and add an account" } }
   ],
   "checklist": [                   // the same, in plain words (what the first-run screen shows)
-    { "source": "mail", "enabled": true, "green": false, "needs_action": true,
-      "en": "setup needed: Mail has no account: open Mail and add an account",
-      "sv": "Mail har inget konto: öppna Mail och lägg till ett" }
+    { "source": "mail", "provider": "agent-bridge", "enabled": true, "green": false,
+      "needs_action": true,
+      "text": "setup needed: waiting for the agent's first push: fetch mail with your own connection and run `daily ingest mail --json <file>` (see ~/.daily/SETUP.md)" }
   ],
-  "permissions": [                 // agentlink::permissions::PermissionStatus
+  "providers": {                   // mail/calendar only
+    "mail": { "provider": "agent-bridge", "available": ["agent-bridge", "macos-local"],
+              "last_ingest": "2026-12-08T09:31:00Z", "age_minutes": 4, "stale": false,
+              "stale_after_hours": 6, "source": "gmail", "batches": 12,
+              "last_batch": { "received": 3, "new": 2, "deleted": 0 }, "items": 240 },
+    "calendar": { "provider": "agent-bridge", "available": ["agent-bridge", "macos-local"],
+                  "last_ingest": null, "stale": false }
+  },
+  "permissions": [                 // + "needed": true only for sources on macos-local
     { "permission": "full_disk_access", "grant": "granted",   // granted | denied | unknown
       "needed_by": ["mail"], "binary": "Daily.app",
       "how": "The user adds Daily.app under System Settings > …",
@@ -253,7 +261,41 @@ added, never renamed; agents should ignore unknown fields.
 Exit code: `daily status` exits 0 whenever it could answer; check `ready`. `daily sources test X`
 exits 1 when the source cannot work.
 
+## Data providers and agent-bridge ingest
+
+Code: `core::ProviderId`, `core::{MailProvider, CalendarProvider}`, `agentlink/src/ingest.rs` (schema,
+validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
+
+- Mail and calendar each have a **provider**, stored in kv `provider.<source>`:
+  `agent-bridge` (default) or `macos-local` (opt-in: `daily sources enable mail --provider macos-local`).
+  Switching clears that source's cached items, so two providers' data never mix. GitHub and AI have no choice.
+- **agent-bridge**: the user's agent fetches Gmail / Google Calendar with its own connections and pushes
+  them: `daily ingest mail|calendar --json <file|->`, JSON-RPC `ingest.mail` / `ingest.calendar`
+  (params = the payload), MCP `ingest_mail` / `ingest_calendar`. No credentials enter Daily; Daily never
+  contacts Google. The sync scheduler only checks freshness (`providers::Routed`): never pushed →
+  `setup_needed` ("waiting for the agent's first push"), no push for `STALE_AFTER_HOURS` (6, env
+  `DAILY_STALE_HOURS`) → `setup_needed` ("stale: …").
+- **Schema `v1`** (full text and examples in the generated `~/.daily/SETUP.md`):
+  `{schema:"v1", source?, mode?: merge|replace, items:[…], deleted?:[id], window?:{from,to}}`.
+  Mail item: `id, thread_id?, from{name?,email}, to?, subject, snippet?, body_text?, date, unread, starred,
+  labels, needs_reply?` (default `unread`). Event: `id, calendar, title, start, end, all_day, location?,
+  attendees_count?, meeting_url? (https), color? (#hex), response?`. Unknown fields are rejected; errors
+  carry JSON paths (`items[3].date: …`); a bad batch writes nothing.
+- **Limits**: 16 MiB payload (the socket line limit follows it), 5,000 items, 20,000 tombstones per batch;
+  bodies over 256 KiB and over-long subjects/titles are cut with a warning.
+- **Writes**: one transaction per collection. `merge` upserts by id (idempotent) and deletes `deleted`;
+  `replace` makes the batch the whole set (calendar: only inside `window`). Bodies live in kv
+  `bridge.body.mail.<id>`, the extra v1 fields (labels, recipient count, colour, attendees, source) in
+  `bridge.meta.<mail|event>.<id>`, push statistics in `bridge.stats.<source>`. Core types do not carry
+  the extra fields yet; adding `color`/`attendees_count`/`labels` to core is a follow-up for the UI.
+- **Events**: each push emits `SyncEvent::Removed { feed, ids }` (if any), then
+  `SyncEvent::MailUpserted` / `EventsUpserted { items, new }`, where `new` lists the ids the cache had not
+  seen (the UI animates exactly those), then the source's status. The store's change hub fires on the
+  write, so the AI task re-runs at once.
+
 ## macOS permissions (TCC)
+
+Only the `macos-local` providers need permissions; `daily status` marks each permission `needed`.
 
 Daily never tries to bypass TCC. When a permission is missing, the source reports
 `PermissionNeeded { permission, binary }` and the agent asks the user to grant it to that binary.

@@ -391,6 +391,50 @@ impl Store {
             .map_err(st)
     }
 
+    /// Set many keys in one transaction (agent-bridge bodies and item metadata).
+    pub fn set_kv_many(&mut self, pairs: &[(String, String)]) -> Result<()> {
+        let tx = self.conn.transaction().map_err(st)?;
+        {
+            let mut ins = tx
+                .prepare_cached(
+                    "INSERT INTO kv(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .map_err(st)?;
+            for (k, v) in pairs {
+                ins.execute(params![k, v]).map_err(st)?;
+            }
+        }
+        tx.commit().map_err(st)
+    }
+
+    /// Delete keys in one transaction; returns how many existed.
+    pub fn delete_kv_many(&mut self, keys: &[String]) -> Result<usize> {
+        let tx = self.conn.transaction().map_err(st)?;
+        let mut n = 0;
+        {
+            let mut del = tx
+                .prepare_cached("DELETE FROM kv WHERE key = ?1")
+                .map_err(st)?;
+            for k in keys {
+                n += del.execute([k]).map_err(st)?;
+            }
+        }
+        tx.commit().map_err(st)?;
+        Ok(n)
+    }
+
+    /// Ids of every row in a collection.
+    pub fn ids(&self, c: Collection) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM items WHERE kind = ?1")
+            .map_err(st)?;
+        let rows = stmt
+            .query_map([c.as_str()], |r| r.get::<_, String>(0))
+            .map_err(st)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(st)
+    }
+
     pub fn setup_complete(&self) -> Result<bool> {
         Ok(self.get_kv(KEY_SETUP)?.as_deref() == Some("1"))
     }
@@ -944,5 +988,22 @@ mod tests {
         assert!(s.setup_complete().unwrap());
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn kv_batches_and_ids() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.set_kv_many(&[("a.1".into(), "x".into()), ("a.2".into(), "y".into())])
+            .unwrap();
+        assert_eq!(s.get_kv("a.2").unwrap().as_deref(), Some("y"));
+        assert_eq!(
+            s.delete_kv_many(&["a.1".into(), "missing".into()]).unwrap(),
+            1
+        );
+        assert!(s.get_kv("a.1").unwrap().is_none());
+        s.put_mail(&daily_core::fixtures::mail()).unwrap();
+        let mut ids = s.ids(Collection::Mail).unwrap();
+        ids.sort();
+        assert_eq!(ids.len(), daily_core::fixtures::mail().len());
     }
 }

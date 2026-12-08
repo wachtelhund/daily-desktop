@@ -3,18 +3,15 @@
 //! the UI awaits a oneshot channel, so nothing blocks the event loop.
 
 use crate::runtime::fixtures_mode;
-use daily_core::{AiAction, AiEngine, AiTask, Insight, ItemRef, MailItem, MailSource};
+use daily_core::{AiAction, AiEngine, AiTask, Insight, ItemRef, MailItem, MailProvider};
 use iced::futures::channel::oneshot;
 
 /// Longest mail body handed to the AI (chars).
 const MAX_BODY_CHARS: usize = 8_000;
 
-fn mail_source() -> Box<dyn MailSource> {
-    if fixtures_mode() {
-        Box::new(daily_mail::FixtureMail)
-    } else {
-        Box::new(daily_mail::LocalMail::discover())
-    }
+fn mail_source() -> Box<dyn MailProvider> {
+    // agent-bridge (pushed bodies) by default; macos-local when chosen.
+    crate::providers::mail_source(fixtures_mode())
 }
 
 fn ai_engine() -> Box<dyn AiEngine> {

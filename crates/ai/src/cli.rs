@@ -293,18 +293,16 @@ impl ClaudeCli {
         let text = self.invoke(&c.prompt, c.model, c.schema, c.stream, ctl)?;
         let (text, value) = match parse(&text) {
             Ok(v) => (text, v),
-            Err(AiError::Parse(_)) if self.repair && c.schema.is_some() => {
+            // Malformed JSON, or an answer not in English: one rewrite round.
+            Err(AiError::Parse(_)) if self.repair => {
                 if ctl.cancel.is_cancelled() {
                     return Err(AiError::Cancelled);
                 }
-                let schema = c.schema.unwrap_or_default();
-                let fixed = self.invoke(
-                    &prompts::repair(schema, &text),
-                    c.model,
-                    c.schema,
-                    false,
-                    ctl,
-                )?;
+                let prompt = match c.schema {
+                    Some(schema) => prompts::repair(schema, &text),
+                    None => prompts::rewrite_english(&text),
+                };
+                let fixed = self.invoke(&prompt, c.model, c.schema, false, ctl)?;
                 let v = parse(&fixed)?;
                 (fixed, v)
             }
@@ -355,9 +353,9 @@ impl ClaudeCli {
                 }
                 Ok(JobOutput::Priorities(all))
             }
-            Job::MailInsight { mail, body } => {
+            Job::MailInsight { mail } => {
                 let call = plan(
-                    prompts::mail_insight(mail, body, chrono::Utc::now()),
+                    prompts::mail_insight(mail, chrono::Utc::now()),
                     Some(prompts::INSIGHT_SCHEMA),
                     false,
                 );
@@ -367,21 +365,23 @@ impl ClaudeCli {
                     &jobs::parse_mail_insight,
                 )?))
             }
-            Job::DraftReply {
-                mail,
-                body,
-                instructions,
-            } => {
+            Job::DraftReply { mail, instructions } => {
                 let call = plan(
-                    prompts::draft_reply(mail, body, instructions.as_deref()),
+                    prompts::draft_reply(mail, instructions.as_deref()),
                     None,
                     true,
                 );
-                Ok(JobOutput::Draft(self.call(
-                    call,
-                    ctl,
-                    &jobs::clean_draft,
-                )?))
+                let instructions = instructions.as_deref();
+                Ok(JobOutput::Draft(
+                    self.call(call, ctl, &|t| jobs::parse_text(t, instructions))?,
+                ))
+            }
+            Job::Assist { task } => {
+                let call = plan(prompts::assist(task), None, true);
+                let extra = Some(task.extra.as_str());
+                Ok(JobOutput::Text(
+                    self.call(call, ctl, &|t| jobs::parse_text(t, extra))?,
+                ))
             }
             Job::DayOverview { ctx } => {
                 let call = plan(
@@ -420,7 +420,13 @@ mod tests {
         for ok in ["haiku", "sonnet", "opus", "claude-sonnet-5-5", "sonnet[1m]"] {
             assert!(valid_model(ok), "{ok}");
         }
-        for bad in ["", "--dangerously-skip-permissions", "a b", "x;rm", "ö"] {
+        for bad in [
+            "",
+            "--dangerously-skip-permissions",
+            "a b",
+            "x;rm",
+            "\u{f6}",
+        ] {
             assert!(!valid_model(bad), "{bad}");
         }
     }

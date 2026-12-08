@@ -297,9 +297,9 @@ mod tests {
         );
         assert_eq!(
             parse_stream_line(
-                r#"{"type":"result","subtype":"success","is_error":false,"result":"Hej då"}"#
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"Bye"}"#
             ),
-            Some(StreamItem::Done(Ok("Hej då".into())))
+            Some(StreamItem::Done(Ok("Bye".into())))
         );
         assert!(matches!(
             parse_stream_line(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#),
@@ -314,7 +314,7 @@ mod tests {
         for text in [
             r#"{"a":[1,2]}"#,
             "```json\n{\"a\":[1,2]}\n```",
-            "Här är svaret:\n{\"a\":[1,2]}\nHoppas det hjälper!",
+            "Here is the answer:\n{\"a\":[1,2]}\nHope this helps!",
             "{\"a\":[1,2,],}",
             "{\"a\":[1,2",
         ] {
@@ -326,17 +326,17 @@ mod tests {
         );
         // Truncated inside a string.
         assert_eq!(
-            extract_json_value(r#"{"text":"Lugn da"#).unwrap()["text"],
-            "Lugn da"
+            extract_json_value(r#"{"text":"Calm da"#).unwrap()["text"],
+            "Calm da"
         );
-        assert!(extract_json_value("inget json här").is_err());
+        assert!(extract_json_value("no json here").is_err());
         assert!(extract_json_value("{]").is_err());
     }
 
     #[test]
     fn truncate_is_char_safe() {
-        assert_eq!(truncate_chars("åäö", 2), "åä");
+        assert_eq!(truncate_chars("\u{e5}\u{e4}\u{f6}", 2), "\u{e5}\u{e4}");
         assert_eq!(truncate_chars("ab", 5), "ab");
-        assert_eq!(first_line("\n  rad ett \nrad två", 100), "rad ett");
+        assert_eq!(first_line("\n  line one \nline two", 100), "line one");
     }
 }

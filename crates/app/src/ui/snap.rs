@@ -12,6 +12,7 @@ use crate::theme::size;
 use daily_core::{Permission, SourceKind, SourceState};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const SIZE: (f32, f32) = (1440.0, 900.0);
 
@@ -25,7 +26,17 @@ pub fn demo_app(snap: Snapshot) -> App {
     a.cal_day = a.now.date_naive();
     a.drawn = true;
     a.rebuild();
+    settle(&mut a);
     a
+}
+
+/// Every animation finished (static screenshots).
+fn settle(a: &mut App) {
+    let t0 = a.clock.boot;
+    a.page_since = t0;
+    a.cards_since = t0;
+    a.modal_since = t0;
+    a.clock.now = t0 + std::time::Duration::from_secs(30);
 }
 
 fn with(mut a: App, f: impl FnOnce(&mut App)) -> App {
@@ -236,6 +247,163 @@ fn snap_all() {
         println!("snap: {}", p.display());
     }
     std::fs::write(dir.join("INDEX.md"), index).expect("index");
+}
+
+// --- Animation frames (`scripts/snap.sh --frames`) ---------------------------------
+
+/// Timestamps (ms after the animation starts) rendered for each animation.
+pub const FRAMES_MS: [u64; 6] = [0, 80, 160, 320, 600, 900];
+
+/// An animation: name, what it shows, and the app at `t` after its start.
+type Anim = (&'static str, &'static str, fn(Duration) -> App);
+
+/// Everything long settled, then `f` starts its animation at the returned origin.
+fn at(mut a: App, t: Duration, f: impl FnOnce(&mut App, Instant)) -> App {
+    let t0 = a.clock.boot + Duration::from_secs(60);
+    let old = t0 - Duration::from_secs(30);
+    a.clock.boot = old;
+    a.page_since = old;
+    a.cards_since = old;
+    a.modal_since = old;
+    f(&mut a, t0);
+    a.clock.now = t0 + t;
+    a
+}
+
+pub fn animations() -> Vec<Anim> {
+    vec![
+        (
+            "boot",
+            "Boot: cached overview at once, scanline sweep + card cascade",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.clock.boot = t0;
+                    a.cards_since = t0;
+                })
+            },
+        ),
+        (
+            "view",
+            "View transition into Calendar (spring slide + fade)",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.page = Page::Calendar;
+                    a.page_since = t0;
+                    a.cards_since = t0;
+                })
+            },
+        ),
+        (
+            "palette",
+            "Command palette open (spring scale + fade)",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.open_palette();
+                    a.modal_since = t0;
+                })
+            },
+        ),
+    ]
+}
+
+/// Tile frames side by side at half resolution into one PNG.
+fn contact_sheet(frames: &[PathBuf], out: &Path) {
+    let decode = |p: &Path| {
+        let dec = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(p).expect("open frame"),
+        ));
+        let mut r = dec.read_info().expect("png info");
+        let mut buf = vec![0; r.output_buffer_size().expect("size")];
+        let info = r.next_frame(&mut buf).expect("png frame");
+        assert_eq!(info.color_type, png::ColorType::Rgba, "rgba frames");
+        (info.width as usize, info.height as usize, buf)
+    };
+    let imgs: Vec<_> = frames.iter().map(|p| decode(p)).collect();
+    let (w, h) = (imgs[0].0 / 4, imgs[0].1 / 4);
+    let gap = 8;
+    let sw = imgs.len() * w + (imgs.len() + 1) * gap;
+    let sh = h + 2 * gap;
+    let mut sheet = vec![0u8; sw * sh * 4];
+    for px in sheet.chunks_mut(4) {
+        px.copy_from_slice(&[0x0a, 0x04, 0x14, 0xff]);
+    }
+    for (n, (iw, _, buf)) in imgs.iter().enumerate() {
+        let ox = gap + n * (w + gap);
+        for y in 0..h {
+            for x in 0..w {
+                // 4x4 box filter.
+                let mut acc = [0u32; 4];
+                for dy in 0..4 {
+                    for dx in 0..4 {
+                        let i = ((y * 4 + dy) * iw + x * 4 + dx) * 4;
+                        for c in 0..4 {
+                            acc[c] += u32::from(buf[i + c]);
+                        }
+                    }
+                }
+                let o = ((gap + y) * sw + ox + x) * 4;
+                for c in 0..4 {
+                    sheet[o + c] = (acc[c] / 16) as u8;
+                }
+            }
+        }
+    }
+    let mut enc = png::Encoder::new(
+        std::io::BufWriter::new(std::fs::File::create(out).expect("sheet")),
+        sw as u32,
+        sh as u32,
+    );
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()
+        .expect("header")
+        .write_image_data(&sheet)
+        .expect("sheet data");
+}
+
+#[test]
+#[ignore = "renders PNG frame sequences; run through scripts/snap.sh --frames"]
+fn snap_frames() {
+    let dir = PathBuf::from(std::env::var("SNAP_DIR").unwrap_or_else(|_| "snap".into()));
+    std::fs::create_dir_all(&dir).expect("snap dir");
+    let only = std::env::var("SNAP_ONLY").ok();
+    let ms: Vec<u64> = std::env::var("SNAP_FRAMES_MS").ok().map_or_else(
+        || FRAMES_MS.to_vec(),
+        |v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+    );
+    let mut index = String::from(
+        "# Animations\n\nFrames at fixed timestamps (`scripts/snap.sh --frames`); `anim-<name>-sheet.png` tiles them.\n\n| Animation | Shows | Frames (ms) |\n| --- | --- | --- |\n",
+    );
+    for (name, what, make) in animations() {
+        let list = ms.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+        index.push_str(&format!(
+            "| [{name}](anim-{name}-sheet.png) | {what} | {list} |\n"
+        ));
+        if only
+            .as_deref()
+            .is_some_and(|o| !o.split(',').any(|x| x == name))
+        {
+            continue;
+        }
+        let mut frames = Vec::new();
+        for (i, &t) in ms.iter().enumerate() {
+            let app = make(Duration::from_millis(t));
+            frames.push(render(&app, &dir, &format!("anim-{name}-{i:02}")));
+        }
+        let sheet = dir.join(format!("anim-{name}-sheet.png"));
+        contact_sheet(&frames, &sheet);
+        println!("snap: {}", sheet.display());
+    }
+    std::fs::write(dir.join("ANIM.md"), index).expect("anim index");
+}
+
+#[test]
+fn every_animation_builds() {
+    for (_, _, make) in animations() {
+        for t in FRAMES_MS {
+            let _ = view(&make(Duration::from_millis(t)));
+        }
+    }
 }
 
 #[test]

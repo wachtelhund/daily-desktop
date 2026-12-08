@@ -150,6 +150,11 @@ pub mod layout {
     pub const STAT_BAR_H: f32 = 3.0;
     /// Gradient edge thickness of panels.
     pub const EDGE: f32 = 1.0;
+    /// Boot scanline thickness.
+    pub const SCANLINE: f32 = 2.0;
+    /// Dot ring: resting gap and burst growth.
+    pub const RING_MIN: f32 = 3.0;
+    pub const RING_GROW: f32 = 7.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +329,82 @@ pub fn edge_gradient() -> Background {
             .add_stop(0.5, alpha(color::MAGENTA, m))
             .add_stop(1.0, alpha(color::CYAN, c)),
     ))
+}
+
+/// The edge gradient rotated by `phase` (0..1 = one turn): the active card.
+pub fn panel_edge_flow(phase: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let a = std::f32::consts::TAU * phase;
+        container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(
+                Linear::new(Radians(a))
+                    .add_stop(0.0, alpha(color::VIOLET, 0.9))
+                    .add_stop(0.5, alpha(color::MAGENTA, 0.8))
+                    .add_stop(1.0, alpha(color::CYAN, 0.9)),
+            ))),
+            border: none(radius::LG),
+            shadow: glow(color::MAGENTA, glow::ALPHA * 0.6),
+            ..Default::default()
+        }
+    }
+}
+
+// --- Motion overlays ------------------------------------------------------------
+
+/// A flat veil (fades, washes). Never captures input.
+pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, a))),
+        border: none(r),
+        ..Default::default()
+    }
+}
+
+/// The boot scanline: bright cyan with a wide glow.
+pub fn scanline(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::CYAN)),
+        shadow: Shadow {
+            color: alpha(color::CYAN, glow::ALPHA_STRONG),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR * 1.5,
+        },
+        ..Default::default()
+    }
+}
+
+/// Decaying neon ring around a streamed-in item; `a` 0..1.
+pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        border: Border {
+            color: alpha(c, 0.9 * a),
+            width: glow::BORDER_WIDTH,
+            radius: radius::MD.into(),
+        },
+        shadow: Shadow {
+            color: alpha(c, glow::ALPHA_STRONG * a),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR,
+        },
+        ..Default::default()
+    }
+}
+
+/// Ring around a status dot (waiting pulse / ok burst); `a` 0..1.
+pub fn ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        border: Border {
+            color: alpha(c, 0.8 * a),
+            width: glow::BORDER_WIDTH,
+            radius: radius::PILL.into(),
+        },
+        shadow: Shadow {
+            color: alpha(c, glow::ALPHA * a),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR_SM,
+        },
+        ..Default::default()
+    }
 }
 
 // --- Shell ------------------------------------------------------------------

@@ -25,6 +25,7 @@ static START: OnceLock<Instant> = OnceLock::new();
 static TRACE: OnceLock<bool> = OnceLock::new();
 static BENCH: OnceLock<bool> = OnceLock::new();
 static BENCH_SCROLL: OnceLock<bool> = OnceLock::new();
+static BENCH_ANIM: OnceLock<bool> = OnceLock::new();
 static FIRST_FRAME: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 static SNAPSHOT: Mutex<Option<JoinHandle<Result<Snapshot, String>>>> = Mutex::new(None);
 
@@ -106,6 +107,16 @@ pub fn set_bench_scroll(on: bool) {
 
 pub fn bench_scroll() -> bool {
     *BENCH_SCROLL.get().unwrap_or(&false)
+}
+
+/// `--bench-anim`: keep motion running (view transitions, palette, boot sweep),
+/// print frame-time stats, exit.
+pub fn set_bench_anim(on: bool) {
+    let _ = BENCH_ANIM.set(on);
+}
+
+pub fn bench_anim() -> bool {
+    *BENCH_ANIM.get().unwrap_or(&false)
 }
 
 /// Machine-readable result line for `--bench-startup`. `first_frame_unix_us`

@@ -28,6 +28,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into(),
         None => body,
     };
+    let content = super::anim::slide(content, app.view_progress(), color::BG);
     row![
         sidebar(app),
         divider_v(),

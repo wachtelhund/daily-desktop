@@ -4,8 +4,11 @@
 //! not running it works on the store directly.
 
 mod cli;
+mod ingest;
 mod jobs;
 mod link;
+mod motion;
+mod providers;
 mod runtime;
 mod startup;
 mod theme;
@@ -28,6 +31,7 @@ fn main() -> ExitCode {
         }
         startup::set_bench(args.bench_startup);
         startup::set_bench_scroll(args.bench_scroll);
+        startup::set_bench_anim(args.bench_anim);
         return match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
