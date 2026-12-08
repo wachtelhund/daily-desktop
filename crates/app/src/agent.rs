@@ -542,6 +542,42 @@ pub fn run(mut store: Store, emit: &dyn Fn(SyncEvent)) {
     }
 }
 
+/// `daily agent test`: send one signed `ask` ping now and report the HTTP result. The entry is
+/// parked out of the app worker's reach first, so it is sent exactly once (by this call).
+pub fn test_delivery(store: &Store) -> Result<Value> {
+    let Some(cfg) = webhook::load_config(&dir())? else {
+        return Ok(json!({
+            "delivered": false,
+            "error": "no agent configured: write ~/.daily/agent.json with {\"webhook_url\": \"https://...\"}",
+        }));
+    };
+    let now = Utc::now();
+    let id = request_in(
+        store,
+        Request::Ask {
+            prompt: "Daily connection test: no action needed. Answer with `daily ingest agent` (status ok) to confirm the round trip.".into(),
+            item: None,
+        },
+        now,
+    )?;
+    let parked = now.timestamp() + 3600;
+    store.outbox_failed(&id, parked, "connection test")?;
+    let e = store
+        .outbox_get(&id)?
+        .ok_or_else(|| Error::Storage("test request vanished".into()))?;
+    let secret = webhook::load_or_create_secret(&dir())?;
+    let sig = secret.signature(Utc::now().timestamp(), e.body.as_bytes());
+    Ok(match curl_send(&cfg, e.body.as_bytes(), &sig) {
+        Ok(code) if (200..300).contains(&code) => {
+            store.outbox_delivered(&id, Utc::now().timestamp())?;
+            json!({ "delivered": true, "http": code, "request_id": id })
+        }
+        Ok(code) => json!({ "delivered": false, "http": code, "request_id": id,
+                            "error": format!("the webhook answered HTTP {code}") }),
+        Err(err) => json!({ "delivered": false, "request_id": id, "error": err }),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Status (`daily agent status|outbox`): counts and presence only
 // ---------------------------------------------------------------------------
@@ -580,14 +616,17 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::Arc;
 
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
     fn temp_dir() -> PathBuf {
         let d = std::env::temp_dir().join(format!(
-            "daily-agent-{}-{}",
+            "daily-agent-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
