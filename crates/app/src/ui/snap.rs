@@ -436,6 +436,26 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "activity-fixtures",
+            "Activity tray over Ongoing: running, needs you, queued, done and failed requests",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                // The tray measures age against the wall clock: keep the
+                // fixtures' ages (seconds to minutes) relative to now.
+                let by = chrono::Utc::now() - demo::now().with_timezone(&chrono::Utc);
+                let entries = demo::activity()
+                    .into_iter()
+                    .map(|mut e| {
+                        e.created_at += by;
+                        e.finished_at = e.finished_at.map(|t| t + by);
+                        e
+                    })
+                    .collect();
+                a.tray.load(entries, a.clock.now);
+                let _ = super::update(a, Message::Navigate(Page::Activity));
+            }),
+        ),
+        (
             "palette-matters",
             "Command palette, empty query: ongoing matters first",
             with(demo_app(demo::snapshot()), |a| {
