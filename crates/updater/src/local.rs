@@ -9,8 +9,8 @@
 //! The newest `v*` directory (by semver) is the latest release. Used by the
 //! tests and by `scripts/update-e2e.sh` (`DAILY_UPDATE_DIR=<root>`).
 
-use crate::{Asset, Downloaded, Release, UpdateSource, Version, safe_file_name};
-use daily_core::{Error, Result};
+use crate::{Asset, Downloaded, Release, UpdateError, UpdateSource, Version, safe_file_name};
+use daily_core::Error;
 use std::path::{Path, PathBuf};
 
 pub struct LocalDirSource {
@@ -24,7 +24,7 @@ impl LocalDirSource {
 }
 
 impl UpdateSource for LocalDirSource {
-    fn latest(&self) -> Result<Option<Release>> {
+    fn latest(&self) -> Result<Option<Release>, UpdateError> {
         let entries = match std::fs::read_dir(&self.root) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -63,9 +63,9 @@ impl UpdateSource for LocalDirSource {
         }))
     }
 
-    fn download(&self, release: &Release, dest: &Path) -> Result<Downloaded> {
+    fn download(&self, release: &Release, dest: &Path) -> Result<Downloaded, UpdateError> {
         std::fs::create_dir_all(dest)?;
-        let get = |a: Option<&Asset>| -> Result<Option<PathBuf>> {
+        let get = |a: Option<&Asset>| -> Result<Option<PathBuf>, UpdateError> {
             let Some(a) = a else { return Ok(None) };
             let path = dest.join(safe_file_name(&a.name)?);
             std::fs::copy(&a.url, &path)?;

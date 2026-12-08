@@ -387,11 +387,19 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   `ditto` to `dist/Daily-<ver>-aarch64.zip`, writes `….zip.sha256`, signs with minisign when
   `DAILY_MINISIGN_KEY` points at a key kept outside the repo, and prints the `gh release create` command for
   the operator.
-- **Check**: the `daily-update` thread starts after the first frame, writes the health marker, checks
-  `GET https://api.github.com/repos/<repo>/releases/latest` (no auth; system `curl`, `--proto =https`,
-  timeouts; 404 = no release), then every 30 min or on request. Semver against `CURRENT_VERSION`. A version
-  that was rolled back is never offered again (newer ones are). `DAILY_UPDATE_DIR=<dir>` swaps in a local
-  release directory (`LocalDirSource`, used by tests and the e2e).
+- **Check**: the `daily-update` thread starts after the first frame and writes the health marker. It does
+  **not** use the REST API (its unauthenticated limit of 60 requests/hour/IP was exhausted). Instead it
+  requests `https://github.com/<repo>/releases/latest` without following redirects and reads the tag from
+  `Location: …/releases/tag/vX.Y.Z` (a redirect to `…/releases` or a 404 = no release yet). Assets come from
+  `https://github.com/<repo>/releases/download/<tag>/<name>`. No auth; system `curl`, `--proto =https`,
+  timeouts. Semver against `CURRENT_VERSION`. A version that was rolled back is never offered again (newer
+  ones are). `DAILY_UPDATE_DIR=<dir>` swaps in a local release directory (`LocalDirSource`, tests and e2e);
+  `DAILY_NO_UPDATE_CHECK=1` disables the thread.
+- **Pacing** (`update-state.json`, survives restarts): automatic checks at most every 30 min (+ up to 10 %
+  jitter); a launch within that window skips its check. 403/429/5xx/network errors are transient: never
+  shown as a failure (the indicator keeps its previous state), exponential backoff from 30 min to 12 h with
+  jitter, never shorter than `Retry-After`. A manual `daily update check` runs at once unless a backoff is
+  active (then it reports `deferred`).
 - **Stage**: when the build runs from an installed bundle (or `DAILY_INSTALL_PATH` is set) a newer release is
   downloaded to `<data>/updates/<ver>/`, verified (SHA256; minisign required when the build has
   `DAILY_UPDATE_PUBKEY`), unpacked with `ditto` to `.Daily.app.staged/` next to the install, and checked

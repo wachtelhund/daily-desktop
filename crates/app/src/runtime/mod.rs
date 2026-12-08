@@ -159,8 +159,8 @@ pub fn start() -> Handles {
             sync::run_scheduler(&mut store, tasks, &sync_rx, &emit);
         });
     }
-    // DAILY_NO_UPDATE_CHECK=1: no release checks (tests/CI; the unauthenticated
-    // GitHub API allows 60 requests per hour per IP).
+    // DAILY_NO_UPDATE_CHECK=1: no release checks (tests/CI). Checks are paced
+    // and backed off by the updater itself (see crates/updater/src/worker.rs).
     if !bench && std::env::var_os("DAILY_NO_UPDATE_CHECK").is_none() {
         let bus = bus_tx.clone();
         let state = update_state.clone();

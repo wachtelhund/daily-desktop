@@ -57,6 +57,16 @@ pub struct Persisted {
     pub skip_version: Option<Version>,
     #[serde(default)]
     pub last_rollback: Option<RollbackNote>,
+    /// Unix time of the last release check that reached the server.
+    #[serde(default)]
+    pub last_check: Option<u64>,
+    /// No automatic check before this unix time (min interval, backoff,
+    /// `Retry-After`). Persisted so restarts do not hammer GitHub.
+    #[serde(default)]
+    pub next_check: Option<u64>,
+    /// Consecutive transient failures (rate limit, 5xx, network).
+    #[serde(default)]
+    pub failures: u32,
 }
 
 impl Persisted {

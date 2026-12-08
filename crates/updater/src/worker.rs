@@ -1,16 +1,27 @@
 //! The update loop the app runs on its `daily-update` thread, plus the
 //! one-shot operations the `daily update …` CLI uses when no app is running.
+//!
+//! Check pacing (persisted in `update-state.json`, so restarts do not hammer):
+//! - automatic checks run at most every [`CHECK_INTERVAL`] (+ jitter); a launch
+//!   within that window skips its check;
+//! - transient failures (403/429/5xx/network) back off exponentially from
+//!   [`CHECK_INTERVAL`] up to [`MAX_BACKOFF`], with jitter, never below the
+//!   server's `Retry-After`; they are never shown to the user as a failure;
+//! - a manual check (`daily update check`, "install") runs at once unless a
+//!   backoff is active.
 
-use crate::health::{self, Persisted};
+use crate::health::{self, Persisted, now_secs};
 use crate::install::{self, Config, Staged};
 use crate::{
-    CHECK_INTERVAL, GithubReleases, LocalDirSource, Release, UpdateSource, UpdateState, Version,
+    CHECK_INTERVAL, GithubReleases, LocalDirSource, Release, UpdateError, UpdateSource,
+    UpdateState, Version,
 };
 use daily_core::Result;
 use serde_json::json;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Requests to the update worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +35,30 @@ pub enum Action {
 /// How often a staged update re-checks for idleness when auto-restart is on.
 const IDLE_POLL: Duration = Duration::from_secs(60);
 
+/// Longest wait between checks after repeated transient failures.
+pub const MAX_BACKOFF: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Pseudo-random 0..1000 (no RNG crate needed for jitter).
+fn jitter_permille() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as u64);
+    (nanos ^ (u64::from(std::process::id()) << 7)).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1000
+}
+
+/// Delay before the next check: [`CHECK_INTERVAL`] after a success; after the
+/// n-th consecutive transient failure `CHECK_INTERVAL * 2^(n-1)` capped at
+/// [`MAX_BACKOFF`], never below `retry_after`. Plus up to 10 % jitter.
+pub fn next_delay(failures: u32, retry_after: Option<Duration>, jitter_permille: u64) -> Duration {
+    let exp = 1u32 << failures.saturating_sub(1).min(10);
+    let base = CHECK_INTERVAL
+        .saturating_mul(exp)
+        .min(MAX_BACKOFF)
+        .max(retry_after.unwrap_or_default())
+        .max(CHECK_INTERVAL);
+    base + Duration::from_secs(base.as_secs() / 10 * jitter_permille.min(999) / 1000)
+}
+
 pub struct Updater {
     pub cfg: Config,
     pub source: Box<dyn UpdateSource>,
@@ -32,7 +67,7 @@ pub struct Updater {
 
 impl Updater {
     /// `DAILY_UPDATE_DIR=<dir>` swaps GitHub for a local release directory
-    /// (e2e); otherwise the public GitHub Releases API.
+    /// (e2e); otherwise public GitHub Releases (web redirects, no API).
     pub fn from_env(data_dir: PathBuf) -> Self {
         let source: Box<dyn UpdateSource> = match std::env::var_os("DAILY_UPDATE_DIR") {
             Some(d) => Box::new(LocalDirSource::new(d)),
@@ -45,22 +80,67 @@ impl Updater {
         }
     }
 
-    /// A newer release, unless it is the version that was rolled back.
-    pub fn check(&self) -> Result<Option<Release>> {
-        let skip = Persisted::load(&self.cfg.data_dir).skip_version;
-        Ok(crate::check(self.source.as_ref(), &self.current)?
-            .filter(|r| skip.as_ref() != Some(&r.version)))
+    /// Seconds until an automatic check is allowed (0 = due now).
+    pub fn secs_until_due(&self) -> u64 {
+        Persisted::load(&self.cfg.data_dir)
+            .next_check
+            .map_or(0, |t| t.saturating_sub(now_secs()))
     }
 
-    pub fn stage(&self, release: &Release) -> Result<Staged> {
-        install::stage(&self.cfg, self.source.as_ref(), release)
+    /// Record a check's outcome in the persisted schedule.
+    fn record(&self, ok: bool, retry_after: Option<Duration>) {
+        let mut st = Persisted::load(&self.cfg.data_dir);
+        let now = now_secs();
+        st.last_check = Some(now);
+        st.failures = if ok { 0 } else { st.failures.saturating_add(1) };
+        let d = next_delay(st.failures, retry_after, jitter_permille());
+        st.next_check = Some(now + d.as_secs());
+        let _ = st.save(&self.cfg.data_dir);
+    }
+
+    /// A newer release, unless it is the version that was rolled back.
+    ///
+    /// `manual`: requested by the user/agent; runs now unless a failure
+    /// backoff is active. Automatic checks also respect the minimum interval.
+    /// A skipped check is a [`UpdateError::Transient`] naming the wait.
+    pub fn check(&self, manual: bool) -> Result<Option<Release>, UpdateError> {
+        let st = Persisted::load(&self.cfg.data_dir);
+        let wait = self.secs_until_due();
+        if wait > 0 && (!manual || st.failures > 0) {
+            return Err(UpdateError::Transient {
+                message: format!("next check in {wait} s"),
+                retry_after: Some(Duration::from_secs(wait)),
+            });
+        }
+        match crate::check(self.source.as_ref(), &self.current) {
+            Ok(r) => {
+                self.record(true, None);
+                Ok(r.filter(|r| st.skip_version.as_ref() != Some(&r.version)))
+            }
+            Err(e) => {
+                match &e {
+                    UpdateError::Transient { retry_after, .. } => self.record(false, *retry_after),
+                    UpdateError::Other(_) => self.record(true, None),
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Download, verify and stage. A transient download failure backs off.
+    pub fn stage(&self, release: &Release) -> Result<Staged, UpdateError> {
+        let r = install::stage(&self.cfg, self.source.as_ref(), release);
+        if let Err(UpdateError::Transient { retry_after, .. }) = &r {
+            self.record(false, *retry_after);
+        }
+        r
     }
 
     /// CLI install with no app running: check, stage and swap. No relaunch;
     /// the next launch is guarded by the crash-loop check.
     pub fn install_now(&self) -> Result<Option<Version>> {
         self.require_managed()?;
-        let Some(rel) = self.check()? else {
+        let Some(rel) = self.check(true)? else {
             return Ok(None);
         };
         let staged = self.stage(&rel)?;
@@ -102,16 +182,35 @@ impl Updater {
             "pending": st.pending,
             "skip_version": st.skip_version,
             "last_rollback": st.last_rollback,
+            "last_check": st.last_check,
+            "next_check_in_secs": self.secs_until_due(),
+            "check_failures": st.failures,
             "auto_restart": self.cfg.auto_restart,
             "signed_updates_required": self.cfg.pubkey.is_some(),
         })
     }
 
     /// Check; if newer and this build can update itself, download + verify +
-    /// stage it right away so a restart is instant.
-    fn refresh(&self, staged: &mut Option<Staged>, emit: &dyn Fn(UpdateState)) {
+    /// stage it right away so a restart is instant. Transient problems leave
+    /// the shown state as it was (`shown`) and only reschedule.
+    fn refresh(
+        &self,
+        manual: bool,
+        staged: &mut Option<Staged>,
+        shown: &UpdateState,
+        emit: &dyn Fn(UpdateState),
+    ) {
+        let quiet = |e: &UpdateError| {
+            if e.is_transient() {
+                emit(shown.clone());
+            } else {
+                emit(UpdateState::Failed {
+                    message: e.to_string(),
+                });
+            }
+        };
         emit(UpdateState::Checking);
-        let rel = match self.check() {
+        let rel = match self.check(manual) {
             Ok(Some(r)) => r,
             Ok(None) => {
                 *staged = None;
@@ -119,11 +218,7 @@ impl Updater {
                     checked: chrono::Utc::now().to_rfc3339(),
                 });
             }
-            Err(e) => {
-                return emit(UpdateState::Failed {
-                    message: e.to_string(),
-                });
-            }
+            Err(e) => return quiet(&e),
         };
         let version = rel.version.clone();
         if staged
@@ -143,9 +238,9 @@ impl Updater {
                 *staged = Some(s);
                 emit(UpdateState::Ready { version });
             }
-            Err(e) => emit(UpdateState::Failed {
-                message: e.to_string(),
-            }),
+            // A failed download still tells the user a version exists.
+            Err(e) if e.is_transient() => emit(UpdateState::Available { version }),
+            Err(e) => quiet(&e),
         }
     }
 
@@ -169,24 +264,32 @@ impl Updater {
         exit: &dyn Fn(),
     ) {
         let _ = health::mark_healthy(&self.cfg, &self.current);
+        // Remember the last state shown, so a transient error can restore it.
+        let shown = RefCell::new(UpdateState::Idle);
+        let emit = |s: UpdateState| {
+            if !matches!(s, UpdateState::Checking | UpdateState::Downloading { .. }) {
+                *shown.borrow_mut() = s.clone();
+            }
+            emit(s);
+        };
         let mut staged: Option<Staged> = None;
-        let mut next = Some(Action::Check);
-        let mut last_check = Instant::now();
+        // A launch within the check interval skips its check.
+        let mut next = (self.secs_until_due() == 0).then_some((Action::Check, false));
         loop {
             match next.take() {
-                Some(Action::Check) => {
-                    last_check = Instant::now();
-                    self.refresh(&mut staged, emit);
+                Some((Action::Check, manual)) => {
+                    let before = shown.borrow().clone();
+                    self.refresh(manual, &mut staged, &before, &emit);
                 }
-                Some(Action::Install) => {
+                Some((Action::Install, _)) => {
                     if !self.cfg.managed {
                         emit(UpdateState::Failed {
                             message: "this build is not an installed Daily.app".into(),
                         });
                     } else {
                         if staged.is_none() {
-                            last_check = Instant::now();
-                            self.refresh(&mut staged, emit);
+                            let before = shown.borrow().clone();
+                            self.refresh(true, &mut staged, &before, &emit);
                         }
                         if let Some(s) = staged.take() {
                             emit(UpdateState::Installing {
@@ -201,7 +304,7 @@ impl Updater {
                         }
                     }
                 }
-                Some(Action::Rollback) => match self.rollback() {
+                Some((Action::Rollback, _)) => match self.rollback() {
                     Ok((from, to)) => {
                         emit(UpdateState::RolledBack {
                             from: from.unwrap_or_else(|| self.current.clone()),
@@ -218,13 +321,18 @@ impl Updater {
                 None => {}
             }
             let auto = self.cfg.auto_restart && staged.is_some();
-            let wait = if auto { IDLE_POLL } else { CHECK_INTERVAL };
+            let until_due = Duration::from_secs(self.secs_until_due().max(60));
+            let wait = if auto {
+                IDLE_POLL.min(until_due)
+            } else {
+                until_due
+            };
             next = match rx.recv_timeout(wait) {
-                Ok(a) => Some(a),
+                Ok(a) => Some((a, true)),
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) if auto && idle() => Some(Action::Install),
-                Err(RecvTimeoutError::Timeout) if last_check.elapsed() >= CHECK_INTERVAL => {
-                    Some(Action::Check)
+                Err(RecvTimeoutError::Timeout) if auto && idle() => Some((Action::Install, false)),
+                Err(RecvTimeoutError::Timeout) if self.secs_until_due() == 0 => {
+                    Some((Action::Check, false))
                 }
                 Err(RecvTimeoutError::Timeout) => None,
             };
@@ -329,9 +437,9 @@ mod tests {
         assert_eq!(u.status()["previous"], "0.0.1");
         u.rollback().unwrap();
         // 0.0.2 was rolled back: no longer offered, but 0.0.3 is.
-        assert!(u.check().unwrap().is_none());
+        assert!(u.check(true).unwrap().is_none());
         make_release(&base.join("releases"), "0.0.3");
-        assert_eq!(u.check().unwrap().unwrap().version, v("0.0.3"));
+        assert_eq!(u.check(true).unwrap().unwrap().version, v("0.0.3"));
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -348,6 +456,110 @@ mod tests {
             seen.into_inner().unwrap().last(),
             Some(UpdateState::UpToDate { .. })
         ));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Answers like a rate-limited GitHub and counts the calls.
+    struct RateLimited(std::sync::atomic::AtomicU32);
+
+    impl UpdateSource for RateLimited {
+        fn latest(&self) -> Result<Option<Release>, UpdateError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(UpdateError::Transient {
+                message: "GitHub answered HTTP 429".into(),
+                retry_after: Some(Duration::from_secs(5 * 3600)),
+            })
+        }
+        fn download(
+            &self,
+            _: &Release,
+            _: &std::path::Path,
+        ) -> Result<crate::Downloaded, UpdateError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn backoff_grows_with_jitter_and_honours_retry_after() {
+        let m = CHECK_INTERVAL;
+        assert_eq!(next_delay(0, None, 0), m);
+        assert_eq!(next_delay(1, None, 0), m);
+        assert_eq!(next_delay(2, None, 0), m * 2);
+        assert_eq!(next_delay(3, None, 0), m * 4);
+        assert_eq!(next_delay(30, None, 0), MAX_BACKOFF);
+        assert_eq!(
+            next_delay(1, Some(Duration::from_secs(7200)), 0),
+            Duration::from_secs(7200)
+        );
+        // Retry-After below the minimum interval does not shorten it.
+        assert_eq!(next_delay(1, Some(Duration::from_secs(5)), 0), m);
+        let j = next_delay(0, None, 999);
+        assert!(j > m && j <= m + m / 10);
+    }
+
+    #[test]
+    fn rate_limit_is_quiet_and_persisted_across_restarts() {
+        let base = tmpdir("ratelimit");
+        let calls = std::sync::Arc::new(RateLimited(Default::default()));
+        struct Shared(std::sync::Arc<RateLimited>);
+        impl UpdateSource for Shared {
+            fn latest(&self) -> Result<Option<Release>, UpdateError> {
+                self.0.latest()
+            }
+            fn download(
+                &self,
+                r: &Release,
+                d: &std::path::Path,
+            ) -> Result<crate::Downloaded, UpdateError> {
+                self.0.download(r, d)
+            }
+        }
+        let mk = || Updater {
+            cfg: config(&base),
+            source: Box::new(Shared(calls.clone())),
+            current: v("0.0.1"),
+        };
+        let seen = Mutex::new(Vec::new());
+        let (tx, rx) = channel();
+        drop(tx);
+        mk().run(&rx, &|s| seen.lock().unwrap().push(s), &|| false, &|| {});
+        // Never shown as a failure: back to the state before the check.
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen, vec![UpdateState::Checking, UpdateState::Idle]);
+        let st = Persisted::load(&config(&base).data_dir);
+        assert_eq!(st.failures, 1);
+        // Retry-After (5 h) wins over the 30 min interval.
+        assert!(mk().secs_until_due() >= 5 * 3600);
+
+        // A restart within the window does not check again, nor does a
+        // manual check while backing off.
+        let (tx, rx) = channel();
+        drop(tx);
+        mk().run(&rx, &|_| {}, &|| false, &|| {});
+        let manual = mk().check(true).unwrap_err();
+        assert!(manual.is_transient(), "{manual}");
+        assert_eq!(calls.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn recent_success_skips_launch_check_but_not_manual() {
+        let base = tmpdir("recent");
+        let u = updater(&base, "0.0.1");
+        make_release(&base.join("releases"), "0.0.2");
+        assert!(u.check(false).unwrap().is_some());
+        assert!(u.secs_until_due() >= CHECK_INTERVAL.as_secs());
+        // Automatic: skipped (transient, quiet). Manual: runs.
+        assert!(u.check(false).unwrap_err().is_transient());
+        assert!(u.check(true).unwrap().is_some());
+        let seen = Mutex::new(Vec::new());
+        let (tx, rx) = channel();
+        drop(tx);
+        u.run(&rx, &|s| seen.lock().unwrap().push(s), &|| false, &|| {});
+        assert!(
+            seen.into_inner().unwrap().is_empty(),
+            "launch check must be skipped"
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 }
