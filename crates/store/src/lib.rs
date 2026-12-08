@@ -1,28 +1,45 @@
 //! Local cache: SQLite in WAL mode under `~/Library/Application Support/Daily/`.
 //!
 //! The store is the UI's first source of truth: at startup the app calls
-//! [`Store::load_snapshot`] (one read transaction, a few ms) so the first frame
-//! shows cached data. Background workers write fresh data here *before*
-//! emitting a `SyncEvent`, so a crash never loses what the UI showed.
+//! [`Store::load_snapshot`] (one read transaction, < 5 ms even with 5k mail
+//! and 2k events, see the timed test) so the first frame shows cached data.
+//! Background workers write fresh data here *before* emitting a `SyncEvent`,
+//! so a crash never loses what the UI showed.
 //!
-//! Items are stored as JSON documents keyed by id: schema changes to domain
-//! types do not need SQL migrations, and loading is one sequential scan.
+//! Layout: one `items` table holds every collection as JSON documents keyed by
+//! `(kind, id)`, plus typed columns for what queries need: `ts` (main time:
+//! received / start / updated / created), `ts_end` (event end), `hot`
+//! (needs attention: mail needing reply or flagged, review-requested PRs).
+//! Domain changes need no SQL migration; query needs do (append to
+//! [`MIGRATIONS`], never edit an old entry).
+//!
+//! The snapshot is *bounded* ([`Limits`]): newest mail plus every hot mail,
+//! events around today, all PRs/issues. Full lists page through
+//! [`Store::mail_page`] / [`Store::events_between`].
+//!
 //! Use one `Store` per thread (rusqlite connections are not `Sync`); WAL lets
-//! readers and the writer run concurrently.
+//! readers and the writer run concurrently. Writers in the same process can
+//! share a [`Changes`] hub so listeners learn what changed after each commit.
 
+use chrono::{DateTime, Duration as Dur, Utc};
 use daily_core::{
-    Brief, CalendarEvent, Error, Insight, Issue, ItemRef, MailItem, PullRequest, Result, Snapshot,
-    SourceKind, SourceStatus,
+    Brief, CalendarEvent, Error, Insight, Issue, ItemRef, MailItem, PrRole, PullRequest, Result,
+    Snapshot, SourceKind, SourceStatus, Window,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
-const MIGRATIONS: &[&str] = &[
-    // v1
+/// Schema migrations, applied in order inside one transaction each.
+pub const MIGRATIONS: &[&str] = &[
+    // v1: documents + kv + source status
     "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS items (
          kind TEXT NOT NULL,
@@ -33,32 +50,19 @@ const MIGRATIONS: &[&str] = &[
      ) WITHOUT ROWID;
      CREATE INDEX IF NOT EXISTS items_kind_sort ON items(kind, sort_key DESC);
      CREATE TABLE IF NOT EXISTS sources (kind TEXT PRIMARY KEY, json TEXT NOT NULL);",
+    // v2: typed query columns + indexes for the bounded snapshot and paging
+    "ALTER TABLE items ADD COLUMN ts INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE items ADD COLUMN ts_end INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE items ADD COLUMN hot INTEGER NOT NULL DEFAULT 0;
+     UPDATE items SET ts = abs(sort_key), ts_end = abs(sort_key);
+     DROP INDEX IF EXISTS items_kind_sort;
+     CREATE INDEX items_kind_ts ON items(kind, ts);
+     CREATE INDEX items_kind_end ON items(kind, ts_end);
+     CREATE INDEX items_hot ON items(kind, ts) WHERE hot = 1;",
 ];
 
 const KEY_SETUP: &str = "setup_complete";
 const KEY_BRIEF: &str = "brief";
-
-/// Collections stored in the `items` table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Collection {
-    Mail,
-    Events,
-    PullRequests,
-    Issues,
-    Insights,
-}
-
-impl Collection {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Mail => "mail",
-            Self::Events => "event",
-            Self::PullRequests => "pr",
-            Self::Issues => "issue",
-            Self::Insights => "insight",
-        }
-    }
-}
 
 fn st(e: rusqlite::Error) -> Error {
     Error::Storage(e.to_string())
@@ -80,8 +84,209 @@ pub fn data_dir() -> PathBuf {
     home.join("Library/Application Support/Daily")
 }
 
+// ---------------------------------------------------------------------------
+// Collections and the per-type row mapping
+// ---------------------------------------------------------------------------
+
+/// Collections stored in the `items` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Collection {
+    Mail,
+    Events,
+    PullRequests,
+    Issues,
+    Insights,
+}
+
+impl Collection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mail => "mail",
+            Self::Events => "event",
+            Self::PullRequests => "pr",
+            Self::Issues => "issue",
+            Self::Insights => "insight",
+        }
+    }
+}
+
+/// How a domain type maps onto an `items` row.
+pub trait Item: Serialize + DeserializeOwned {
+    const COLLECTION: Collection;
+    fn key(&self) -> Cow<'_, str>;
+    /// Main timestamp (unix seconds).
+    fn ts(&self) -> i64;
+    fn ts_end(&self) -> i64 {
+        self.ts()
+    }
+    /// Needs attention: always included in the snapshot.
+    fn hot(&self) -> bool {
+        false
+    }
+    /// Legacy v1 ordering column (kept filled for old readers).
+    fn sort_key(&self) -> i64 {
+        self.ts()
+    }
+}
+
+impl Item for MailItem {
+    const COLLECTION: Collection = Collection::Mail;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+    fn ts(&self) -> i64 {
+        self.received.timestamp()
+    }
+    fn hot(&self) -> bool {
+        self.needs_reply || self.flagged
+    }
+}
+
+impl Item for CalendarEvent {
+    const COLLECTION: Collection = Collection::Events;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+    fn ts(&self) -> i64 {
+        self.start.timestamp()
+    }
+    fn ts_end(&self) -> i64 {
+        self.end.timestamp()
+    }
+    fn sort_key(&self) -> i64 {
+        -self.start.timestamp()
+    }
+}
+
+impl Item for PullRequest {
+    const COLLECTION: Collection = Collection::PullRequests;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+    fn ts(&self) -> i64 {
+        self.updated.timestamp()
+    }
+    fn hot(&self) -> bool {
+        self.role == PrRole::ReviewRequested
+    }
+}
+
+impl Item for Issue {
+    const COLLECTION: Collection = Collection::Issues;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.id)
+    }
+    fn ts(&self) -> i64 {
+        self.updated.timestamp()
+    }
+}
+
+/// Insights are keyed by the JSON of the item they describe.
+pub fn insight_key(item: &ItemRef) -> String {
+    serde_json::to_string(item).unwrap_or_default()
+}
+
+impl Item for Insight {
+    const COLLECTION: Collection = Collection::Insights;
+    fn key(&self) -> Cow<'_, str> {
+        Cow::Owned(insight_key(&self.item))
+    }
+    fn ts(&self) -> i64 {
+        self.created.timestamp()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Change notifications
+// ---------------------------------------------------------------------------
+
+/// What changed, sent after the write committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Change {
+    /// A collection was written (`count` rows upserted/replaced, or deleted).
+    Items {
+        collection: Collection,
+        count: usize,
+    },
+    Brief,
+    Sources,
+    Setup,
+}
+
+/// In-process fan-out of [`Change`]s. Clone it into every `Store` that should
+/// report (`Store::with_changes`); listeners call [`Changes::subscribe`].
+/// Dropped receivers are pruned on the next notification.
+#[derive(Clone, Default)]
+pub struct Changes(Arc<Mutex<Vec<Sender<Change>>>>);
+
+impl Changes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn subscribe(&self) -> Receiver<Change> {
+        let (tx, rx) = channel();
+        if let Ok(mut v) = self.0.lock() {
+            v.push(tx);
+        }
+        rx
+    }
+
+    pub fn notify(&self, c: Change) {
+        if let Ok(mut v) = self.0.lock() {
+            v.retain(|tx| tx.send(c).is_ok());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot bounds
+// ---------------------------------------------------------------------------
+
+/// How much the first frame loads. Everything else is paged on demand.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Newest mail, regardless of state.
+    pub mail_recent: usize,
+    /// Older hot mail (needs reply / flagged) on top of `mail_recent`.
+    pub mail_hot: usize,
+    /// Events overlapping `[now - events_back, now + events_ahead)`.
+    pub events_back: Dur,
+    pub events_ahead: Dur,
+    pub events_max: usize,
+    pub pull_requests_max: usize,
+    pub issues_max: usize,
+    pub insights_max: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            mail_recent: 200,
+            mail_hot: 200,
+            events_back: Dur::days(1),
+            events_ahead: Dur::days(14),
+            events_max: 500,
+            pull_requests_max: 300,
+            issues_max: 300,
+            insights_max: 500,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Store
+// ---------------------------------------------------------------------------
+
 pub struct Store {
     conn: Connection,
+    changes: Option<Changes>,
+}
+
+fn decode<T: DeserializeOwned>(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<T>> {
+    // Borrow the text straight from SQLite: no per-row String allocation.
+    let s = r.get_ref(0)?.as_str()?;
+    Ok(serde_json::from_str(s).map_err(Error::from))
 }
 
 impl Store {
@@ -104,6 +309,12 @@ impl Store {
         Self::init(Connection::open_in_memory().map_err(st)?, false)
     }
 
+    /// Report every committed write to `changes`.
+    pub fn with_changes(mut self, changes: Changes) -> Self {
+        self.changes = Some(changes);
+        self
+    }
+
     fn init(conn: Connection, wal: bool) -> Result<Self> {
         if wal {
             conn.pragma_update(None, "journal_mode", "WAL")
@@ -111,9 +322,17 @@ impl Store {
         }
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(st)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(st)?;
+        conn.pragma_update(None, "cache_size", -8000) // ~8 MB page cache
+            .map_err(st)?;
         conn.busy_timeout(std::time::Duration::from_secs(2))
             .map_err(st)?;
-        let mut store = Self { conn };
+        conn.set_prepared_statement_cache_capacity(32);
+        let mut store = Self {
+            conn,
+            changes: None,
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -123,6 +342,11 @@ impl Store {
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(st)?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::Storage(format!(
+                "database schema v{version} is newer than this build (v{SCHEMA_VERSION})"
+            )));
+        }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             let tx = self.conn.transaction().map_err(st)?;
             tx.execute_batch(sql).map_err(st)?;
@@ -139,21 +363,30 @@ impl Store {
             .map_err(st)
     }
 
+    fn notify(&self, c: Change) {
+        if let Some(ch) = &self.changes {
+            ch.notify(c);
+        }
+    }
+
     // -- key/value ---------------------------------------------------------
 
     pub fn get_kv(&self, key: &str) -> Result<Option<String>> {
         self.conn
-            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+            .prepare_cached("SELECT value FROM kv WHERE key = ?1")
+            .map_err(st)?
+            .query_row([key], |r| r.get(0))
             .optional()
             .map_err(st)
     }
 
     pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT INTO kv(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
             )
+            .map_err(st)?
+            .execute(params![key, value])
             .map(|_| ())
             .map_err(st)
     }
@@ -163,110 +396,136 @@ impl Store {
     }
 
     pub fn set_setup_complete(&self, done: bool) -> Result<()> {
-        self.set_kv(KEY_SETUP, if done { "1" } else { "0" })
+        self.set_kv(KEY_SETUP, if done { "1" } else { "0" })?;
+        self.notify(Change::Setup);
+        Ok(())
     }
 
-    // -- items -------------------------------------------------------------
+    // -- batched writes ------------------------------------------------------
+
+    fn write_rows<T: Item>(tx: &Transaction<'_>, items: &[T]) -> Result<()> {
+        let mut ins = tx
+            .prepare_cached(
+                "INSERT INTO items(kind, id, sort_key, json, ts, ts_end, hot) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(kind, id) DO UPDATE SET sort_key = excluded.sort_key, json = excluded.json,
+                     ts = excluded.ts, ts_end = excluded.ts_end, hot = excluded.hot",
+            )
+            .map_err(st)?;
+        let kind = T::COLLECTION.as_str();
+        let mut buf = Vec::with_capacity(512);
+        for it in items {
+            buf.clear();
+            serde_json::to_writer(&mut buf, it)?;
+            // serde_json only emits UTF-8.
+            let json = std::str::from_utf8(&buf).map_err(|e| Error::Parse(e.to_string()))?;
+            ins.execute(params![
+                kind,
+                it.key(),
+                it.sort_key(),
+                json,
+                it.ts(),
+                it.ts_end(),
+                it.hot()
+            ])
+            .map_err(st)?;
+        }
+        Ok(())
+    }
+
+    /// Insert or update a batch in one transaction (incremental sync).
+    pub fn upsert<T: Item>(&mut self, items: &[T]) -> Result<()> {
+        let tx = self.conn.transaction().map_err(st)?;
+        Self::write_rows(&tx, items)?;
+        tx.commit().map_err(st)?;
+        self.notify(Change::Items {
+            collection: T::COLLECTION,
+            count: items.len(),
+        });
+        Ok(())
+    }
 
     /// Replace a whole collection atomically (a full sync result).
-    fn replace<T: Serialize>(
-        &mut self,
-        c: Collection,
-        items: &[T],
-        id: impl Fn(&T) -> &str,
-        sort: impl Fn(&T) -> i64,
-    ) -> Result<()> {
+    pub fn replace<T: Item>(&mut self, items: &[T]) -> Result<()> {
         let tx = self.conn.transaction().map_err(st)?;
-        tx.execute("DELETE FROM items WHERE kind = ?1", [c.as_str()])
+        tx.prepare_cached("DELETE FROM items WHERE kind = ?1")
+            .map_err(st)?
+            .execute([T::COLLECTION.as_str()])
             .map_err(st)?;
+        Self::write_rows(&tx, items)?;
+        tx.commit().map_err(st)?;
+        self.notify(Change::Items {
+            collection: T::COLLECTION,
+            count: items.len(),
+        });
+        Ok(())
+    }
+
+    /// Delete rows by id in one transaction.
+    pub fn delete(&mut self, c: Collection, ids: &[&str]) -> Result<usize> {
+        let tx = self.conn.transaction().map_err(st)?;
+        let mut n = 0;
         {
-            let mut ins = tx
-                .prepare_cached("INSERT OR REPLACE INTO items(kind, id, sort_key, json) VALUES (?1, ?2, ?3, ?4)")
+            let mut del = tx
+                .prepare_cached("DELETE FROM items WHERE kind = ?1 AND id = ?2")
                 .map_err(st)?;
-            for it in items {
-                let json = serde_json::to_string(it)?;
-                ins.execute(params![c.as_str(), id(it), sort(it), json])
-                    .map_err(st)?;
+            for id in ids {
+                n += del.execute(params![c.as_str(), id]).map_err(st)?;
             }
         }
-        tx.commit().map_err(st)
+        tx.commit().map_err(st)?;
+        self.notify(Change::Items {
+            collection: c,
+            count: n,
+        });
+        Ok(n)
     }
 
-    fn load<T: DeserializeOwned>(&self, c: Collection) -> Result<Vec<T>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT json FROM items WHERE kind = ?1 ORDER BY sort_key DESC")
-            .map_err(st)?;
-        let rows = stmt
-            .query_map([c.as_str()], |r| r.get::<_, String>(0))
-            .map_err(st)?;
-        let mut out = Vec::new();
-        for json in rows {
-            out.push(serde_json::from_str(&json.map_err(st)?)?);
-        }
-        Ok(out)
+    pub fn count(&self, c: Collection) -> Result<usize> {
+        self.conn
+            .prepare_cached("SELECT count(*) FROM items WHERE kind = ?1")
+            .map_err(st)?
+            .query_row([c.as_str()], |r| r.get::<_, i64>(0))
+            .map(|n| n as usize)
+            .map_err(st)
     }
+
+    // Stable names used by the app and source branches (full-sync semantics,
+    // except insights which accumulate).
 
     pub fn put_mail(&mut self, v: &[MailItem]) -> Result<()> {
-        self.replace(Collection::Mail, v, |m| &m.id, |m| m.received.timestamp())
+        self.replace(v)
     }
 
-    /// Events sort ascending by start: stored with a negated key.
     pub fn put_events(&mut self, v: &[CalendarEvent]) -> Result<()> {
-        self.replace(Collection::Events, v, |e| &e.id, |e| -e.start.timestamp())
+        self.replace(v)
     }
 
     pub fn put_pull_requests(&mut self, v: &[PullRequest]) -> Result<()> {
-        self.replace(
-            Collection::PullRequests,
-            v,
-            |p| &p.id,
-            |p| p.updated.timestamp(),
-        )
+        self.replace(v)
     }
 
     pub fn put_issues(&mut self, v: &[Issue]) -> Result<()> {
-        self.replace(Collection::Issues, v, |i| &i.id, |i| i.updated.timestamp())
+        self.replace(v)
     }
 
-    /// Upsert insights (they accumulate; they are not a full sync result).
     pub fn put_insights(&mut self, v: &[Insight]) -> Result<()> {
-        let tx = self.conn.transaction().map_err(st)?;
-        {
-            let mut ins = tx
-                .prepare_cached("INSERT OR REPLACE INTO items(kind, id, sort_key, json) VALUES (?1, ?2, ?3, ?4)")
-                .map_err(st)?;
-            for i in v {
-                let key = serde_json::to_string(&i.item)?;
-                ins.execute(params![
-                    Collection::Insights.as_str(),
-                    key,
-                    i.created.timestamp(),
-                    serde_json::to_string(i)?
-                ])
-                .map_err(st)?;
-            }
-        }
-        tx.commit().map_err(st)
+        self.upsert(v)
     }
 
     pub fn insight(&self, item: &ItemRef) -> Result<Option<Insight>> {
-        let key = serde_json::to_string(item)?;
-        let json: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT json FROM items WHERE kind = ?1 AND id = ?2",
-                params![Collection::Insights.as_str(), key],
-                |r| r.get(0),
-            )
+        self.conn
+            .prepare_cached("SELECT json FROM items WHERE kind = 'insight' AND id = ?1")
+            .map_err(st)?
+            .query_row([insight_key(item)], decode)
             .optional()
-            .map_err(st)?;
-        json.map(|j| serde_json::from_str(&j).map_err(Error::from))
+            .map_err(st)?
             .transpose()
     }
 
     pub fn put_brief(&self, b: &Brief) -> Result<()> {
-        self.set_kv(KEY_BRIEF, &serde_json::to_string(b)?)
+        self.set_kv(KEY_BRIEF, &serde_json::to_string(b)?)?;
+        self.notify(Change::Brief);
+        Ok(())
     }
 
     pub fn brief(&self) -> Result<Option<Brief>> {
@@ -279,12 +538,14 @@ impl Store {
 
     pub fn put_source_status(&self, s: &SourceStatus) -> Result<()> {
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT INTO sources(kind, json) VALUES (?1, ?2) ON CONFLICT(kind) DO UPDATE SET json = excluded.json",
-                params![s.kind.as_str(), serde_json::to_string(s)?],
             )
-            .map(|_| ())
-            .map_err(st)
+            .map_err(st)?
+            .execute(params![s.kind.as_str(), serde_json::to_string(s)?])
+            .map_err(st)?;
+        self.notify(Change::Sources);
+        Ok(())
     }
 
     /// Status for every known source (missing ones are `Off`).
@@ -297,9 +558,9 @@ impl Store {
             .conn
             .prepare_cached("SELECT json FROM sources")
             .map_err(st)?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(st)?;
-        for json in rows {
-            let s: SourceStatus = serde_json::from_str(&json.map_err(st)?)?;
+        let rows = stmt.query_map([], decode::<SourceStatus>).map_err(st)?;
+        for s in rows {
+            let s = s.map_err(st)??;
             if let Some(slot) = out.iter_mut().find(|x| x.kind == s.kind) {
                 *slot = s;
             }
@@ -307,19 +568,121 @@ impl Store {
         Ok(out)
     }
 
-    // -- instant load ------------------------------------------------------
+    // -- reads ---------------------------------------------------------------
+
+    fn query<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        p: impl rusqlite::Params,
+        cap: usize,
+    ) -> Result<Vec<T>> {
+        let mut stmt = self.conn.prepare_cached(sql).map_err(st)?;
+        let mut out = Vec::with_capacity(cap.min(1024));
+        for r in stmt.query_map(p, decode::<T>).map_err(st)? {
+            out.push(r.map_err(st)??);
+        }
+        Ok(out)
+    }
+
+    /// Mail newest first, strictly older than `before` (None = from newest).
+    pub fn mail_page(&self, before: Option<DateTime<Utc>>, limit: usize) -> Result<Vec<MailItem>> {
+        self.query(
+            "SELECT json FROM items WHERE kind = 'mail' AND ts < ?1 ORDER BY ts DESC LIMIT ?2",
+            params![before.map_or(i64::MAX, |t| t.timestamp()), limit as i64],
+            limit,
+        )
+    }
+
+    /// Events overlapping `w`, ascending by start.
+    pub fn events_between(&self, w: Window, limit: usize) -> Result<Vec<CalendarEvent>> {
+        self.query(
+            "SELECT json FROM items WHERE kind = 'event' AND ts_end > ?1 AND ts < ?2 ORDER BY ts ASC LIMIT ?3",
+            params![w.from.timestamp(), w.to.timestamp(), limit as i64],
+            limit,
+        )
+    }
+
+    fn snapshot_mail(&self, l: &Limits) -> Result<Vec<MailItem>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT json, id, ts FROM items WHERE kind = 'mail' ORDER BY ts DESC LIMIT ?1",
+            )
+            .map_err(st)?;
+        let mut out: Vec<MailItem> = Vec::with_capacity(l.mail_recent + 16);
+        let mut seen: HashSet<String> = HashSet::with_capacity(l.mail_recent);
+        let mut cutoff = i64::MAX;
+        let mut rows = stmt.query([l.mail_recent as i64]).map_err(st)?;
+        while let Some(r) = rows.next().map_err(st)? {
+            out.push(decode(r).map_err(st)??);
+            seen.insert(r.get(1).map_err(st)?);
+            cutoff = r.get(2).map_err(st)?;
+        }
+        if out.len() < l.mail_recent {
+            return Ok(out); // everything is already loaded
+        }
+        let mut hot = self
+            .conn
+            .prepare_cached(
+                "SELECT json, id FROM items WHERE kind = 'mail' AND hot = 1 AND ts <= ?1 ORDER BY ts DESC LIMIT ?2",
+            )
+            .map_err(st)?;
+        let mut rows = hot
+            .query(params![cutoff, (l.mail_hot + seen.len()) as i64])
+            .map_err(st)?;
+        let mut added = 0;
+        while let Some(r) = rows.next().map_err(st)? {
+            let id = r
+                .get_ref(1)
+                .map_err(st)?
+                .as_str()
+                .map_err(|e| Error::Storage(e.to_string()))?;
+            if seen.contains(id) {
+                continue;
+            }
+            out.push(decode(r).map_err(st)??);
+            added += 1;
+            if added == l.mail_hot {
+                break;
+            }
+        }
+        Ok(out)
+    }
 
     /// Everything the first frame needs, in one read transaction.
     pub fn load_snapshot(&self) -> Result<Snapshot> {
+        self.load_snapshot_at(Utc::now(), &Limits::default())
+    }
+
+    /// [`Store::load_snapshot`] with an explicit clock and bounds.
+    pub fn load_snapshot_at(&self, now: DateTime<Utc>, l: &Limits) -> Result<Snapshot> {
         self.conn.execute_batch("BEGIN DEFERRED").map_err(st)?;
         let result = (|| {
             Ok(Snapshot {
                 setup_complete: self.setup_complete()?,
-                mail: self.load(Collection::Mail)?,
-                events: self.load(Collection::Events)?,
-                pull_requests: self.load(Collection::PullRequests)?,
-                issues: self.load(Collection::Issues)?,
-                insights: self.load(Collection::Insights)?,
+                mail: self.snapshot_mail(l)?,
+                events: self.events_between(
+                    Window {
+                        from: now - l.events_back,
+                        to: now + l.events_ahead,
+                    },
+                    l.events_max,
+                )?,
+                pull_requests: self.query(
+                    "SELECT json FROM items WHERE kind = 'pr' ORDER BY ts DESC LIMIT ?1",
+                    [l.pull_requests_max as i64],
+                    64,
+                )?,
+                issues: self.query(
+                    "SELECT json FROM items WHERE kind = 'issue' ORDER BY ts DESC LIMIT ?1",
+                    [l.issues_max as i64],
+                    64,
+                )?,
+                insights: self.query(
+                    "SELECT json FROM items WHERE kind = 'insight' ORDER BY ts DESC LIMIT ?1",
+                    [l.insights_max as i64],
+                    64,
+                )?,
                 brief: self.brief()?,
                 sources: self.source_statuses()?,
             })
@@ -349,7 +712,13 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daily_core::{SourceState, fixtures};
+    use daily_core::{Attendance, Priority, SourceState, fixtures};
+    use std::time::Instant;
+
+    fn fx_snapshot(s: &Store) -> Snapshot {
+        s.load_snapshot_at(fixtures::now(), &Limits::default())
+            .unwrap()
+    }
 
     #[test]
     fn empty_store_is_first_run() {
@@ -367,12 +736,11 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         let fx = fixtures::snapshot();
         s.save_snapshot(&fx).unwrap();
-        let back = s.load_snapshot().unwrap();
+        let back = fx_snapshot(&s);
         assert!(back.setup_complete);
         assert_eq!(back.mail.len(), fx.mail.len());
-        // newest mail first
         assert!(back.mail.windows(2).all(|w| w[0].received >= w[1].received));
-        // events ascending by start
+        assert_eq!(back.events.len(), fx.events.len());
         assert!(back.events.windows(2).all(|w| w[0].start <= w[1].start));
         assert_eq!(back.pull_requests.len(), fx.pull_requests.len());
         assert_eq!(back.issues, fx.issues);
@@ -382,11 +750,181 @@ mod tests {
     }
 
     #[test]
-    fn replace_is_a_full_sync() {
+    fn replace_is_a_full_sync_and_upsert_is_incremental() {
         let mut s = Store::open_in_memory().unwrap();
+        let mail = fixtures::mail();
+        s.put_mail(&mail).unwrap();
+        s.put_mail(&mail[..1]).unwrap();
+        assert_eq!(s.count(Collection::Mail).unwrap(), 1);
+
+        let mut changed = mail[0].clone();
+        changed.subject = "Ändrat".into();
+        s.upsert(&[changed, mail[1].clone()]).unwrap();
+        assert_eq!(s.count(Collection::Mail).unwrap(), 2);
+        let page = s.mail_page(None, 10).unwrap();
+        assert!(page.iter().any(|m| m.subject == "Ändrat"));
+
+        assert_eq!(
+            s.delete(Collection::Mail, &[&mail[1].id, "nope"]).unwrap(),
+            1
+        );
+        assert_eq!(s.count(Collection::Mail).unwrap(), 1);
+    }
+
+    #[test]
+    fn migrates_v1_database_in_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let m = &fixtures::mail()[0];
+        conn.execute(
+            "INSERT INTO items(kind, id, sort_key, json) VALUES ('mail', ?1, ?2, ?3)",
+            params![
+                m.id,
+                m.received.timestamp(),
+                serde_json::to_string(m).unwrap()
+            ],
+        )
+        .unwrap();
+        let s = Store::init(conn, false).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let page = s.mail_page(None, 10).unwrap();
+        assert_eq!(page.len(), 1);
+        // ts was backfilled from sort_key, so time-based paging works.
+        assert!(s.mail_page(Some(m.received), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert!(Store::init(conn, false).is_err());
+    }
+
+    #[test]
+    fn changes_are_broadcast_after_commit() {
+        let hub = Changes::new();
+        let rx = hub.subscribe();
+        let dropped = hub.subscribe();
+        drop(dropped);
+        let mut s = Store::open_in_memory().unwrap().with_changes(hub.clone());
         s.put_mail(&fixtures::mail()).unwrap();
-        s.put_mail(&fixtures::mail()[..1]).unwrap();
-        assert_eq!(s.load_snapshot().unwrap().mail.len(), 1);
+        s.put_brief(&fixtures::brief()).unwrap();
+        s.set_setup_complete(true).unwrap();
+        let got: Vec<Change> = rx.try_iter().collect();
+        assert_eq!(
+            got,
+            vec![
+                Change::Items {
+                    collection: Collection::Mail,
+                    count: fixtures::mail().len()
+                },
+                Change::Brief,
+                Change::Setup
+            ]
+        );
+        assert_eq!(hub.0.lock().unwrap().len(), 1, "dropped receiver pruned");
+    }
+
+    fn big_store(n_mail: usize, n_events: usize) -> Store {
+        let mut s = Store::open_in_memory().unwrap();
+        let now = fixtures::now();
+        let base = fixtures::mail()[0].clone();
+        let mail: Vec<MailItem> = (0..n_mail)
+            .map(|i| MailItem {
+                id: format!("m{i}"),
+                subject: format!("Ämne {i}"),
+                received: now - Dur::minutes(i as i64 * 7),
+                // Every 50th mail needs a reply, spread over the whole history.
+                needs_reply: i % 50 == 0,
+                ..base.clone()
+            })
+            .collect();
+        let events: Vec<CalendarEvent> = (0..n_events)
+            .map(|i| {
+                let start = now - Dur::days(180) + Dur::hours(i as i64 * 4);
+                CalendarEvent {
+                    id: format!("e{i}"),
+                    calendar: "Arbete".into(),
+                    title: format!("Möte {i}"),
+                    start,
+                    end: start + Dur::minutes(45),
+                    all_day: false,
+                    location: None,
+                    video_url: None,
+                    attendance: Attendance::Accepted,
+                }
+            })
+            .collect();
+        let insights: Vec<Insight> = (0..300)
+            .map(|i| Insight {
+                item: ItemRef::Mail(format!("m{i}")),
+                priority: Priority::Normal,
+                why: "Varför".into(),
+                draft: None,
+                created: now,
+            })
+            .collect();
+        s.put_mail(&mail).unwrap();
+        s.put_events(&events).unwrap();
+        s.put_pull_requests(&fixtures::pull_requests()).unwrap();
+        s.put_issues(&fixtures::issues()).unwrap();
+        s.put_insights(&insights).unwrap();
+        s.put_brief(&fixtures::brief()).unwrap();
+        s.set_setup_complete(true).unwrap();
+        s
+    }
+
+    #[test]
+    fn bounded_snapshot_keeps_newest_and_all_hot_mail() {
+        let s = big_store(5_000, 2_000);
+        let l = Limits::default();
+        let snap = s.load_snapshot_at(fixtures::now(), &l).unwrap();
+        let hot_total = 5_000 / 50;
+        let hot_in_recent = l.mail_recent.div_ceil(50);
+        assert_eq!(snap.mail.len(), l.mail_recent + hot_total - hot_in_recent);
+        assert!(snap.mail.windows(2).all(|w| w[0].received >= w[1].received));
+        assert_eq!(
+            snap.mail.iter().filter(|m| m.needs_reply).count(),
+            hot_total
+        );
+        // Events: only the window around "now", ascending.
+        let from = fixtures::now() - l.events_back;
+        let to = fixtures::now() + l.events_ahead;
+        assert!(!snap.events.is_empty());
+        assert!(snap.events.iter().all(|e| e.end > from && e.start < to));
+        assert!(snap.events.windows(2).all(|w| w[0].start <= w[1].start));
+        // Paging reaches the rest.
+        let last = snap.mail[l.mail_recent - 1].received;
+        let next = s.mail_page(Some(last), 50).unwrap();
+        assert_eq!(next.len(), 50);
+        assert!(next[0].received < last);
+    }
+
+    /// Budget: the instant-load path must stay under 5 ms with 5k mail +
+    /// 2k events (median of several runs; the debug profile builds this crate
+    /// optimised, see the workspace Cargo.toml).
+    #[test]
+    fn snapshot_under_5ms_with_5k_mail_and_2k_events() {
+        let s = big_store(5_000, 2_000);
+        let _ = s
+            .load_snapshot_at(fixtures::now(), &Limits::default())
+            .unwrap(); // warm statement cache
+        let mut runs: Vec<f64> = (0..9)
+            .map(|_| {
+                let t = Instant::now();
+                let snap = s
+                    .load_snapshot_at(fixtures::now(), &Limits::default())
+                    .unwrap();
+                assert!(!snap.mail.is_empty());
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        runs.sort_by(f64::total_cmp);
+        let median = runs[runs.len() / 2];
+        eprintln!("snapshot: median {median:.2} ms, min {:.2} ms", runs[0]);
+        assert!(median < 5.0, "snapshot took {median:.2} ms (budget 5 ms)");
     }
 
     #[test]

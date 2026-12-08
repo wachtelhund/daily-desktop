@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 daily-core.workspace = true
 chrono.workspace = true
+rusqlite.workspace = true
+mail-parser = { version = "1", default-features = false }
 
 [lints]
 workspace = true

@@ -72,36 +72,72 @@ All trait methods are **blocking** and are called only from worker threads.
 
 ```
 main thread (iced event loop, UI only)
-  boot(): Store::open + load_snapshot  -> first frame already has cached data
-          runtime::start()             -> spawns the threads below (spawns only, ~0 ms)
+  main(): startup::begin, startup::prewarm  -> helper threads start at t=0:
+            daily-fonts     font database (cosmic-text system font scan + bundled fonts)
+            daily-snapshot  Store::open + load_snapshot
+  boot(): joins daily-snapshot (already done), runtime::start() (spawns only)
+  first redraw -> startup::first_frame() releases every worker below
 
-daily-sync      owns its own Store; loop { sync enabled sources; persist; emit SyncEvent;
-                wait SYNC_INTERVAL (5 min) or a SyncRequest }
-daily-update    sleeps 2 s (window is up), writes the health marker, checks releases,
-                then every 30 min or on request
-daily-control   unix socket accept loop; one short thread per connection;
-                its own Store connection
-daily-bus       bridges the std mpsc Bus channel into the iced subscription stream
-child processes gh / claude / osascript / curl via core::process::run (hard timeout, pipes drained)
+daily-sync          owns a Store; sync scheduler: each SyncTask on its own interval
+                    (mail 2 min, calendar on EventKit change or 5 min, github 5 min, ai when inputs change)
+                    or on request; requests are coalesced
+daily-update        writes the health marker, checks releases, then every 30 min / on request
+daily-control-init  opens a Store, binds the unix socket; one short thread per connection
+daily-bus           bridges the std mpsc Bus channel into the iced subscription stream
+child processes     gh / claude / osascript / curl via core::process::run (hard timeout)
 ```
 
-SQLite runs in WAL mode, so the UI's one read at boot and the workers' writes never block each other. Each
-thread opens its own `rusqlite::Connection`.
+No worker does anything before the first frame (`startup::wait_first_frame`, max 3 s).
+SQLite runs in WAL mode; each thread has its own connection. All connections in the process
+share one `store::Changes` hub, so a write by any thread is visible to listeners (the AI task
+uses it to re-run only when mail, events, PRs or issues changed).
+
+## Integration seams (where branches land)
+
+| Owner | Files in `crates/app` | Contract |
+| --- | --- | --- |
+| dd-mail | `src/runtime/sync/mail.rs` | `task(fixtures) -> Box<dyn SyncTask>`; `run` = source → `store` → `emit` |
+| dd-cal | `src/runtime/sync/calendar.rs` | same |
+| dd-gh | `src/runtime/sync/github.rs` | same |
+| dd-ai | `src/runtime/sync/ai.rs` | same; `wants_run` gates runs on input changes |
+| dd-link | `src/runtime/control.rs` | `ControlHandler` mapping `Request` → store/scheduler/UI |
+| dd-update | `src/runtime/update.rs` | update thread, `check_update`, health marker |
+| dd-ui | `src/ui.rs`, `src/theme.rs` | reads `Snapshot` first, patches it with `Bus` events |
+
+`src/runtime/sync/mod.rs` (`SyncTask`, `run_pass`, `run_scheduler`), `src/runtime/mod.rs`
+and `src/startup.rs` belong to the integration lead. The CLI reuses `sync::run_pass` when the
+app is not running.
+
+## Store
+
+- One `items` table of JSON documents keyed by `(kind, id)`, plus typed query columns: `ts`
+  (main time), `ts_end` (event end), `hot` (needs reply/flagged mail, review-requested PRs).
+  Indexes: `(kind, ts)`, `(kind, ts_end)`, and a partial index on `(kind, ts)` where `hot = 1`.
+  Migrations are append-only (`MIGRATIONS`); a newer database than the build is refused.
+- **Bounded snapshot** (`Limits`): the newest 200 mail plus up to 200 older hot ones; events
+  overlapping `[now - 1 d, now + 14 d)`; up to 300 PRs and 300 issues; the newest 500
+  insights. Full lists page with `mail_page(before, n)` and `events_between(window, n)`.
+- Rows are decoded straight from SQLite's borrowed text (no per-row `String`); statements
+  are cached.
+- Writes are batched, one transaction each: `replace` (full sync result), `upsert`
+  (incremental), `delete`. The `put_*` names are kept for the full-sync collections. Every
+  committed write notifies `Changes`.
+- Budget: the snapshot must take **< 5 ms with 5k mail + 2k events**. A timed test enforces
+  this; median ≈ 1 ms.
 
 ## Data flow: store first, then background sync, then UI events
 
-1. **Boot**: `Store::load_snapshot()` returns a `Snapshot` (setup flag, mail, events, PRs, issues, insights,
-   brief, source statuses). The first frame renders it.
-2. **Sync**: a worker calls a source, **persists to the store first**, then sends
-   `SyncEvent::{Mail, Events, PullRequests, Issues, Insights, Brief, SourceStatus}`. A crash therefore never
-   loses what the UI showed.
+1. **Boot**: the prewarmed `Store::load_snapshot()` is joined, and the first frame renders it.
+2. **Sync**: a `SyncTask` calls its source, **persists to the store first**, then emits
+   `SyncEvent::{Mail, Events, PullRequests, Issues, Insights, Brief, SourceStatus}`. A crash
+   therefore never loses what the UI showed.
 3. **UI**: the subscription turns `Bus::Sync(event)` into `Message::Bus`, and `update` calls
    `snapshot.apply(event)`, an in-place patch with no re-query.
-4. **Errors** never blank the UI. The source's status becomes `Error` or `NeedsPermission`, and the cached data
-   stays on screen.
+4. **Errors** never blank the UI. The source's status becomes `Error` or `NeedsPermission`,
+   and the cached data stays on screen.
 
-Each source's status is `Off`, `Syncing`, `Ok`, `NeedsPermission { permission }` or `Error { message }`. A
-source with `enabled = false` is never called.
+Each source's status is `Off`, `Syncing`, `Ok`, `NeedsPermission { permission }` or
+`Error { message }`. A source with `enabled = false` is never called.
 
 ## First run and the agent handshake
 
@@ -157,20 +193,32 @@ strings TCC needs before it will show a prompt) and an ad-hoc signature; `script
 The calendar crate's `build.rs` embeds the same plist in its examples (`-sectcreate __TEXT __info_plist`).
 Calendar access is requested in the background by the first sync that finds it undetermined; the sync never
 waits for the answer. `EventBackend::subscribe` fires on `EKEventStoreChangedNotification` (also sent when
-access is granted), so the runtime can queue a calendar sync on change.
+access is granted); the calendar task polls that stream every 3 s through `wants_run`, so an edit or a grant
+is synced within seconds, and it re-syncs every 5 min regardless.
 
 ## Performance budget
 
-- **Cold start: under 150 ms to the first frame** (process start → first `view`). Measure it with
-  `DAILY_TRACE_STARTUP=1 scripts/launch.sh`, which prints `startup: first view after N ms`. The tracer marks
-  the first `view` call; presenting the frame adds about one more frame.
-- Startup does only this: parse args, open the store and read the snapshot (one transaction), register
-  bundled fonts (5 files, about 1.8 MB, parsed lazily), and spawn the workers.
-- On the UI thread: no IO, no subprocesses, no JSON parsing of source data. Workers send already-parsed values.
-- Lists: the overview shows at most 6 rows per card. Full pages must become virtualised (lazy rows) once real
-  data arrives.
-- `release` profile: `opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`, `strip="symbols"`.
-  `dev` builds dependencies at `opt-level=2`, so debug runs stay responsive.
+- **Cold start: under 150 ms to the first frame**, measured from process start to the first
+  redraw. Run `DAILY_TRACE_STARTUP=1 scripts/launch.sh` to print a timeline: snapshot loaded,
+  fonts ready, boot, view, first view.
+- Critical path: winit/NSApplication setup → `boot` (joins the snapshot thread, spawns
+  workers) → window and wgpu compositor → first view and redraw. Off the critical path: the
+  system font scan (cosmic-text `load_system_fonts`, 17–35 ms warm, much longer with a cold
+  disk cache) and the store read (1–6 ms). Both run on helper threads from `main`.
+- MSAA is off (`antialiasing(false)`): only canvas/mesh widgets use it, and we have none.
+  This saves a pipeline at startup.
+- Measured on 2026-12-08 (release, fixtures, machine busy with parallel agent builds):
+  first frame median **108 ms** over 7 runs (range 96–116 ms). The first launch after a
+  rebuild was 403 ms once (the window/wgpu phase was 290 ms, likely Metal shader compilation
+  and page-in of the new binary), but this did not reproduce reliably. The 912 ms seen at
+  scaffold time came before the font scan was moved off the critical path.
+- On the UI thread: no IO, no subprocesses, no JSON parsing of source data. Workers send
+  already-parsed values.
+- Lists: the overview shows at most 6 rows per card. Full pages must become virtualised
+  (lazy rows) and use the store's paging APIs.
+- `release` profile: `opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`,
+  `strip="symbols"`. `dev` builds dependencies at `opt-level=2`, and `daily-store` too,
+  because its timed test needs optimised JSON decoding.
 
 ## Theme: CYBERPUNK
 
