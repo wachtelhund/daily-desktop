@@ -42,7 +42,7 @@ crates/
   calendar/   daily-calendar   CalendarSource: EventKitCalendar (objc2), FixtureCalendar
   github/     daily-github     GithubSource: GhCli (gh search … --json), FixtureGithub
   ai/         daily-ai         AiEngine: ClaudeCli (claude -p, JSON, timeouts), FixtureAi
-  agentlink/  daily-agentlink  first-run handshake, unix-socket control protocol, client
+  agentlink/  daily-agentlink  first-run state + handshake, unix-socket JSON-RPC control, MCP stdio
   updater/    daily-updater    self-update: UpdateSource trait, GithubReleases, verify, health marker
   app/        daily-app        binary `daily`: iced UI + CLI + background runtime + theme
 ```
@@ -79,7 +79,7 @@ daily-sync      owns its own Store; loop { sync enabled sources; persist; emit S
                 wait SYNC_INTERVAL (5 min) or a SyncRequest }
 daily-update    sleeps 2 s (window is up), writes the health marker, checks releases,
                 then every 30 min or on request
-daily-control   unix socket accept loop; one short thread per connection;
+daily-control   unix socket (~/.daily/daily.sock) accept loop; one short thread per connection;
                 its own Store connection
 daily-bus       bridges the std mpsc Bus channel into the iced subscription stream
 child processes gh / claude / osascript / curl via core::process::run (hard timeout, pipes drained)
@@ -105,39 +105,61 @@ source with `enabled = false` is never called.
 
 ## First run and the agent handshake
 
+Code: `crates/agentlink/src/{state,setup}.rs`, wired in `app/src/ui.rs`.
+
 1. With no setup done (kv `setup_complete != 1`), the window shows exactly **one button**: "Connect your
-   local agent".
+   local agent". The UI tracks a small state machine (`agentlink::SetupPhase`):
+   `FirstRun → PromptReady → AgentConnected → Complete`. Only `Complete` is persisted.
 2. Clicking it (off the UI thread) writes `~/.daily/SETUP.md` (step-by-step instructions for the agent) and
-   copies a one-line prompt to the clipboard with `pbcopy`. A single line of feedback then appears under the
-   button.
+   `~/.daily/setup.json` (the same, machine-readable: CLI, socket, steps, sources, permissions, methods),
+   both `0600` in a `0700` directory, with home paths written as `~`. It copies a short Swedish + English
+   prompt to the clipboard with `pbcopy`. One line of feedback appears under the button, plus three quiet
+   open-agent actions: **Open Claude Code in Terminal** (writes `~/.daily/connect-claude.command` and runs
+   `open -a Terminal` on it, so no Automation permission is needed), **Copy for Codex**, **Copy for Grok Bot**.
 3. The user pastes the prompt into their agent. The agent runs:
-   `daily status` → `daily sources enable github|ai|calendar|mail` → `daily sync` → `daily setup --complete`.
-4. `SetupComplete` flips the UI to the overview live; no restart is needed.
+   `daily setup` → `daily status` → `daily sources enable github|ai|calendar|mail` (+ `daily sources test X`,
+   `daily permissions request X`) → `daily sync` → `daily status` until `ready` → `daily setup --complete`.
+   `daily status` lists `next_steps`, so the agent always knows what is left.
+4. The first request on the socket moves the screen to `AgentConnected`, which shows live progress
+   ("Agent connected 2/4 sources ready"). `SetupComplete` flips the UI to the overview live; no restart.
 
 The CLI talks to the running app over the socket. If the app is not running, it works directly on the store
-(and `daily sync` runs one sync pass inline). Output is always JSON.
+(and `daily sync` runs one sync pass inline). Output is text; `--json` gives JSON.
 
 ## Local control interface
 
-- **Transport**: a unix domain socket at `~/Library/Application Support/Daily/daily.sock`, file mode `0600`
-  (owner only). No TCP and no network listener. A stale socket is removed only if nothing answers on it, and a
-  second app instance refuses to start its server.
-- **Framing**: one JSON object per line in each direction.
-- **Requests** (`agentlink::Request`, tagged by `cmd`):
+Code: `crates/agentlink/src/{protocol,server,mcp}.rs`; handled in `app/src/runtime.rs` (`Control`), with
+the CLI fallback and shared helpers in `app/src/{cli,link}.rs`.
 
-| `cmd` | Fields | Effect |
-| --- | --- | --- |
-| `status` | | version, `app_running`, `setup_complete`, sources, update state |
-| `sources` | | list of `SourceStatus` |
-| `set_source` | `source: mail\|calendar\|github\|ai`, `enabled: bool` | enable/disable; enabling queues a sync of that source |
-| `sync` | `source?` | queue a sync (all or one) |
-| `setup_complete` | | leave the first-run screen |
-| `update` | `action: check\|install\|status\|rollback` | self-update control |
+- **Transport**: a unix domain socket at `~/.daily/daily.sock` (follows `DAILY_HOME`), file mode `0600`
+  (owner only) in a `0700` directory. No TCP and no network listener. A stale socket is removed only if
+  nothing answers on it, and a second app instance refuses to start its server. Lines over 64 KiB are refused.
+- **Framing**: one JSON object per line in each direction. Two forms share the socket:
+  the command form `{"cmd": …}` (what the CLI sends) and **JSON-RPC 2.0**
+  (`{"jsonrpc":"2.0","id":1,"method":"sources.configure","params":{"source":"github"}}`).
+- **Requests** (`agentlink::Request`):
 
-- **Response**: `{"ok": true, "data": …}` or `{"ok": false, "error": "…"}`.
-- **CLI**: `daily setup [--complete] | status | sources [list|enable X|disable X] | sync [X] | update [check|install|status|rollback]`.
-  Two hidden development commands, `daily dev seed-fixtures` and `daily dev reset`, load or clear fictional
-  demo data.
+| JSON-RPC method | `cmd` | Fields | Effect |
+| --- | --- | --- | --- |
+| `status` | `status` | | version, `app_running`, `setup_complete`, sources, `permissions`, `ready`, `progress`, `next_steps`, update state |
+| `sources.list` | `sources` | | list of `SourceStatus` |
+| `sources.configure` | `set_source` | `source`, `enabled` (default true) | enable/disable; enabling queues a sync of that source |
+| `sources.test` | `test_source` | `source` | probe: `gh auth status` / `claude --version` exit codes, Mail store readable, Calendar grant; never content |
+| `permissions.check` | `permissions` | | Calendar / Full Disk Access / Automation: grant, binary that must hold it, how |
+| `permissions.request` | `request_permission` | `permission` | Calendar: queue a calendar sync so EventKit prompts; otherwise open the System Settings pane. The user clicks. |
+| `sync.now` | `sync` | `source?` | queue a sync (all or one) |
+| `setup.complete` | `setup_complete` | | leave the first-run screen |
+| `update.check\|install\|status\|rollback` | `update` | `action` | self-update control |
+
+- **Response**: command form `{"ok": true, "data": …}` / `{"ok": false, "error": "…"}`; JSON-RPC form
+  `result` / `error {code, message}` (`-32601` unknown method, `-32602` bad params, `-32000` app error).
+  Notifications (no `id`) get no reply.
+- **CLI** (all take `--json`): `daily setup [--complete] [--copy] | status | sources [list|enable X|disable X|configure X [--disable]|test X]
+  | permissions [check|request calendar|full_disk_access|automation] | sync [X] | update [check|install|status|rollback] | mcp`.
+  `sources test` exits 1 when the source cannot work. Two hidden development commands, `daily dev seed-fixtures`
+  and `daily dev reset`, load or clear fictional demo data.
+- **MCP**: `daily mcp` is a minimal MCP server over stdio (protocol `2025-06-18`, tools only). Tool names are the
+  method names with `_` for `.` (`sources_configure`, …); calls go to the same dispatcher as the CLI.
 
 ## macOS permissions (TCC)
 
@@ -229,7 +251,7 @@ indicator.
 - Three layers: (1) a gitleaks pre-commit hook (`core.hooksPath`, never `--no-verify`); (2) `scripts/gate.sh`
   runs `gitleaks detect --redact` over the full history; (3) GitHub secret scanning with push protection.
 - Runtime data lives only in `~/Library/Application Support/Daily` (override: `DAILY_DATA_DIR`) and
-  `~/.daily/SETUP.md` (override: `DAILY_HOME`). Nothing is stored inside the repo.
+  `~/.daily/` (`SETUP.md`, `setup.json`, `daily.sock`; override: `DAILY_HOME`). Nothing is stored inside the repo.
 - Daily never reads `gh` or `claude` credentials; those CLIs handle their own authentication.
 
 ## Gate

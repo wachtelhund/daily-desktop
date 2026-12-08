@@ -26,6 +26,8 @@ pub const SYNC_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub enum Bus {
     Sync(SyncEvent),
     Update(UpdateState),
+    /// An agent talked to the control socket (drives the first-run screen).
+    AgentContact,
 }
 
 /// Which sources a sync pass runs.
@@ -40,8 +42,9 @@ pub fn fixtures_mode() -> bool {
     std::env::var("DAILY_FIXTURES").is_ok_and(|v| v == "1")
 }
 
+/// `~/.daily/daily.sock` (follows `DAILY_HOME`).
 pub fn socket_path() -> PathBuf {
-    daily_store::data_dir().join(daily_agentlink::SOCKET_NAME)
+    daily_agentlink::socket_path()
 }
 
 // ---------------------------------------------------------------------------
@@ -195,15 +198,19 @@ pub fn status_json(
     update: &UpdateState,
     app_running: bool,
 ) -> Result<serde_json::Value> {
-    Ok(json!({
+    let sources = store.source_statuses()?;
+    let setup_complete = store.setup_complete()?;
+    let mut v = json!({
         "version": daily_updater::CURRENT_VERSION,
         "app_running": app_running,
-        "setup_complete": store.setup_complete()?,
+        "setup_complete": setup_complete,
         "fixtures": fixtures_mode(),
         "data_dir": tilde(&daily_store::data_dir()),
-        "sources": store.source_statuses()?,
+        "sources": sources,
         "update": update,
-    }))
+    });
+    crate::link::augment_status(&mut v, &sources, setup_complete);
+    Ok(v)
 }
 
 /// Show paths under the home directory as `~/…` (never print absolute home paths).
@@ -345,7 +352,31 @@ impl Control {
         }
     }
 
+    fn sources(&self) -> Result<Vec<SourceStatus>> {
+        self.store
+            .lock()
+            .map_err(|_| Error::Storage("lock poisoned".into()))?
+            .source_statuses()
+    }
+
     fn run(&self, req: Request) -> Result<serde_json::Value> {
+        // Requests that probe or open things: do not hold the store lock while they run.
+        match req {
+            Request::TestSource { source } => {
+                return crate::link::test_source_json(source, &self.sources()?);
+            }
+            Request::Permissions => {
+                return Ok(crate::link::permissions_json(&self.sources()?, true));
+            }
+            Request::RequestPermission { permission } => {
+                let sync = self.handles.sync.clone();
+                let queue = move || {
+                    let _ = sync.send(SyncRequest::One(SourceKind::Calendar));
+                };
+                return crate::link::request_permission(permission, &self.sources()?, Some(&queue));
+            }
+            _ => {}
+        }
         let store = self
             .store
             .lock()
@@ -383,12 +414,20 @@ impl Control {
                 let _ = self.handles.update.send(action);
                 Ok(json!({ "update": update, "action": action }))
             }
+            Request::TestSource { .. }
+            | Request::Permissions
+            | Request::RequestPermission { .. } => {
+                Err(Error::Command("internal: request routed twice".into()))
+            }
         }
     }
 }
 
 impl ControlHandler for Control {
     fn handle(&self, req: Request) -> Response {
+        if let Ok(b) = self.bus.lock() {
+            let _ = b.send(Bus::AgentContact);
+        }
         match self.run(req) {
             Ok(v) => Response::ok(v),
             Err(e) => Response::err(e.to_string()),
