@@ -297,6 +297,7 @@ mod tests {
             expired: false,
             retried_as: None,
             retry_of: None,
+            warning: None,
         }
     }
 

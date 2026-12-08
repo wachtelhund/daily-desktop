@@ -347,7 +347,11 @@ Example request (fabricated):
 Answer with `{cli} ingest agent --json <file|->` (or JSON-RPC `ingest.agent`).
 Push as often as the state changes: `pending`, `running`, `needs_you` (you
 need the user: a question in `summary`, or an approval), `done`, `failed`
-(`ok` / `error` also work). The user may have closed the dialog long ago:
+(`ok` / `error` also work). Report each action on the original request
+(`request_id` + `action_id`: `sending`, `sent` / `done` with a `link`, or
+`failed`); you may also answer the `approve` request itself. A result may
+carry `step_id` with `matter_id`: Nod ticks that step once an action is done.
+The user may have closed the dialog long ago:
 Nod's activity tray shows every request until it is done, so keep
 reporting. A result may name the matter it belongs to with `matter_id`. Results are upserted by `request_id`, actions by
 `action_id`, so an update may carry only what changed (a field you leave out

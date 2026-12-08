@@ -9,8 +9,8 @@ use daily_agentlink::ingest::{
     self, AgentBatch, ArcBatch, EventBatch, MailBatch, MattersBatch, Meta, Mode,
 };
 use daily_core::{
-    AgentResult, CalendarEvent, Error, Feed, ProviderId, Result, SourceKind, SourceState,
-    SourceStatus, SyncEvent,
+    AgentKind, AgentResult, CalendarEvent, Error, Feed, ProviderId, Result, SourceKind,
+    SourceState, SourceStatus, SyncEvent,
 };
 use daily_store::{Collection, Store};
 use serde_json::{Value, json};
@@ -524,6 +524,7 @@ pub fn apply_agent(
     now: DateTime<Utc>,
 ) -> Result<(Value, Vec<SyncEvent>)> {
     let mut warnings = b.warnings;
+    let mut rejected: Vec<crate::agent::IngestWarning> = Vec::new();
     let (mut new, mut updated, mut ignored) = (0usize, 0usize, 0usize);
     let mut events = Vec::new();
     let mut ids = Vec::new();
@@ -536,22 +537,32 @@ pub fn apply_agent(
             ignored += 1;
             continue;
         };
+        let warn = |m: String| crate::agent::IngestWarning {
+            at: now,
+            request_id: Some(id.clone()),
+            message: m,
+        };
         if sent.kind != u.kind.as_str() {
-            warnings.push(format!(
+            let m = format!(
                 "{id}: kind {:?} does not match the request ({:?}); ignored",
                 u.kind.as_str(),
                 sent.kind
-            ));
+            );
+            rejected.push(warn(m.clone()));
+            warnings.push(m);
             ignored += 1;
             continue;
         }
+        let step_id = u.step_id.clone();
         let prev: Option<AgentResult> = store
             .agent_result(&id)?
             .and_then(|j| serde_json::from_str(&j).ok());
         let was_new = prev.is_none();
+        let before = prev.clone();
         let mut r = match ingest::merge_result(prev, u, now) {
             Ok(r) => r,
             Err(w) => {
+                rejected.push(warn(format!("{w}; ignored")));
                 warnings.push(format!("{w}; ignored"));
                 ignored += 1;
                 continue;
@@ -572,6 +583,54 @@ pub fn apply_agent(
         }
         let kind = r.kind;
         let fin = r.status.is_final();
+        // Matter progress: an action of this request got done/sent.
+        let mut matter = None;
+        if crate::agent::newly_done(before.as_ref(), &r) {
+            matter = crate::agent::advance_matter(
+                store,
+                &sent,
+                r.matter_id.as_deref(),
+                step_id.as_deref(),
+                now,
+            )?;
+        }
+        // An approve/dismiss result also moves the action it was about.
+        if matches!(kind, AgentKind::Approve | AgentKind::Dismiss) {
+            let orig_before =
+                serde_json::from_str::<daily_agentlink::webhook::RequestBody>(&sent.body)
+                    .ok()
+                    .and_then(|b| {
+                        b.approve
+                            .map(|a| a.request_id)
+                            .or(b.dismiss.map(|d| d.request_id))
+                    })
+                    .and_then(|oid| {
+                        store
+                            .agent_result(&oid)
+                            .ok()
+                            .flatten()
+                            .and_then(|j| serde_json::from_str::<AgentResult>(&j).ok())
+                    });
+            if let Some(o) = crate::agent::propagate(store, &sent, &r)? {
+                if matter.is_none() && crate::agent::newly_done(orig_before.as_ref(), &o) {
+                    matter = crate::agent::advance_matter(
+                        store,
+                        &sent,
+                        r.matter_id.as_deref().or(o.matter_id.as_deref()),
+                        step_id.as_deref(),
+                        now,
+                    )?;
+                }
+                ids.push(o.request_id.clone());
+                events.push(SyncEvent::AgentResult(o));
+            }
+        }
+        if let Some(m) = matter {
+            events.push(SyncEvent::MattersUpserted {
+                items: vec![m],
+                new: Vec::new(),
+            });
+        }
         events.push(SyncEvent::AgentResult(r));
         if fin {
             events.push(SyncEvent::AgentRequest {
@@ -582,6 +641,7 @@ pub fn apply_agent(
         }
         ids.push(id);
     }
+    crate::agent::record_warnings(store, rejected, now)?;
     if !ids.is_empty() {
         let push = AgentPush {
             at: now,
@@ -607,7 +667,33 @@ pub fn apply_agent(
 
 /// `nod ingest agent`, shared by the socket handler and the CLI.
 pub fn ingest_agent(store: &Store, payload: &Value, emit: &dyn Fn(SyncEvent)) -> Result<Value> {
-    let b = ingest::parse_agent(payload).map_err(|e| Error::Parse(e.to_string()))?;
+    let b = match ingest::parse_agent(payload) {
+        Ok(b) => b,
+        Err(e) => {
+            // Never silent: the tray shows the rejection on each request it named.
+            let now = Utc::now();
+            let msg = format!("A result from your agent was rejected: {e}");
+            let ids: Vec<Option<String>> = payload["items"]
+                .as_array()
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|i| i["request_id"].as_str().map(|s| Some(s.to_owned())))
+                        .collect()
+                })
+                .filter(|v: &Vec<_>| !v.is_empty())
+                .unwrap_or_else(|| vec![None]);
+            let ws = ids
+                .into_iter()
+                .map(|request_id| crate::agent::IngestWarning {
+                    at: now,
+                    request_id,
+                    message: msg.chars().take(500).collect(),
+                })
+                .collect();
+            crate::agent::record_warnings(store, ws, now)?;
+            return Err(Error::Parse(e.to_string()));
+        }
+    };
     let (out, events) = apply_agent(store, b, Utc::now())?;
     for e in events {
         emit(e);
