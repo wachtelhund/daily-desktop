@@ -12,6 +12,10 @@
 //!   every [`BRIEF_MIN_AGE`].
 //! - Runs only when inputs changed (mail, events, PRs, issues), so an idle day
 //!   costs no `claude` calls. Its own writes do not re-trigger it.
+//! - Matters first: once the user's agent has pushed matters (the "Ongoing"
+//!   home), the agent owns the matter-level view, so this task no longer
+//!   generates the local brief (text + matter-level priorities). Per-item
+//!   badges and insights continue; they serve the Sources views.
 //! - A missing or logged-out `claude` becomes the source status
 //!   the source state `setup_needed` (tool `claude`, with a one-line fix),
 //!   which `daily status` shows to the agent.
@@ -72,6 +76,17 @@ struct AiTask {
     /// More unprioritised mail is waiting for the next batch.
     more_mail: bool,
     pending: Vec<Pending>,
+    /// Agent matters exist: no local brief (see the module docs).
+    matters: bool,
+    matters_probe: MattersProbe,
+}
+
+/// Do agent-pushed matters exist? Checked once per run, on the sync thread.
+type MattersProbe = Box<dyn Fn(&Store) -> bool + Send>;
+
+/// The one wiring point to the matters store (owned by daily-link).
+fn matters_present(_store: &Store) -> bool {
+    false
 }
 
 pub fn task(fixtures: bool, changes: Option<&Changes>) -> Box<dyn SyncTask> {
@@ -137,7 +152,15 @@ impl AiTask {
             last_brief: None,
             more_mail: false,
             pending: Vec::new(),
+            matters: false,
+            matters_probe: Box::new(matters_present),
         }
+    }
+
+    #[cfg(test)]
+    fn with_matters_probe(mut self, probe: impl Fn(&Store) -> bool + Send + 'static) -> Self {
+        self.matters_probe = Box::new(probe);
+        self
     }
 
     /// Move finished job results out of their channels (non-blocking).
@@ -168,7 +191,10 @@ impl AiTask {
             self.input_dirty = false;
         }
         self.last_brief = snap.brief.as_ref().map(|b| b.created).or(self.last_brief);
-        if self.brief_stale && brief_old_enough(self.last_brief, now) {
+        if self.matters {
+            // The agent's matters are the home view; no local brief while they exist.
+            self.brief_stale = false;
+        } else if self.brief_stale && brief_old_enough(self.last_brief, now) {
             self.brief_stale = false;
             jobs.push(Job::DayOverview {
                 ctx: Context {
@@ -194,6 +220,8 @@ impl AiTask {
                     (ctx.emit)(SyncEvent::Insights(insights));
                 }
             }
+            // Matters arrived while the brief was being written: drop it.
+            JobOutput::Overview(_) if self.matters => {}
             JobOutput::Overview(b) => {
                 ctx.store.put_brief(&b)?;
                 self.last_brief = Some(b.created);
@@ -267,6 +295,7 @@ impl SyncTask for AiTask {
 
     fn run(&mut self, ctx: &mut Ctx<'_>) -> Result<u32> {
         let mut first_err: Option<Error> = None;
+        self.matters = (self.matters_probe)(ctx.store);
 
         // 1. Collect finished background jobs.
         self.poll_pending();
@@ -471,6 +500,56 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(ids, [ItemRef::Mail("fixture-mail-new".into())]);
+    }
+
+    /// Agent matters are the home view: no local brief (nor its matter-level
+    /// priorities) while they exist; per-item badges continue.
+    #[test]
+    fn no_local_brief_while_agent_matters_exist() {
+        let present = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let probe = present.clone();
+        let mut store = Store::open_in_memory().unwrap();
+        store.put_mail(&fixtures::mail()).unwrap();
+        let mut t = AiTask::new(Engine::Fixture, None)
+            .with_matters_probe(move |_| probe.load(Ordering::Relaxed));
+        let events = RefCell::new(Vec::new());
+        run_once(&mut t, &mut store, &events).unwrap();
+        assert!(store.brief().unwrap().is_none(), "no brief with matters");
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, SyncEvent::Brief(_)))
+        );
+        assert_eq!(
+            store.count(Collection::Insights).unwrap(),
+            fixtures::mail().len(),
+            "per-item badges continue"
+        );
+        assert!(!t.wants_run(), "no brief pending while matters exist");
+
+        // Matters gone (e.g. agent disconnected): the local brief comes back.
+        present.store(false, Ordering::Relaxed);
+        t.input_dirty = true;
+        run_once(&mut t, &mut store, &events).unwrap();
+        assert!(store.brief().unwrap().is_some());
+    }
+
+    /// A brief already being written when matters arrive is thrown away.
+    #[test]
+    fn in_flight_brief_is_dropped_when_matters_arrive() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut t = AiTask::new(Engine::Fixture, None).with_matters_probe(|_| true);
+        t.matters = true;
+        let events = RefCell::new(Vec::new());
+        let mut ctx = Ctx {
+            store: &mut store,
+            emit: &|e| events.borrow_mut().push(e),
+        };
+        t.persist(&mut ctx, JobOutput::Overview(fixtures::brief()))
+            .unwrap();
+        assert!(store.brief().unwrap().is_none());
+        assert!(events.borrow().is_empty());
     }
 
     #[test]
