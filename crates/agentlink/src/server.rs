@@ -14,6 +14,8 @@ pub const SOCKET_NAME: &str = "daily.sock";
 
 /// Idle connections are dropped after this long.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a live app gets to answer the liveness ping before its socket counts as stale.
+const LIVENESS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A single request line larger than this is refused.
 const MAX_LINE: usize = 64 * 1024;
 
@@ -48,9 +50,10 @@ pub fn serve(path: &Path, handler: Arc<dyn ControlHandler>) -> Result<std::threa
     if let Some(dir) = path.parent() {
         ensure_private_dir(dir)?;
     }
-    // A stale socket from a crashed run: remove it only if nobody answers.
+    // A stale socket from a crashed run: remove it only if nobody answers. Accepting a connection
+    // is not enough: a listener fd briefly inherited by a forking child still accepts, so ask.
     if path.exists() {
-        if UnixStream::connect(path).is_ok() {
+        if request(path, &Request::Status, LIVENESS_TIMEOUT).is_ok() {
             return Err(Error::Command("another Daily instance is running".into()));
         }
         std::fs::remove_file(path)?;
@@ -121,7 +124,11 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         // Keep socket paths short (unix socket path limit ~104 bytes).
-        PathBuf::from(format!("/tmp/dl-{}-{name}", std::process::id()))
+        // Unique per run as well as per process: other worktrees run these tests concurrently.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        PathBuf::from(format!("/tmp/dl-{}-{nanos:x}-{name}", std::process::id()))
     }
 
     #[test]
@@ -179,7 +186,9 @@ mod tests {
         drop(UnixListener::bind(&path).unwrap());
         assert!(path.exists());
         let handler: Arc<dyn ControlHandler> = Arc::new(|_: Request| Response::ok(json!(1)));
-        serve(&path, handler).unwrap();
+        if let Err(e) = serve(&path, handler) {
+            panic!("serve over a stale socket: {e}");
+        }
         let r = request(&path, &Request::Status, Duration::from_secs(2)).unwrap();
         assert_eq!(r.data, json!(1));
         let _ = std::fs::remove_dir_all(dir);

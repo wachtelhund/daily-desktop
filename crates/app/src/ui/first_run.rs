@@ -11,7 +11,7 @@ use super::Message;
 use super::widgets::{mono, muted};
 use crate::theme::{self, color, size, space};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
-use daily_core::Snapshot;
+use daily_core::{Snapshot, SourceState};
 use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 
@@ -119,7 +119,71 @@ impl State {
     }
 }
 
+/// Dot and colour for a source state (rail footer, first-run checklist).
+pub fn state_mark(s: &SourceState) -> (&'static str, iced::Color) {
+    match s {
+        SourceState::Ok => ("●", color::CYAN),
+        SourceState::Syncing => ("◌", color::VIOLET),
+        SourceState::Off => ("○", color::TEXT_MUTED),
+        SourceState::PermissionNeeded { .. }
+        | SourceState::SetupNeeded { .. }
+        | SourceState::Error { .. } => ("●", color::ORANGE),
+    }
+}
+
+/// The live checklist while the agent configures Daily: one row per source, nothing to click.
+fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
+    let (green, total) = daily_agentlink::state::progress(&snap.sources);
+    let mut col = column![
+        row![
+            text("Your agent is setting up Daily")
+                .size(size::TITLE)
+                .font(theme::SANS_SEMIBOLD),
+            mono(format!("{green}/{total}"))
+                .size(size::TITLE)
+                .color(color::CYAN),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(space::SM)
+    .width(Length::Fixed(space::CHECKLIST));
+    for kind in daily_core::SourceKind::ALL {
+        let status = snap.sources.iter().find(|s| s.kind == kind);
+        let state = status
+            .filter(|s| s.enabled)
+            .map_or(SourceState::Off, |s| s.state.clone());
+        let (dot, c) = state_mark(&state);
+        let detail = if state == SourceState::Off {
+            "waiting".to_owned()
+        } else {
+            state.describe_en()
+        };
+        col = col.push(
+            row![
+                mono(dot).size(size::SMALL).color(c),
+                text(kind.label_en())
+                    .size(size::BODY)
+                    .width(Length::Fixed(space::CHECKLIST_LABEL)),
+                text(detail)
+                    .size(size::SMALL)
+                    .color(if state.needs_action() {
+                        color::ORANGE
+                    } else {
+                        color::TEXT_MUTED
+                    }),
+            ]
+            .spacing(space::MD)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
+}
+
 pub fn view<'a>(state: &'a State, snap: &'a Snapshot) -> Element<'a, Message> {
+    if state.phase == SetupPhase::AgentConnected {
+        return container(setup_checklist(snap)).center(Length::Fill).into();
+    }
     let mut col = column![
         button(
             text("Connect your local agent")
@@ -147,26 +211,11 @@ pub fn view<'a>(state: &'a State, snap: &'a Snapshot) -> Element<'a, Message> {
             }
             col = col.push(actions);
         }
-        SetupPhase::AgentConnected => {
-            let (green, total) = daily_agentlink::state::progress(&snap.sources);
-            col = col.push(
-                row![
-                    text("Agent connected").size(size::SMALL).color(color::CYAN),
-                    mono(format!("{green}/{total}"))
-                        .size(size::SMALL)
-                        .color(color::CYAN),
-                    muted("sources ready"),
-                ]
-                .spacing(space::SM)
-                .align_y(Alignment::Center),
-            );
-        }
+        SetupPhase::AgentConnected => {}
     }
     // Feedback appears only after a click.
     match &state.note {
-        Some(Ok(line)) if state.phase != SetupPhase::AgentConnected => {
-            col = col.push(muted(line.as_str()))
-        }
+        Some(Ok(line)) => col = col.push(muted(line.as_str())),
         Some(Err(e)) => col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE)),
         _ => {}
     }

@@ -285,8 +285,9 @@ mod tests {
         run_pass(&mut store, &mut tasks, SyncRequest::All, &|_| {}).unwrap();
         assert_eq!(
             mail_status(&store).state,
-            SourceState::NeedsPermission {
-                permission: Permission::FullDiskAccess
+            SourceState::PermissionNeeded {
+                permission: Permission::FullDiskAccess,
+                binary: "Daily.app".into()
             }
         );
         assert_eq!(store.load_snapshot().unwrap().mail.len(), 1, "cache kept");

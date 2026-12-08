@@ -102,9 +102,19 @@ pub fn next_steps(sources: &[SourceStatus], setup_complete: bool, cli: &str) -> 
                 SourceState::Off | SourceState::Syncing => {
                     steps.push(format!("wait for {kind} to sync, then `{cli} status` again"))
                 }
-                SourceState::NeedsPermission { permission } => steps.push(format!(
-                    "{kind}: ask the user to grant {permission} ({}), then `{cli} sync {kind}`",
-                    permission_hint(*permission)
+                SourceState::PermissionNeeded { permission, binary } => {
+                    let who = if binary.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" to {binary}")
+                    };
+                    steps.push(format!(
+                        "{kind}: ask the user to grant {permission}{who} ({}), then `{cli} sync {kind}`",
+                        permission_hint(*permission)
+                    ))
+                }
+                SourceState::SetupNeeded { hint, .. } => steps.push(format!(
+                    "{kind}: {hint}; then `{cli} sources test {kind}` and `{cli} sync {kind}`"
                 )),
                 SourceState::Error { message } => steps.push(format!(
                     "{kind}: {message}; fix it, then `{cli} sources test {kind}` and `{cli} sync {kind}`"
@@ -210,8 +220,9 @@ mod tests {
         v[0] = status(
             SourceKind::Mail,
             true,
-            SourceState::NeedsPermission {
+            SourceState::PermissionNeeded {
                 permission: Permission::FullDiskAccess,
+                binary: "Daily.app".into(),
             },
         );
         v[1] = status(SourceKind::Calendar, true, SourceState::Ok);
@@ -219,15 +230,16 @@ mod tests {
         v[3] = status(
             SourceKind::Ai,
             true,
-            SourceState::Error {
-                message: "claude not found".into(),
+            SourceState::SetupNeeded {
+                tool: "claude".into(),
+                hint: "claude not found".into(),
             },
         );
         assert_eq!(progress(&v), (2, 4));
         assert!(!all_green(&v));
         let steps = next_steps(&v, true, "daily");
         assert_eq!(steps.len(), 2);
-        assert!(steps[0].contains("Full Disk Access"));
+        assert!(steps[0].contains("Full Disk Access to Daily.app"));
         assert!(steps[1].contains("claude not found"));
 
         v[0].state = SourceState::Ok;

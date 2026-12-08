@@ -6,53 +6,27 @@ use super::derived::{MailFilter, priority_label};
 use super::widgets::{ai_button, ghost, line, mono, muted, pill};
 use super::{App, Message, Sel};
 use crate::theme::{self, color, layout, size, space};
-use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
+use crate::vlist;
+use iced::widget::{button, column, container, row, scrollable, text, text_editor};
 use iced::{Alignment, Element, Length};
 
 pub const LIST_ID: &str = "mail-list";
 
-/// Rows built above and below the visible window.
-const OVERSCAN: usize = 4;
-
-/// The list's scroll position, reported by `on_scroll`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Scroll {
-    pub offset: f32,
-    pub height: f32,
-}
-
-impl Default for Scroll {
-    fn default() -> Self {
-        // Until the first scroll event, assume a tall window.
-        Self {
-            offset: 0.0,
-            height: 1200.0,
-        }
-    }
-}
-
-impl Scroll {
-    /// Rows `[first, last)` to build for a list of `n` rows.
-    pub fn range(&self, n: usize) -> (usize, usize) {
-        let first = ((self.offset / layout::MAIL_ROW).floor().max(0.0) as usize)
-            .saturating_sub(OVERSCAN)
-            .min(n);
-        let visible = (self.height / layout::MAIL_ROW).ceil() as usize + 1;
-        let last = (first + visible + 2 * OVERSCAN).min(n);
-        (first, last)
-    }
-
-    /// The offset that brings row `pos` fully into view, if it is not.
-    pub fn offset_to_show(&self, pos: usize) -> Option<f32> {
-        let top = pos as f32 * layout::MAIL_ROW;
-        let bottom = top + layout::MAIL_ROW;
-        if top < self.offset {
-            Some(top)
-        } else if bottom > self.offset + self.height {
-            Some(bottom - self.height)
-        } else {
-            None
-        }
+/// The offset that brings row `pos` fully into view, if it is not.
+pub fn offset_to_show(s: vlist::Scroll, pos: usize) -> Option<f32> {
+    let h = if s.viewport_h > 0.0 {
+        s.viewport_h
+    } else {
+        1600.0
+    };
+    let top = pos as f32 * layout::MAIL_ROW;
+    let bottom = top + layout::MAIL_ROW;
+    if top < s.offset_y {
+        Some(top)
+    } else if bottom > s.offset_y + h {
+        Some(bottom - h)
+    } else {
+        None
     }
 }
 
@@ -128,20 +102,17 @@ fn list(app: &App) -> Element<'_, Message> {
         .padding(space::LG)
         .into();
     }
-    let (first, last) = app.mail_scroll.range(ids.len());
-    let mut col = Column::with_capacity(last - first + 2)
-        .push(iced::widget::space().height(Length::Fixed(first as f32 * layout::MAIL_ROW)));
-    for &i in &ids[first..last] {
-        col = col.push(mail_row(app, i));
-    }
-    col = col.push(
-        iced::widget::space().height(Length::Fixed((ids.len() - last) as f32 * layout::MAIL_ROW)),
-    );
-    scrollable(col.padding([0.0, space::SM]))
-        .id(LIST_ID)
-        .on_scroll(|v| Message::MailScrolled(v.absolute_offset().y, v.bounds().height))
-        .height(Length::Fill)
-        .into()
+    container(vlist::view(
+        LIST_ID.into(),
+        ids,
+        layout::MAIL_ROW,
+        app.mail_scroll,
+        |&i| mail_row(app, i),
+        |v| Message::MailScrolled(vlist::Scroll::from_viewport(&v)),
+    ))
+    .padding([0.0, space::SM])
+    .height(Length::Fill)
+    .into()
 }
 
 fn detail(app: &App) -> Element<'_, Message> {
@@ -254,6 +225,15 @@ fn detail(app: &App) -> Element<'_, Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    let t = app.scroll_bench.is_some().then(std::time::Instant::now);
+    let page = page(app);
+    if let (Some(t), Ok(mut v)) = (t, super::bench::VIEW_MS.lock()) {
+        v.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    page
+}
+
+fn page(app: &App) -> Element<'_, Message> {
     let left = container(
         column![
             column![
@@ -277,34 +257,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn virtual_range_covers_viewport_plus_overscan() {
-        let s = Scroll {
-            offset: 0.0,
-            height: layout::MAIL_ROW * 10.0,
-        };
-        assert_eq!(s.range(5), (0, 5));
-        let (f, l) = s.range(1000);
-        assert_eq!(f, 0);
-        assert!((10..=10 + 1 + 2 * OVERSCAN).contains(&l));
-        let s = Scroll {
-            offset: layout::MAIL_ROW * 100.0,
-            height: layout::MAIL_ROW * 10.0,
-        };
-        let (f, l) = s.range(1000);
-        assert_eq!(f, 100 - OVERSCAN);
-        assert!(l >= 110 && l - f < 30, "only a window is built: {f}..{l}");
-        // Past the end (list shrank under us).
-        assert_eq!(s.range(50), (50, 50));
-    }
-
-    #[test]
     fn offset_to_show_scrolls_minimally() {
-        let s = Scroll {
-            offset: layout::MAIL_ROW * 10.0,
-            height: layout::MAIL_ROW * 5.0,
+        let s = vlist::Scroll {
+            offset_y: layout::MAIL_ROW * 10.0,
+            viewport_h: layout::MAIL_ROW * 5.0,
         };
-        assert_eq!(s.offset_to_show(12), None);
-        assert_eq!(s.offset_to_show(9), Some(layout::MAIL_ROW * 9.0));
-        assert_eq!(s.offset_to_show(15), Some(layout::MAIL_ROW * 11.0));
+        assert_eq!(offset_to_show(s, 12), None);
+        assert_eq!(offset_to_show(s, 9), Some(layout::MAIL_ROW * 9.0));
+        assert_eq!(offset_to_show(s, 15), Some(layout::MAIL_ROW * 11.0));
     }
 }

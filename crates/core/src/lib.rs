@@ -34,9 +34,10 @@ pub enum Error {
         binary: String,
     },
     /// A local tool the source relies on (e.g. `gh`) is missing or not
-    /// signed in. The user's agent has to install or authenticate it.
-    #[error("setup needed: {tool} is missing or not signed in")]
-    SetupNeeded { tool: String },
+    /// signed in, or Mail has no account. The user's agent has to fix it;
+    /// `hint` says how, in one short English sentence.
+    #[error("setup needed: {tool}: {hint}")]
+    SetupNeeded { tool: String, hint: String },
     #[error("timed out after {0:?}")]
     Timeout(Duration),
     #[error("external command failed: {0}")]
@@ -79,6 +80,16 @@ impl SourceKind {
             Self::Calendar => "calendar",
             Self::Github => "github",
             Self::Ai => "ai",
+        }
+    }
+
+    /// English label (first-run screen, CLI).
+    pub fn label_en(self) -> &'static str {
+        match self {
+            Self::Mail => "Mail",
+            Self::Calendar => "Calendar",
+            Self::Github => "GitHub",
+            Self::Ai => "AI",
         }
     }
 
@@ -140,10 +151,92 @@ pub enum SourceState {
     Ok,
     /// Currently syncing in the background.
     Syncing,
-    /// Blocked on a macOS permission.
-    NeedsPermission { permission: Permission },
+    /// Blocked on a macOS permission that `binary` (the app macOS holds
+    /// responsible: `Daily.app`, or the terminal running `daily`) must get.
+    /// Stored statuses from before the rename (`needs_permission`) still load.
+    #[serde(alias = "needs_permission")]
+    PermissionNeeded {
+        permission: Permission,
+        #[serde(default)]
+        binary: String,
+    },
+    /// A local tool or account is missing (`gh` not installed or signed out,
+    /// `claude` missing, Mail without an account). `hint` is the fix.
+    SetupNeeded { tool: String, hint: String },
     /// Last sync failed; cached data is still shown.
     Error { message: String },
+}
+
+impl SourceState {
+    /// The state a failed sync leaves behind.
+    pub fn from_error(e: &Error) -> Self {
+        match e {
+            Error::PermissionDenied { permission, binary } => Self::PermissionNeeded {
+                permission: *permission,
+                binary: binary.clone(),
+            },
+            Error::SetupNeeded { tool, hint } => Self::SetupNeeded {
+                tool: tool.clone(),
+                hint: hint.clone(),
+            },
+            other => Self::Error {
+                message: other.to_string(),
+            },
+        }
+    }
+
+    /// Needs something from the user or their agent (not just a retry).
+    pub fn needs_action(&self) -> bool {
+        matches!(
+            self,
+            Self::PermissionNeeded { .. } | Self::SetupNeeded { .. }
+        )
+    }
+
+    /// One plain English line (`daily status`, agents).
+    pub fn describe_en(&self) -> String {
+        match self {
+            Self::Off => "off".into(),
+            Self::Ok => "ok".into(),
+            Self::Syncing => "syncing".into(),
+            Self::PermissionNeeded { permission, binary } if binary.is_empty() => {
+                format!("needs {permission}")
+            }
+            Self::PermissionNeeded { permission, binary } => {
+                format!("needs {permission} for {binary}")
+            }
+            Self::SetupNeeded { hint, .. } => format!("setup needed: {hint}"),
+            Self::Error { message } => format!("error: {message}"),
+        }
+    }
+
+    /// One plain Swedish line (the UI).
+    pub fn describe_sv(&self) -> String {
+        match self {
+            Self::Off => "av".into(),
+            Self::Ok => "klar".into(),
+            Self::Syncing => "synkar".into(),
+            Self::PermissionNeeded { permission, binary } => {
+                let p = match permission {
+                    Permission::Calendar => "Kalender-åtkomst",
+                    Permission::FullDiskAccess => "Fullständig skivåtkomst",
+                    Permission::Automation => "Automatisering",
+                };
+                if binary.is_empty() {
+                    format!("behöver {p}")
+                } else {
+                    format!("behöver {p} för {binary}")
+                }
+            }
+            Self::SetupNeeded { tool, .. } => match tool.as_str() {
+                "gh" => "gh saknas eller är inte inloggat".into(),
+                "claude" => "claude saknas eller är inte inloggat".into(),
+                "mail" => "Mail har inget konto: öppna Mail och lägg till ett".into(),
+                other => format!("{other} behöver ställas in"),
+            },
+            Self::Error { message } => format!("fel: {message}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -529,6 +622,47 @@ mod tests {
             r#""draft_reply""#
         );
         assert_eq!(AiAction::DraftReply.label_sv(), "Utkast till svar");
+    }
+
+    #[test]
+    fn source_state_from_errors_and_legacy_json() {
+        let s = SourceState::from_error(&Error::PermissionDenied {
+            permission: Permission::FullDiskAccess,
+            binary: "Daily.app".into(),
+        });
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"state":"permission_needed","permission":"full_disk_access","binary":"Daily.app"}"#
+        );
+        assert!(s.needs_action());
+        assert_eq!(s.describe_en(), "needs Full Disk Access for Daily.app");
+        assert!(s.describe_sv().contains("Fullständig skivåtkomst"));
+
+        let s = SourceState::from_error(&Error::SetupNeeded {
+            tool: "mail".into(),
+            hint: "open Mail and add an account".into(),
+        });
+        assert_eq!(
+            s.describe_en(),
+            "setup needed: open Mail and add an account"
+        );
+        assert!(s.describe_sv().contains("öppna Mail"));
+        assert!(matches!(
+            SourceState::from_error(&Error::Parse("x".into())),
+            SourceState::Error { .. }
+        ));
+
+        // Statuses stored before the rename still load.
+        let old: SourceState =
+            serde_json::from_str(r#"{"state":"needs_permission","permission":"calendar"}"#)
+                .unwrap();
+        assert_eq!(
+            old,
+            SourceState::PermissionNeeded {
+                permission: Permission::Calendar,
+                binary: String::new()
+            }
+        );
     }
 
     #[test]

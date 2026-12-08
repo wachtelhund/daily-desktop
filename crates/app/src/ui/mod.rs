@@ -8,6 +8,7 @@
 //! (no string clones per row), and the mail list is virtualised.
 
 mod ai_sheet;
+mod bench;
 mod calendar;
 mod derived;
 mod first_run;
@@ -22,9 +23,10 @@ use crate::jobs;
 use crate::runtime::{self, Bus, Handles, SyncRequest};
 use crate::startup;
 use crate::theme::{self, color, size, space};
+use crate::vlist;
 use chrono::{DateTime, Local, NaiveDate};
 use daily_agentlink::UpdateAction;
-use daily_core::{AiAction, ItemRef, Snapshot, SourceState, SyncEvent};
+use daily_core::{AiAction, ItemRef, Snapshot, SyncEvent};
 use daily_updater::UpdateState;
 use derived::{Derived, MailFilter, Target};
 use iced::widget::{Column, button, column, container, mouse_area, opaque, row, stack, text};
@@ -103,7 +105,9 @@ pub struct App {
     // Mail
     mail_filter: MailFilter,
     sel_mail: Option<String>,
-    mail_scroll: mail::Scroll,
+    mail_scroll: vlist::Scroll,
+    /// `--bench-scroll` state.
+    scroll_bench: Option<bench::ScrollBench>,
     mail_body: Option<(String, Result<String, String>)>,
     draft: text_editor::Content,
     draft_for: Option<String>,
@@ -150,7 +154,11 @@ pub enum Message {
     BriefOpen(usize),
 
     MailFilter(MailFilter),
-    MailScrolled(f32, f32),
+    MailScrolled(vlist::Scroll),
+    /// Full mail list for the Mail page, paged from the store off the UI thread.
+    MailLoaded(Result<Vec<daily_core::MailItem>, String>),
+    /// A frame was drawn while `--bench-scroll` runs.
+    BenchFrame(Instant),
     MailBody(String, Result<String, String>),
     DraftEdit(text_editor::Action),
     CopyDraft,
@@ -229,7 +237,8 @@ impl App {
             notice: None,
             mail_filter: MailFilter::default(),
             sel_mail: None,
-            mail_scroll: mail::Scroll::default(),
+            mail_scroll: vlist::Scroll::default(),
+            scroll_bench: None,
             mail_body: None,
             draft: text_editor::Content::new(),
             draft_for: None,
@@ -341,7 +350,7 @@ impl App {
     fn mail_scroll_offset_to_show(&self, idx: u32) -> Task<Message> {
         let list = self.derived.mail_list(self.mail_filter);
         match list.iter().position(|&i| i == idx) {
-            Some(pos) => match self.mail_scroll.offset_to_show(pos) {
+            Some(pos) => match mail::offset_to_show(self.mail_scroll, pos) {
                 Some(y) => operation::scroll_to(
                     mail::LIST_ID,
                     operation::AbsoluteOffset {
@@ -557,11 +566,16 @@ impl App {
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                 }
+                let mail_changed = matches!(e, SyncEvent::Mail(_));
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
                 self.snap.apply(e);
                 self.rebuild();
+                if mail_changed && self.page == Page::Mail {
+                    // The bus carries the bounded snapshot list; reload the full one.
+                    return load_mail();
+                }
             }
             Message::Bus(Bus::Update(s)) => self.update = s,
             Message::Bus(Bus::AgentContact) => self.first_run.on_agent_contact(),
@@ -571,6 +585,10 @@ impl App {
                 if startup::bench() {
                     println!("{}", startup::bench_line());
                     return iced::exit();
+                }
+                if startup::bench_scroll() {
+                    self.page = Page::Mail;
+                    return load_mail();
                 }
             }
             Message::Tick => {
@@ -621,8 +639,8 @@ impl App {
 
             Message::MailFilter(f) => {
                 self.mail_filter = f;
-                self.mail_scroll = mail::Scroll {
-                    offset: 0.0,
+                self.mail_scroll = vlist::Scroll {
+                    offset_y: 0.0,
                     ..self.mail_scroll
                 };
                 return operation::scroll_to(
@@ -633,9 +651,18 @@ impl App {
                     },
                 );
             }
-            Message::MailScrolled(offset, height) => {
-                self.mail_scroll = mail::Scroll { offset, height };
+            Message::MailScrolled(s) => self.mail_scroll = s,
+            Message::MailLoaded(Ok(v)) => {
+                // The full list replaces the snapshot's bounded one; derived is
+                // rebuilt once here, never per frame.
+                self.snap.mail = v;
+                self.rebuild();
+                if startup::bench_scroll() && self.scroll_bench.is_none() {
+                    self.scroll_bench = Some(bench::ScrollBench::default());
+                }
             }
+            Message::MailLoaded(Err(e)) => self.load_error = Some(e),
+            Message::BenchFrame(t) => return bench::frame(self, t),
             Message::MailBody(id, r) => {
                 if self.sel_mail.as_deref() == Some(id.as_str()) {
                     self.mail_body = Some((id, r));
@@ -733,8 +760,28 @@ impl App {
     }
 }
 
+/// Most mail the Mail page holds in memory (paged from the store).
+const MAIL_PAGE_MAX: usize = 20_000;
+
+fn load_mail() -> Task<Message> {
+    Task::perform(
+        async {
+            daily_store::Store::open(&daily_store::default_path())
+                .and_then(|s| s.mail_page(None, MAIL_PAGE_MAX))
+                .map_err(|e| e.to_string())
+        },
+        Message::MailLoaded,
+    )
+}
+
 fn update(app: &mut App, msg: Message) -> Task<Message> {
-    app.update(msg)
+    let before = app.page;
+    let task = app.update(msg);
+    if app.page == Page::Mail && before != Page::Mail {
+        // Entering the Mail page (click, shortcut, palette): load every cached mail.
+        return Task::batch([task, load_mail()]);
+    }
+    task
 }
 
 // ---------------------------------------------------------------------------
@@ -747,7 +794,12 @@ fn subscription(app: &App) -> Subscription<Message> {
         Subscription::run(clock_stream),
         iced::event::listen_with(on_event),
     ];
-    if app.drawn {
+    if app.scroll_bench.is_some() {
+        Subscription::batch(
+            base.into_iter()
+                .chain([iced::window::frames().map(Message::BenchFrame)]),
+        )
+    } else if app.drawn {
         Subscription::batch(base)
     } else {
         // Probe for the first redraw; dropped right after so it costs nothing later.
@@ -985,12 +1037,7 @@ fn rail_footer(app: &App) -> Element<'_, Message> {
         col = col.push(text(e).size(size::CAPTION).color(color::ORANGE));
     }
     for s in &app.snap.sources {
-        let (dot, c) = match &s.state {
-            SourceState::Ok => ("●", color::CYAN),
-            SourceState::Syncing => ("◌", color::CYAN),
-            SourceState::Off => ("○", color::TEXT_MUTED),
-            SourceState::NeedsPermission { .. } | SourceState::Error { .. } => ("●", color::ORANGE),
-        };
+        let (dot, c) = first_run::state_mark(&s.state);
         col = col.push(
             row![
                 mono(dot).size(size::CAPTION).color(c),
@@ -1003,9 +1050,9 @@ fn rail_footer(app: &App) -> Element<'_, Message> {
             .spacing(space::SM)
             .align_y(Alignment::Center),
         );
-        if let SourceState::NeedsPermission { permission } = &s.state {
+        if s.state.needs_action() {
             col = col.push(
-                text(format!("Behöver {permission}"))
+                text(s.state.describe_sv())
                     .size(size::CAPTION)
                     .color(color::ORANGE),
             );

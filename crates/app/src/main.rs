@@ -10,6 +10,7 @@ mod runtime;
 mod startup;
 mod theme;
 mod ui;
+mod vlist;
 
 use clap::Parser;
 use std::process::ExitCode;
@@ -18,6 +19,7 @@ fn main() -> ExitCode {
     let mut args = cli::Cli::parse();
     let Some(cmd) = args.cmd.take() else {
         startup::set_bench(args.bench_startup);
+        startup::set_bench_scroll(args.bench_scroll);
         return match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
