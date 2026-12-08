@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+daily-core = { path = "crates/core" }
+daily-store = { path = "crates/store" }
+daily-mail = { path = "crates/mail" }
+daily-calendar = { path = "crates/calendar" }
+daily-github = { path = "crates/github" }
+daily-ai = { path = "crates/ai" }
+daily-agentlink = { path = "crates/agentlink" }
+daily-updater = { path = "crates/updater" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "thread-pool", "crisp"] }
+clap = { version = "4", features = ["derive"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2

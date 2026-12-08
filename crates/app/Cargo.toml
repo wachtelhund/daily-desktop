@@ -1,0 +1,29 @@
+[package]
+name = "daily-app"
+description = "Daily: native desktop UI and the `daily` CLI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "daily"
+path = "src/main.rs"
+
+[dependencies]
+daily-core.workspace = true
+daily-store.workspace = true
+daily-mail.workspace = true
+daily-calendar.workspace = true
+daily-github.workspace = true
+daily-ai.workspace = true
+daily-agentlink.workspace = true
+daily-updater.workspace = true
+iced.workspace = true
+clap.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

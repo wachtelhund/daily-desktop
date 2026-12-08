@@ -1,0 +1,18 @@
+[package]
+name = "daily-store"
+description = "Local SQLite (WAL) cache: migrations and instant-load snapshot."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+daily-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

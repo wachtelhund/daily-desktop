@@ -1,0 +1,16 @@
+[package]
+name = "daily-updater"
+description = "Self-update: check, download, verify, swap, relaunch, rollback, from public GitHub Releases over HTTPS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+daily-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "daily-mail"
+description = "Mail source: local Mail store (Envelope Index + .emlx), AppleScript fallback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+daily-core.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

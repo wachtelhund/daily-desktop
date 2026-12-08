@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Gate: must be green before any task is done.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "== cargo fmt --check"
+cargo fmt --all --check
+echo "== cargo clippy (-D warnings)"
+cargo clippy --workspace --all-targets -- -D warnings
+echo "== cargo test"
+cargo test --workspace
+echo "== gitleaks (full history, redacted)"
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "gitleaks not installed" >&2
+  exit 1
+fi
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+  gitleaks detect --source . --redact --no-banner
+else
+  echo "(no commits yet; nothing to scan in history)"
+fi
+echo "gate: OK"

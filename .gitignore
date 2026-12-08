@@ -1,0 +1,21 @@
+# build
+/target/
+dist/
+# agent/operator files
+.claude/
+BRIEF-*.md
+# local data and secrets: never commit
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+.env
+.env*
+*.key
+*.pem
+*.minisign
+*.p12
+.cache/
+.config/
+.daily/
+.DS_Store
