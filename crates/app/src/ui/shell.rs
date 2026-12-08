@@ -122,15 +122,12 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
         .into()
 }
 
-pub(super) fn source_mark(s: &SourceState) -> (iced::Color, bool) {
+pub(super) fn source_mark(s: &SourceState) -> iced::Color {
     match s {
-        SourceState::Ok => (color::CYAN, true),
-        SourceState::Syncing => (color::CYAN, true),
-        SourceState::Off => (color::TEXT_FAINT, false),
-        SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => {
-            (color::MAGENTA, true)
-        }
-        SourceState::Error { .. } => (color::ORANGE, true),
+        SourceState::Ok | SourceState::Syncing => color::CYAN,
+        SourceState::Off => color::TEXT_FAINT,
+        SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => color::MAGENTA,
+        SourceState::Error { .. } => color::ORANGE,
     }
 }
 
@@ -233,7 +230,7 @@ fn sync_indicator(app: &App) -> Element<'_, Message> {
         (color::TEXT_FAINT, "Not synced yet".to_owned())
     };
     let mut r = row![
-        dot(c, true),
+        dot(c),
         mono(msg).size(size::CAPTION).color(color::TEXT_MUTED)
     ]
     .spacing(space::SM)

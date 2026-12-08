@@ -102,7 +102,7 @@ pub fn view<'a>(s: &UpdateState) -> Option<Element<'a, Message>> {
     let dot = container(iced::widget::space())
         .width(Length::Fixed(layout::DOT))
         .height(Length::Fixed(layout::DOT))
-        .style(theme::status_dot(lk.c, true, lk.live));
+        .style(theme::status_dot(lk.c, true));
     let mut head = row![
         dot,
         text(lk.title).size(size::SMALL).font(theme::SANS_SEMIBOLD)

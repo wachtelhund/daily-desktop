@@ -265,7 +265,7 @@ pub const MONO_BOLD: Font = Font {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Nod Synthwave",
+        "Nod Dark",
         iced::theme::Palette {
             background: color::BG,
             text: color::TEXT,
@@ -406,7 +406,7 @@ pub fn scanline(_: &Theme) -> container::Style {
 pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: Border {
-            color: alpha(c, 0.9 * a),
+            color: alpha(c, tone::EDGE_LIVE * a),
             width: stroke::HAIRLINE,
             radius: radius::MD.into(),
         },
@@ -419,7 +419,7 @@ pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: Border {
-            color: alpha(c, 0.8 * a),
+            color: alpha(c, tone::EDGE_LIVE * a),
             width: stroke::HAIRLINE,
             radius: radius::PILL.into(),
         },
@@ -564,14 +564,10 @@ pub fn card(_: &Theme) -> container::Style {
     }
 }
 
-/// Hero card (AI brief): a slightly raised surface, hairline edge.
+/// Hero card (AI brief): a flat, slightly raised surface, hairline edge.
 pub fn card_accent(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-                .add_stop(0.0, color::SURFACE_2)
-                .add_stop(1.0, color::SURFACE),
-        ))),
+        background: Some(Background::Color(color::SURFACE_2)),
         border: border(color::BORDER, radius::LG),
         text_color: Some(color::TEXT),
         ..Default::default()
@@ -615,7 +611,7 @@ pub fn pill(c: Color) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// A status dot. `filled = false` draws a ring (waiting).
-pub fn status_dot(c: Color, filled: bool, _lit: bool) -> impl Fn(&Theme) -> container::Style {
+pub fn status_dot(c: Color, filled: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: filled.then_some(Background::Color(c)),
         border: Border {
@@ -1313,5 +1309,13 @@ mod tests {
         assert_eq!(card(&t).shadow, Shadow::default());
         let b = button_primary(&t, button::Status::Hovered);
         assert_eq!(b.shadow, Shadow::default());
+        // Every border is a hairline; motion rings never outshine a live edge.
+        assert_eq!(card(&t).border.width, stroke::HAIRLINE);
+        assert!(pulse_ring(color::MAGENTA, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
+        assert!(ring(color::CYAN, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
+        assert!(matches!(
+            card_accent(&t).background,
+            Some(Background::Color(_))
+        ));
     }
 }

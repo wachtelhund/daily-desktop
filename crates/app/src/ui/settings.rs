@@ -25,16 +25,16 @@ fn card<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a
         .into()
 }
 
-fn dot<'a>(c: iced::Color, lit: bool) -> Element<'a, Message> {
+fn dot<'a>(c: iced::Color) -> Element<'a, Message> {
     container(Space::new())
         .width(Length::Fixed(layout::DOT))
         .height(Length::Fixed(layout::DOT))
-        .style(theme::status_dot(c, true, lit))
+        .style(theme::status_dot(c, true))
         .into()
 }
 
 fn source_row<'a>(app: &'a App, s: &'a SourceStatus) -> Element<'a, Message> {
-    let (c, lit) = super::shell::source_mark(&s.state);
+    let c = super::shell::source_mark(&s.state);
     let state = if s.enabled {
         s.state.describe()
     } else {
@@ -50,7 +50,7 @@ fn source_row<'a>(app: &'a App, s: &'a SourceStatus) -> Element<'a, Message> {
         })
         .unwrap_or_else(|| "never synced".to_owned());
     row![
-        dot(c, lit),
+        dot(c),
         text(super::shell::source_label(s.kind))
             .size(size::BODY)
             .width(Length::Fixed(space::CHECKLIST_LABEL)),
@@ -94,12 +94,9 @@ fn sources(app: &App) -> Element<'_, Message> {
 fn agent(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.agent_missing {
         column![
-            row![
-                dot(color::MAGENTA, false),
-                text("Not connected").size(size::BODY)
-            ]
-            .spacing(space::LG)
-            .align_y(Alignment::Center),
+            row![dot(color::MAGENTA), text("Not connected").size(size::BODY)]
+                .spacing(space::LG)
+                .align_y(Alignment::Center),
             faint(
                 "Ask your agent to save its webhook in ~/.nod/agent.json. Nod signs every \
                  request; mail is sent only when you approve.",
@@ -111,7 +108,7 @@ fn agent(app: &App) -> Element<'_, Message> {
     } else {
         let name = app.agent_name.as_deref().unwrap_or("your agent");
         row![
-            dot(color::CYAN, true),
+            dot(color::CYAN),
             text(name).size(size::BODY).width(Length::Fill),
             mono("webhook configured")
                 .size(size::CAPTION)
