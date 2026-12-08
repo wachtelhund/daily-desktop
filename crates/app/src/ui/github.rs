@@ -92,14 +92,24 @@ pub fn fix_msg(s: Sel) -> Option<Message> {
     matches!(s, Sel::Pr(_) | Sel::Issue(_)).then_some(Message::FixFor(FixSubject::Item(s)))
 }
 
-/// The Fix column at the end of a row (ui3's shared Fix button).
-fn fix_cell<'a>(s: Sel) -> Element<'a, Message> {
-    let b: Element<'a, Message> = match fix_msg(s) {
-        Some(m) => super::fix::button(m),
-        None => iced::widget::space().into(),
-    };
-    container(b)
-        .width(Length::Fixed(FIX_W))
+/// "Act" for a GitHub row: ui3's prompt box ("Tell <agent> what to do…")
+/// with this PR/issue attached as the item.
+pub fn act_msg(s: Sel) -> Option<Message> {
+    matches!(s, Sel::Pr(_) | Sel::Issue(_)).then_some(Message::ActFor(FixSubject::Item(s)))
+}
+
+/// The actions column at the end of a row: Act (general) and Fix, using
+/// ui3's shared buttons.
+fn actions_cell<'a>(s: Sel) -> Element<'a, Message> {
+    let mut r = row![].spacing(space::XS).align_y(Alignment::Center);
+    if let Some(m) = act_msg(s) {
+        r = r.push(super::fix::act_button(m));
+    }
+    if let Some(m) = fix_msg(s) {
+        r = r.push(super::fix::button(m));
+    }
+    container(r)
+        .width(Length::Fixed(ACTIONS_W))
         .align_x(Alignment::End)
         .into()
 }
@@ -182,12 +192,12 @@ struct Geo {
     title_w: f32,
     /// Room for the "Checks passed" text column.
     ci_text: bool,
-    /// Room for a Fix button on each row (the detail panel always has one).
+    /// Room for Act + Fix on each row (the detail panel always has both).
     fix: bool,
 }
 
-/// Narrower lists keep Fix in the detail panel only, so titles stay readable.
-const FIX_MIN_LIST_W: f32 = 600.0;
+/// Narrower lists keep Act/Fix in the detail panel only, so titles stay readable.
+const FIX_MIN_LIST_W: f32 = 680.0;
 
 /// Fixed columns of a row: dot, number, gaps, padding.
 const ROW_FIXED: f32 = layout::DOT
@@ -197,8 +207,8 @@ const ROW_FIXED: f32 = layout::DOT
     + 2.0 * space::MD
     + 2.0 * space::SM
     + space::MD;
-/// The Fix button column.
-const FIX_W: f32 = 72.0;
+/// The Act + Fix column.
+const ACTIONS_W: f32 = 156.0;
 /// The CI text column ("Checks running") and the draft chip.
 const CI_W: f32 = 116.0;
 const DRAFT_W: f32 = 56.0;
@@ -212,7 +222,7 @@ impl Geo {
             title_w -= CI_W + space::MD;
         }
         if fix {
-            title_w -= FIX_W + space::MD;
+            title_w -= ACTIONS_W + space::MD;
         }
         Self {
             title_w: title_w.max(80.0),
@@ -290,7 +300,7 @@ fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
         );
     }
     if g.fix {
-        body = body.push(fix_cell(Sel::Pr(i)));
+        body = body.push(actions_cell(Sel::Pr(i)));
     }
     button(body)
         .width(Length::Fill)
@@ -360,7 +370,7 @@ fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
         );
     }
     if g.fix {
-        body = body.push(fix_cell(Sel::Issue(i)));
+        body = body.push(actions_cell(Sel::Issue(i)));
     }
     button(body)
         .width(Length::Fill)
@@ -811,6 +821,25 @@ mod tests {
     }
 
     #[test]
+    fn act_opens_the_prompt_box_for_the_row() {
+        for sel in [Sel::Pr(0), Sel::Issue(0)] {
+            assert!(matches!(
+                act_msg(sel),
+                Some(Message::ActFor(FixSubject::Item(s))) if s == sel
+            ));
+        }
+        assert!(act_msg(Sel::Event(0)).is_none());
+        // Opening it on a PR attaches that PR (same target as Fix).
+        let mut app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        let _ = app.update(act_msg(Sel::Pr(0)).unwrap());
+        assert!(app.modal.is_some(), "the Act prompt box opened");
+        let (t, _) = app
+            .fix_target(FixSubject::Item(Sel::Pr(0)))
+            .expect("target");
+        assert_eq!(t.id, app.snap.pull_requests[0].id);
+    }
+
+    #[test]
     fn home_fix_on_a_github_item_starts_a_fix() {
         let mut app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
         let id = app.snap.issues[0].id.clone();
@@ -827,12 +856,12 @@ mod tests {
     #[test]
     fn row_geometry_keeps_room_for_fix() {
         // Narrowest list still leaves a usable title column next to Fix.
-        let narrow = Geo::new(520.0);
+        let narrow = Geo::new(640.0);
         assert!(!narrow.fix, "narrow rows leave Fix to the detail panel");
         assert!(narrow.title_w >= 300.0);
         let wide = Geo::new(900.0);
         assert!(wide.ci_text && wide.fix);
-        assert!(wide.title_w + ROW_FIXED + CI_W + FIX_W + 2.0 * space::MD <= 900.5);
+        assert!(wide.title_w + ROW_FIXED + CI_W + ACTIONS_W + 2.0 * space::MD <= 900.5);
         assert!(wide.title_w >= 300.0);
     }
 }
