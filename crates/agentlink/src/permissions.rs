@@ -230,6 +230,12 @@ pub fn test_source(
                 )
             }
         }
+        // Pushed by the agent; app::link answers the freshness check before this is reached.
+        SourceKind::Arc => (
+            false,
+            "nothing pushed yet: run `daily ingest arc --json <file>`".to_owned(),
+            None,
+        ),
         SourceKind::Mail => match probe_full_disk_access(home) {
             Grant::Denied => (
                 false,

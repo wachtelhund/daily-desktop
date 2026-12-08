@@ -278,6 +278,11 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
                     "a fresh push",
                     Some(format!("{cli} ingest calendar --json <file|->")),
                 ),
+                SourceKind::Arc => (
+                    Some("agent-bridge"),
+                    "a fresh push",
+                    Some(format!("{cli} ingest arc --json <file|->")),
+                ),
                 SourceKind::Github => (None, "gh auth status", None),
                 SourceKind::Ai => (None, "claude CLI installed and signed in", None),
             };
@@ -598,7 +603,8 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.join(SETUP_JSON)).unwrap()).unwrap();
         assert_eq!(j["schema"], SETUP_SCHEMA);
         assert_eq!(j["socket"], "~/.daily/daily.sock");
-        assert_eq!(j["sources"].as_array().unwrap().len(), 4);
+        assert_eq!(j["sources"].as_array().unwrap().len(), 5);
+        assert_eq!(j["sources"][4]["id"], "arc");
         assert_eq!(j["permissions"].as_array().unwrap().len(), 3);
         assert_eq!(
             j["permissions"][1]["request"],

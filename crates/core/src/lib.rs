@@ -71,10 +71,18 @@ pub enum SourceKind {
     Calendar,
     Github,
     Ai,
+    /// Projects and sites from Arc, pushed by the agent (`daily ingest arc`). Read-only.
+    Arc,
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 4] = [Self::Mail, Self::Calendar, Self::Github, Self::Ai];
+    pub const ALL: [SourceKind; 5] = [
+        Self::Mail,
+        Self::Calendar,
+        Self::Github,
+        Self::Ai,
+        Self::Arc,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -82,6 +90,7 @@ impl SourceKind {
             Self::Calendar => "calendar",
             Self::Github => "github",
             Self::Ai => "ai",
+            Self::Arc => "arc",
         }
     }
 
@@ -92,6 +101,7 @@ impl SourceKind {
             Self::Calendar => "Calendar",
             Self::Github => "GitHub",
             Self::Ai => "AI",
+            Self::Arc => "Arc",
         }
     }
 }
@@ -110,6 +120,7 @@ impl std::str::FromStr for SourceKind {
             "calendar" => Ok(Self::Calendar),
             "github" => Ok(Self::Github),
             "ai" => Ok(Self::Ai),
+            "arc" => Ok(Self::Arc),
             other => Err(Error::Parse(format!("unknown source: {other}"))),
         }
     }
@@ -373,6 +384,250 @@ pub struct Snapshot {
     pub insights: Vec<Insight>,
     pub brief: Option<Brief>,
     pub sources: Vec<SourceStatus>,
+    /// Arc projects and sites (pushed by the agent), sorted by due date, then name.
+    #[serde(default)]
+    pub arc: Vec<ArcItem>,
+}
+
+// ---------------------------------------------------------------------------
+// Arc (read-only projects and sites, pushed by the agent)
+// ---------------------------------------------------------------------------
+
+/// What an Arc item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArcKind {
+    Project,
+    Site,
+}
+
+/// A project or site from Arc. `url` always starts with the Arc base URL configured on this Mac
+/// (`daily sources configure arc --base-url <https url>`; never in the repo).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArcItem {
+    pub id: String,
+    pub kind: ArcKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    /// Due date. A `YYYY-MM-DD` due is local midnight and `due_all_day` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub due_all_day: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The site a project belongs to (free text from Arc).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+    pub url: String,
+}
+
+// ---------------------------------------------------------------------------
+// The user's agent (signed webhook out, `daily ingest agent` back)
+// ---------------------------------------------------------------------------
+
+/// What Daily asks the user's agent to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    MarkRead,
+    MarkUnread,
+    DraftReply,
+    /// A free question, or "Let AI fix it" from the AI panel (answer: summary + hint actions).
+    Ask,
+    /// "Fix" on any item: the agent answers with a [`Proposal`] of 1-3 actions.
+    Fix,
+    /// The user approved one proposed action (optionally with edited text).
+    Approve,
+    /// The user dismissed a proposal or one of its actions.
+    Dismiss,
+}
+
+impl AgentKind {
+    pub const ALL: [AgentKind; 7] = [
+        Self::MarkRead,
+        Self::MarkUnread,
+        Self::DraftReply,
+        Self::Ask,
+        Self::Fix,
+        Self::Approve,
+        Self::Dismiss,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MarkRead => "mark_read",
+            Self::MarkUnread => "mark_unread",
+            Self::DraftReply => "draft_reply",
+            Self::Ask => "ask",
+            Self::Fix => "fix",
+            Self::Approve => "approve",
+            Self::Dismiss => "dismiss",
+        }
+    }
+}
+
+/// The kind of item a request is about (`item.type` on the wire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentItemType {
+    Mail,
+    Event,
+    Pr,
+    Issue,
+    Arc,
+}
+
+/// `{"type": "mail|event|pr|issue|arc", "id": ".."}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentItem {
+    #[serde(rename = "type")]
+    pub kind: AgentItemType,
+    pub id: String,
+}
+
+impl From<&ItemRef> for AgentItem {
+    fn from(r: &ItemRef) -> Self {
+        let (kind, id) = match r {
+            ItemRef::Mail(id) => (AgentItemType::Mail, id),
+            ItemRef::Event(id) => (AgentItemType::Event, id),
+            ItemRef::PullRequest(id) => (AgentItemType::Pr, id),
+            ItemRef::Issue(id) => (AgentItemType::Issue, id),
+        };
+        Self {
+            kind,
+            id: id.clone(),
+        }
+    }
+}
+
+/// One hint in an `ask` answer (legacy list, kept).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAction {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
+}
+
+/// Where a request stands on the agent's side (`status` in `daily ingest agent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultStatus {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    /// Same as `done` (v1 short form).
+    Ok,
+    /// Same as `failed` (v1 short form).
+    Error,
+}
+
+impl ResultStatus {
+    /// Finished (done or failed): nothing more is expected for the request itself.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Ok | Self::Error)
+    }
+    pub fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::Error)
+    }
+}
+
+/// What a proposed action does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalActionType {
+    ForwardMail,
+    ReplyMail,
+    StartAgents,
+    ArcNote,
+    CalendarReply,
+    Other,
+}
+
+/// Lifecycle of one proposed action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionStatus {
+    Proposed,
+    Approved,
+    Running,
+    Done,
+    Failed,
+    Dismissed,
+}
+
+/// A mail recipient in a proposed forward/reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recipient {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub email: String,
+}
+
+/// One of the 1-3 actions in a fix proposal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposalAction {
+    pub action_id: String,
+    #[serde(rename = "type")]
+    pub kind: ProposalActionType,
+    pub title: String,
+    /// Exactly what will happen, human readable.
+    pub preview: String,
+    /// Text the user may edit before approving (a mail body or draft).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<Recipient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<AgentItem>,
+    pub status: ActionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The agent's plan for a `fix` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub summary: String,
+    pub actions: Vec<ProposalAction>,
+}
+
+/// The agent's answer to one request (`daily ingest agent`), merged over earlier pushes for the
+/// same `request_id`: later pushes update the status and per-action statuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentResult {
+    pub request_id: String,
+    pub kind: AgentKind,
+    pub status: ResultStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<AgentAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Proposal>,
+    /// The item the request was about, when Daily knows it (fix, draft_reply).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<AgentItem>,
+    pub received_at: DateTime<Utc>,
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +665,40 @@ pub enum SyncEvent {
         feed: Feed,
         ids: Vec<String>,
     },
+    /// Arc items pushed in (see [`SyncEvent::MailUpserted`]).
+    ArcUpserted {
+        items: Vec<ArcItem>,
+        new: Vec<String>,
+    },
+    /// The agent answered a request (`daily ingest agent`). The UI matches `request_id` with
+    /// the request it made; the result is also kept in the store for later lookups.
+    AgentResult(AgentResult),
+    /// A request to the agent changed delivery state (queued, delivered, retrying, failed).
+    AgentRequest {
+        request_id: String,
+        kind: AgentKind,
+        state: AgentDelivery,
+    },
+}
+
+/// Where a request to the agent is on its way out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AgentDelivery {
+    /// In the outbox, not sent yet (or waiting for the batch window).
+    Queued,
+    /// The webhook answered 2xx; the result comes later via `daily ingest agent`.
+    Delivered,
+    /// The last attempt failed; retried at `next_attempt`.
+    Retrying {
+        attempts: u32,
+        next_attempt: DateTime<Utc>,
+        error: String,
+    },
+    /// No agent configured (`~/.daily/agent.json` missing): kept until one is.
+    NotConfigured,
+    /// The agent's result arrived.
+    Answered,
 }
 
 /// A per-item collection in [`SyncEvent::Removed`].
@@ -418,6 +707,7 @@ pub enum SyncEvent {
 pub enum Feed {
     Mail,
     Events,
+    Arc,
 }
 
 fn upsert_by_id<T: Clone>(list: &mut Vec<T>, items: Vec<T>, id: impl Fn(&T) -> &str) {
@@ -427,6 +717,17 @@ fn upsert_by_id<T: Clone>(list: &mut Vec<T>, items: Vec<T>, id: impl Fn(&T) -> &
             None => list.push(it),
         }
     }
+}
+
+/// Arc order: due first (soonest first, undated last), then name.
+pub fn sort_arc(v: &mut [ArcItem]) {
+    v.sort_by(|a, b| {
+        (a.due.is_none(), a.due, a.name.to_lowercase()).cmp(&(
+            b.due.is_none(),
+            b.due,
+            b.name.to_lowercase(),
+        ))
+    });
 }
 
 impl Snapshot {
@@ -464,7 +765,14 @@ impl Snapshot {
             SyncEvent::Removed { feed, ids } => match feed {
                 Feed::Mail => self.mail.retain(|m| !ids.contains(&m.id)),
                 Feed::Events => self.events.retain(|e| !ids.contains(&e.id)),
+                Feed::Arc => self.arc.retain(|a| !ids.contains(&a.id)),
             },
+            SyncEvent::ArcUpserted { items, .. } => {
+                upsert_by_id(&mut self.arc, items, |a| &a.id);
+                sort_arc(&mut self.arc);
+            }
+            // Requests and results belong to the views that made them.
+            SyncEvent::AgentResult(_) | SyncEvent::AgentRequest { .. } => {}
         }
     }
 
@@ -529,6 +837,7 @@ impl ProviderId {
     pub fn available_for(kind: SourceKind) -> &'static [ProviderId] {
         match kind {
             SourceKind::Mail | SourceKind::Calendar => &Self::ALL,
+            SourceKind::Arc => &[Self::AgentBridge],
             SourceKind::Github | SourceKind::Ai => &[],
         }
     }
