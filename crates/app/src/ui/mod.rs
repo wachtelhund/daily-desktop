@@ -156,6 +156,8 @@ pub enum Page {
     /// Every request to the agent and where it stands: opens dd-ui3's tray
     /// panel over the current page (never the current page itself).
     Activity,
+    /// Settings, with source sync health (dd-ui).
+    Settings,
     /// "Do next": the ranked list across sources (the v0.3.0 home).
     Overview,
     Mail,
@@ -166,9 +168,10 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Ongoing,
         Page::Activity,
+        Page::Settings,
         Page::Mail,
         Page::Calendar,
         Page::Github,
@@ -176,26 +179,16 @@ impl Page {
         Page::Overview,
         Page::Ai,
     ];
-    /// The sidebar's primary items.
-    pub const PRIMARY: [Page; 2] = [Page::Ongoing, Page::Activity];
-    /// The collapsible "Sources" group: the raw views behind the matters.
-    pub const SOURCES: [Page; 6] = [
-        Page::Mail,
-        Page::Calendar,
-        Page::Github,
-        Page::Arc,
-        Page::Overview,
-        Page::Ai,
-    ];
-
-    pub fn is_source(self) -> bool {
-        Self::SOURCES.contains(&self)
-    }
+    /// The sidebar (and the palette's GO TO). Raw item lists (mail,
+    /// calendar, GitHub, Arc, Do next, AI) are evidence, not destinations:
+    /// reachable from a matter's sources, or "Open raw sources (debug)".
+    pub const NAV: [Page; 3] = [Page::Ongoing, Page::Activity, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Page::Ongoing => "Ongoing",
             Page::Activity => "Activity",
+            Page::Settings => "Settings",
             Page::Overview => "Do next",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
@@ -210,6 +203,7 @@ impl Page {
         match self {
             Page::Ongoing => "◈",
             Page::Activity => "≋",
+            Page::Settings => "⚙",
             Page::Overview => "≡",
             Page::Mail => "✉",
             Page::Calendar => "▦",
@@ -223,6 +217,7 @@ impl Page {
         match self {
             Page::Ongoing => "g o",
             Page::Activity => "g y",
+            Page::Settings => "g s",
             Page::Overview => "g d",
             Page::Mail => "g m",
             Page::Calendar => "g k",
@@ -319,8 +314,8 @@ pub struct App {
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
-    /// The sidebar's "Sources" group is expanded.
-    nav_sources_open: bool,
+    /// Evidence open on Ongoing: (matter id, source index).
+    evidence: Option<(String, usize)>,
 
     // Calendar
     week_start: NaiveDate,
@@ -423,8 +418,10 @@ pub enum Message {
     CopyDraft,
     /// Show / hide quoted history in the reader.
     ToggleQuoted,
-    /// Expand / collapse the sidebar's "Sources" group.
-    ToggleNavSources,
+    /// Open source `.1` of matter `.0` as read-only evidence.
+    OpenEvidence(u32, u32),
+    /// Back from evidence to the matter.
+    CloseEvidence,
     /// `u` / button: mark the open mail unread (locally now, agent queued).
     MarkUnread,
     /// Ask the user's agent to draft a reply to the open mail.
@@ -568,7 +565,7 @@ impl App {
             draft_source: DraftSource::None,
             draft_req: None,
             read_local: HashMap::new(),
-            nav_sources_open: false,
+            evidence: None,
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
@@ -600,10 +597,6 @@ impl App {
             self.tray.prune(Instant::now());
             self.tray.seen();
             self.modal = Some(Modal::Tray);
-        }
-        // Arriving on a source view (palette, shortcut, link) shows its group.
-        if self.page != page_before && self.page.is_source() {
-            self.nav_sources_open = true;
         }
         if self.page != page_before && self.drawn {
             let t = Instant::now();
@@ -715,6 +708,28 @@ impl App {
         self.rebuild();
     }
 
+    /// Show a matter's source as evidence; a mail loads its body (read-only
+    /// view; opening it counts as reading it).
+    fn open_evidence(&mut self, mi: u32, si: u32) -> Task<Message> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Task::none();
+        };
+        let Some(s) = m.sources.get(si as usize) else {
+            return Task::none();
+        };
+        self.matter_open = Some(m.id.clone());
+        self.evidence = Some((m.id.clone(), si as usize));
+        self.page = Page::Ongoing;
+        match pages::evidence::resolve(&self.snap, s) {
+            Some(pages::evidence::Item::Mail(i)) => {
+                // Load the body even when this mail was open before.
+                self.sel_mail = None;
+                self.select(Sel::Mail(i as u32))
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// Ask the user's agent for a reply draft to the open mail.
     fn request_draft(&mut self) {
         let Some(m) = self
@@ -798,7 +813,7 @@ impl App {
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
             // Arc items are not AI subjects (read-only, no Sel); activity is a panel.
-            Page::Arc | Page::Activity => None,
+            Page::Arc | Page::Activity | Page::Settings => None,
             Page::Ongoing | Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
@@ -892,7 +907,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
-            Page::Arc | Page::Activity => Vec::new(),
+            Page::Arc | Page::Activity | Page::Settings => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -1427,6 +1442,10 @@ impl App {
                 }
                 Task::none()
             }
+            Target::RawSources => {
+                self.page = Page::Mail;
+                Task::none()
+            }
             Target::Matter(i) => {
                 if let Some(m) = self.snap.matters.get(i as usize) {
                     self.matter_open = Some(m.id.clone());
@@ -1465,6 +1484,7 @@ impl App {
                 self.page = match g {
                     Go::Ongoing => Page::Ongoing,
                     Go::Activity => Page::Activity,
+                    Go::Settings => Page::Settings,
                     Go::Overview => Page::Overview,
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
@@ -1570,10 +1590,14 @@ impl App {
                 if let Some(m) = self.snap.matters.get(i as usize) {
                     self.matter_open = Some(m.id.clone());
                     self.sources_open = false;
+                    self.evidence = None;
                     self.page = Page::Ongoing;
                 }
             }
-            Message::CloseMatter => self.matter_open = None,
+            Message::CloseMatter => {
+                self.matter_open = None;
+                self.evidence = None;
+            }
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::Bus(Bus::Sync(e)) => {
@@ -1795,7 +1819,8 @@ impl App {
             }
             Message::DraftEdit(a) => self.draft.perform(a),
             Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
-            Message::ToggleNavSources => self.nav_sources_open = !self.nav_sources_open,
+            Message::OpenEvidence(mi, si) => return self.open_evidence(mi, si),
+            Message::CloseEvidence => self.evidence = None,
             Message::MarkUnread => {
                 if let Some(id) = self.sel_mail.clone() {
                     self.set_read(&id, false);
@@ -2444,10 +2469,6 @@ mod tests {
         let _ = super::update(&mut a, Message::Navigate(Page::Activity));
         assert_eq!(a.page, Page::Mail);
         assert!(a.tray_open());
-        // Source pages open the Sources group.
-        a.nav_sources_open = false;
-        let _ = super::update(&mut a, Message::Navigate(Page::Calendar));
-        assert!(a.nav_sources_open);
     }
 
     #[test]
@@ -2455,10 +2476,14 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::PaletteOpen);
         assert!(matches!(a.modal, Some(Modal::Palette)));
-        let _ = a.update(Message::PaletteQuery("calendar".into()));
+        let _ = a.update(Message::PaletteQuery("settings".into()));
         let _ = a.update(Message::PaletteSubmit);
         assert!(a.modal.is_none());
-        assert_eq!(a.page, Page::Calendar);
+        assert_eq!(a.page, Page::Settings);
+        let _ = a.update(Message::PaletteOpen);
+        let _ = a.update(Message::PaletteQuery("open raw sources".into()));
+        let _ = a.update(Message::PaletteSubmit);
+        assert_eq!(a.page, Page::Mail);
     }
 
     #[test]

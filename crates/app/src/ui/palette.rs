@@ -19,6 +19,7 @@ fn verb(t: Target) -> &'static str {
     match t {
         Target::Page(_) => "Go",
         Target::Refresh | Target::Help | Target::Ai | Target::ReduceMotion => "Run",
+        Target::RawSources => "Open",
         Target::Mail(_)
         | Target::Event(_)
         | Target::Pr(_)

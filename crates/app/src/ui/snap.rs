@@ -270,11 +270,35 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
-            "nav-sources-open",
-            "Sidebar: Ongoing + Activity, the Sources group expanded on Mail",
+            "evidence-mail",
+            "Evidence: a matter's mail thread opened from its Sources chips (read-only, back to the matter)",
             with(demo_app(demo::snapshot()), |a| {
-                a.page = Page::Mail;
-                a.nav_sources_open = true;
+                a.page = Page::Ongoing;
+                let _ = a.update(Message::OpenEvidence(0, 0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+            }),
+        ),
+        (
+            "evidence-unresolved",
+            "Evidence without a local copy (a chat thread): open the original",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                // Harbor Street grid matter, its Discord source.
+                let mi = a
+                    .snap
+                    .matters
+                    .iter()
+                    .position(|m| m.id == "m-harbor-depot-grid")
+                    .unwrap_or(0);
+                let si = a.snap.matters[mi]
+                    .sources
+                    .iter()
+                    .position(|s| s.kind == daily_core::matters::MatterSourceType::Discord)
+                    .unwrap_or(0);
+                let _ = a.update(Message::OpenEvidence(mi as u32, si as u32));
             }),
         ),
         (

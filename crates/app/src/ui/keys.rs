@@ -50,6 +50,7 @@ impl Press {
 pub enum Go {
     Ongoing,
     Activity,
+    Settings,
     /// "Do next" (the v0.3.0 home).
     Overview,
     Mail,
@@ -124,6 +125,7 @@ impl Shortcuts {
             return match p.key {
                 K::Char('o') => Some(Action::Go(Go::Ongoing)),
                 K::Char('y') => Some(Action::Go(Go::Activity)),
+                K::Char('s') => Some(Action::Go(Go::Settings)),
                 K::Char('d') => Some(Action::Go(Go::Overview)),
                 K::Char('m') => Some(Action::Go(Go::Mail)),
                 K::Char('k') => Some(Action::Go(Go::Calendar)),

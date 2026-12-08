@@ -2,8 +2,10 @@
 //! blocks they share. Styling comes only from `theme`.
 
 pub mod calendar;
+pub mod evidence;
 pub mod mail;
 pub mod mail_body;
+pub mod settings;
 
 use crate::theme::{self, color, size, size_extra, space};
 use crate::ui::Message;

@@ -4,7 +4,7 @@
 
 use super::page::{self, Header};
 use super::widgets::{divider_h, divider_v, dot, faint, keys, label, mono, muted};
-use super::{App, Message, Page, arc, derived};
+use super::{App, Message, Page, derived};
 use crate::theme::{self, color, layout, size, space};
 use daily_core::{SourceKind, SourceState};
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text};
@@ -69,31 +69,12 @@ fn logo<'a>() -> Element<'a, Message> {
     .into()
 }
 
-fn nav_count(app: &App, p: Page) -> usize {
-    let k = &app.derived.kpi;
-    match p {
-        Page::Ongoing => app
-            .snap
-            .matters
-            .iter()
-            .filter(|m| m.state != daily_core::matters::MatterState::Done)
-            .count(),
-        Page::Activity | Page::Overview => 0,
-        Page::Mail => k.unread,
-        Page::Calendar => k.meetings,
-        Page::Github => k.reviews,
-        Page::Arc => arc::active_count(app),
-        Page::Ai => app.snap.insights.len(),
-    }
-}
-
-fn nav_item(app: &App, p: Page, minor: bool) -> Element<'_, Message> {
+fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
     let selected = if p == Page::Activity {
         app.tray_open()
     } else {
         app.page == p && !app.tray_open()
     };
-    let fsize = if minor { size::SMALL } else { size::BODY };
     let bar: Element<'_, Message> = if selected {
         container(Space::new())
             .width(Length::Fixed(layout::ACCENT_BAR_W))
@@ -110,20 +91,14 @@ fn nav_item(app: &App, p: Page, minor: bool) -> Element<'_, Message> {
     } else {
         color::TEXT_FAINT
     };
-    let label_color = match (selected, minor) {
-        (true, _) => color::TEXT,
-        (false, true) => color::TEXT_MUTED,
-        (false, false) => color::TEXT,
-    };
-    let mut r = row![
+    let r = row![
         bar,
         text(p.icon())
-            .size(fsize)
+            .size(size::BODY)
             .color(icon_color)
             .width(Length::Fixed(18.0)),
         text(p.label())
-            .size(fsize)
-            .color(label_color)
+            .size(size::BODY)
             .font(if selected {
                 theme::SANS_SEMIBOLD
             } else {
@@ -133,20 +108,12 @@ fn nav_item(app: &App, p: Page, minor: bool) -> Element<'_, Message> {
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
-    let n = nav_count(app, p);
-    if n > 0 {
-        r = r.push(mono(n.to_string()).size(size::CAPTION).color(if selected {
-            color::CYAN
-        } else {
-            color::TEXT_FAINT
-        }));
-    }
-    let pad = if minor { space::XS } else { space::SM };
+    // No counts in the sidebar: what needs you lives on Ongoing.
     button(r)
         .width(Length::Fill)
         .padding(iced::Padding {
-            top: pad,
-            bottom: pad,
+            top: space::SM,
+            bottom: space::SM,
             left: 0.0,
             right: space::MD,
         })
@@ -191,7 +158,8 @@ fn source_state_text(app: &App, s: &daily_core::SourceStatus) -> String {
     }
 }
 
-fn sources(app: &App) -> Element<'_, Message> {
+/// Source sync health (shown on Settings).
+pub(crate) fn sources(app: &App) -> Element<'_, Message> {
     let mut col = Column::new().spacing(space::SM).push(label("SYNC"));
     for s in &app.snap.sources {
         let (c, lit) = source_mark(&s.state);
@@ -224,39 +192,14 @@ pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
 
 fn sidebar(app: &App) -> Element<'_, Message> {
     let mut nav = Column::new().spacing(space::XXS);
-    for p in Page::PRIMARY {
-        nav = nav.push(nav_item(app, p, false));
-    }
-    // "Sources": the raw views behind the matters, collapsed by default.
-    let open = app.nav_sources_open;
-    nav = nav.push(Space::new().height(Length::Fixed(space::MD)));
-    nav = nav.push(
-        button(
-            row![
-                label("SOURCES"),
-                Space::new().width(Length::Fill),
-                text(if open { "▾" } else { "▸" })
-                    .size(size::CAPTION)
-                    .color(color::TEXT_FAINT),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([space::XS, space::MD])
-        .style(theme::button_link)
-        .on_press(Message::ToggleNavSources),
-    );
-    if open {
-        for p in Page::SOURCES {
-            nav = nav.push(nav_item(app, p, true));
-        }
+    for p in Page::NAV {
+        nav = nav.push(nav_item(app, p));
     }
     let mut col = column![
         container(logo()).padding([space::XS, space::MD]),
         Space::new().height(Length::Fixed(space::XL)),
         nav,
         Space::new().height(Length::Fill),
-        container(sources(app)).padding([0.0, space::MD]),
     ]
     .padding(iced::Padding {
         top: space::XL,

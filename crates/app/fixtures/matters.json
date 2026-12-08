@@ -25,9 +25,10 @@
       "due": "2026-12-11",
       "updated_at": "2026-12-08T07:23:00Z",
       "sources": [
-        { "type": "thread", "ref": "mail-1", "label": "Pilot contract: final redlines", "url": "https://mail.example.com/t/pilot-redlines" },
+        { "type": "thread", "ref": "demo-thread-0", "label": "Pilot contract: final redlines", "url": "https://mail.example.com/t/pilot-redlines" },
         { "type": "doc", "ref": "contract-v7", "label": "Contract draft v7", "url": "https://docs.example.com/d/northwind-pilot-v7" },
-        { "type": "event", "ref": "evt-kickoff", "label": "Pilot kickoff, Tue 10:30" }
+        { "type": "event", "ref": "demo-event-2", "label": "Pilot kickoff, Tue 10:30" },
+        { "type": "arc", "ref": "projects/northwind-pilot", "label": "Northwind pilot (Arc)", "url": "https://arc.example.com/projects/northwind-pilot" }
       ],
       "tags": ["sales", "legal"]
     },
@@ -129,7 +130,7 @@
       },
       "updated_at": "2026-12-07T09:05:00Z",
       "sources": [
-        { "type": "mail", "ref": "mail-3", "label": "Invoice #4471 overdue" },
+        { "type": "mail", "ref": "demo-mail-2", "label": "Invoice #4471 overdue" },
         { "type": "doc", "ref": "inv-4471", "label": "Invoice #4471 (PDF)" },
         { "type": "other", "ref": "ledger", "label": "Ledger: November hosting" }
       ],
@@ -169,7 +170,7 @@
       "due": "2026-12-10",
       "updated_at": "2026-12-07T13:30:00Z",
       "sources": [
-        { "type": "thread", "ref": "mail-4", "label": "Offer letter: senior Rust engineer" },
+        { "type": "thread", "ref": "demo-thread-3", "label": "Offer letter: senior Rust engineer" },
         { "type": "doc", "ref": "offer-letter", "label": "Offer letter (signed by us)" }
       ],
       "tags": ["hiring"]
@@ -183,7 +184,7 @@
       "progress": 1.0,
       "updated_at": "2026-12-08T05:30:00Z",
       "sources": [
-        { "type": "thread", "ref": "mail-2", "label": "Re: Q1 roadmap review" },
+        { "type": "thread", "ref": "demo-thread-1", "label": "Re: Q1 roadmap review" },
         { "type": "doc", "ref": "roadmap-q1", "label": "Q1 roadmap", "url": "https://docs.example.com/d/roadmap-q1" }
       ],
       "tags": ["planning"]

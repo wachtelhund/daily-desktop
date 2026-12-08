@@ -31,7 +31,7 @@
       "summary": "Reminder with the three duplicate lines; asks for a credit note by Friday.",
       "link": "https://mail.example.com/t/invoice-4471",
       "matter_id": "m-invoice-4471-dispute",
-      "item": { "type": "mail", "id": "mail-3" }
+      "item": { "type": "mail", "id": "demo-mail-2" }
     },
     {
       "request_id": "8f1c2e4a-0b6d-4c1e-9a7f-1d2e3f4a5b04",

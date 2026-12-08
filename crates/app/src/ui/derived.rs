@@ -168,6 +168,8 @@ pub enum Target {
     Issue(u32),
     /// An Arc project/site (index into `snap.arc`): opens it in the browser.
     Arc(u32),
+    /// The raw item lists (mail first), for debugging what the agent sees.
+    RawSources,
     /// A matter (index into `snap.matters`): opens it on Ongoing.
     Matter(u32),
 }
@@ -662,7 +664,7 @@ impl Derived {
                 "",
             ));
         }
-        for p in Page::ALL {
+        for p in Page::NAV {
             palette.push(Entry::new(
                 Target::Page(p),
                 Group::GoTo,
@@ -671,6 +673,13 @@ impl Derived {
                 p.shortcut(),
             ));
         }
+        palette.push(Entry::new(
+            Target::RawSources,
+            Group::Actions,
+            "Open raw sources (debug)".to_owned(),
+            "the plain mail, calendar, GitHub and Arc lists behind your matters".to_owned(),
+            "",
+        ));
         palette.push(Entry::new(
             Target::Refresh,
             Group::Actions,
@@ -965,15 +974,23 @@ mod tests {
         let now = fixtures::now().with_timezone(&Local);
         let d = Derived::build(&snap, now, monday_of(now.date_naive()));
         let empty = d.search("");
-        assert!(empty.len() >= Page::ALL.len() + 2);
+        assert!(empty.len() >= Page::NAV.len() + 2);
         let hits = d.search("contract");
         assert_eq!(d.palette[hits[0] as usize].target, Target::Mail(0));
-        let hits = d.search("cal");
+        let hits = d.search("sett");
         assert_eq!(
             d.palette[hits[0] as usize].target,
-            Target::Page(Page::Calendar),
+            Target::Page(Page::Settings),
             "title-prefix match first"
         );
+        // Raw lists are no destination; only the debug command reaches them.
+        assert!(
+            !d.palette
+                .iter()
+                .any(|e| e.target == Target::Page(Page::Calendar))
+        );
+        let hits = d.search("raw sources");
+        assert_eq!(d.palette[hits[0] as usize].target, Target::RawSources);
         assert!(
             d.search("example/daily 42")
                 .iter()
