@@ -356,6 +356,7 @@ fn kind_glyph(k: AgentKind) -> &'static str {
         AgentKind::DoIt => "▶",
         AgentKind::Sync => "↻",
         AgentKind::StepDone | AgentKind::StepUndone => "☑",
+        AgentKind::Sync => "⟳",
     }
 }
 

@@ -67,6 +67,8 @@ pub enum Request {
     },
     /// "Act" on any item: what the user typed; answered with a proposal like `fix`.
     Act { item: AgentItem, prompt: String },
+    /// "Sync now" (use [`sync_now`]: it enforces one at a time and the 2-minute spacing).
+    Sync,
     /// "Do it for me" on a matter (`step_id: None`) or one of its steps.
     DoIt {
         matter: MatterRef,
@@ -93,6 +95,7 @@ impl Request {
             Self::Fix { .. } => AgentKind::Fix,
             Self::Act { .. } => AgentKind::Act,
             Self::DoIt { .. } => AgentKind::DoIt,
+            Self::Sync => AgentKind::Sync,
             Self::Approve { .. } => AgentKind::Approve,
             Self::Dismiss { .. } => AgentKind::Dismiss,
         }
@@ -122,6 +125,7 @@ impl Request {
                 b.item = Some(item);
                 b.prompt = Some(prompt);
             }
+            Self::Sync => b.scope = Some("all".into()),
             Self::DoIt { matter, prompt } => {
                 b.matter = Some(matter);
                 b.prompt = prompt.filter(|p| !p.trim().is_empty());
@@ -403,6 +407,114 @@ pub fn refresh_reply_guards(store: &Store, now: DateTime<Utc>) -> Result<Vec<Age
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// "Sync now" (v0.4.1): ask the agent to refresh everything it feeds Daily
+// ---------------------------------------------------------------------------
+
+/// The title of every sync request.
+pub const SYNC_TITLE: &str = "Syncing everything";
+/// At most one sync request per this many seconds (persisted across restarts).
+pub const SYNC_MIN_INTERVAL_SECS: i64 = 120;
+/// A sync the agent never answered stops blocking new ones after this long.
+pub const SYNC_STALE_SECS: i64 = 30 * 60;
+/// kv: the last sync request `{request_id, at}`.
+const SYNC_KEY: &str = "agent.sync.last";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LastSync {
+    request_id: String,
+    at: DateTime<Utc>,
+}
+
+/// Why [`sync_now`] did not send a new request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncRefused {
+    /// A sync is still running (no done/failed result yet): `request_id` started at `since`.
+    InFlight {
+        request_id: String,
+        since: DateTime<Utc>,
+    },
+    /// The last sync started less than 2 minutes ago; try again at `retry_at`.
+    TooSoon {
+        request_id: String,
+        since: DateTime<Utc>,
+        retry_at: DateTime<Utc>,
+    },
+    /// The store or the request could not be written.
+    Error(String),
+}
+
+impl std::fmt::Display for SyncRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InFlight { since, .. } => write!(f, "a sync is already running (since {since})"),
+            Self::TooSoon { retry_at, .. } => {
+                write!(f, "synced moments ago; try again at {retry_at}")
+            }
+            Self::Error(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<Error> for SyncRefused {
+    fn from(e: Error) -> Self {
+        Self::Error(e.to_string())
+    }
+}
+
+/// Is a sync request still running at `now` (delivered or not, no done/failed result yet)?
+fn sync_in_flight(store: &Store, last: &LastSync, now: DateTime<Utc>) -> bool {
+    if (now - last.at).num_seconds() >= SYNC_STALE_SECS {
+        return false;
+    }
+    if store.outbox_get(&last.request_id).ok().flatten().is_none() {
+        return false;
+    }
+    !stored_result(store, &last.request_id).is_some_and(|r| r.status.is_final())
+}
+
+/// [`sync_now`] on `store` at `now`.
+pub fn sync_now_in(store: &Store, now: DateTime<Utc>) -> std::result::Result<String, SyncRefused> {
+    let last: Option<LastSync> = store
+        .get_kv(SYNC_KEY)?
+        .and_then(|j| serde_json::from_str(&j).ok());
+    if let Some(l) = &last {
+        if sync_in_flight(store, l, now) {
+            return Err(SyncRefused::InFlight {
+                request_id: l.request_id.clone(),
+                since: l.at,
+            });
+        }
+        let retry_at = l.at + chrono::Duration::seconds(SYNC_MIN_INTERVAL_SECS);
+        if now < retry_at {
+            return Err(SyncRefused::TooSoon {
+                request_id: l.request_id.clone(),
+                since: l.at,
+                retry_at,
+            });
+        }
+    }
+    let id = request_in(store, Request::Sync, now)?;
+    store.set_kv(
+        SYNC_KEY,
+        &serde_json::to_string(&LastSync {
+            request_id: id.clone(),
+            at: now,
+        })
+        .map_err(Error::from)?,
+    )?;
+    Ok(id)
+}
+
+/// "Sync now": send `{kind: "sync", scope: "all"}` to the agent. At most one in flight and at
+/// most one per [`SYNC_MIN_INTERVAL_SECS`]; the activity entry stays running until the agent
+/// reports done or failed.
+pub fn sync_now() -> std::result::Result<String, SyncRefused> {
+    let id = sync_now_in(&open()?, Utc::now())?;
+    wake();
+    Ok(id)
+}
+
 /// kv: `agent.retry.<old request id>` = the request that re-ran it.
 const RETRY_KEY: &str = "agent.retry.";
 
@@ -578,6 +690,7 @@ pub fn title_for(store: &Store, req: &Request) -> String {
             None => format!("Asking: {}", first_words(prompt, 8)),
         },
         Request::Fix { item, .. } => format!("Fixing: {}", of_item(item)),
+        Request::Sync => SYNC_TITLE.to_owned(),
         Request::Act { item, prompt } => {
             format!("{} · {}", first_words(prompt, 8), of_item(item))
         }
@@ -700,6 +813,10 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
                     .map(|x| (x, a.request_id.clone()))
             });
         let mut state = activity_state(&e, r.as_ref());
+        // A delivered sync runs until the agent reports done or failed.
+        if kind == AgentKind::Sync && state == ActivityState::Sent {
+            state = ActivityState::Running;
+        }
         let mut action_failed_at = None;
         if r.is_none()
             && let Some((x, orig)) = &approved
