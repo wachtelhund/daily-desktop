@@ -244,7 +244,7 @@ pub enum Sel {
 pub enum FixSubject {
     Item(Sel),
     Arc(u32),
-    /// An agent matter (index into `snap.matters`).
+    /// An agent matter (index into `Snapshot::matters`).
     Matter(u32),
 }
 
@@ -292,8 +292,6 @@ pub struct App {
     anim_bench: Option<bench::AnimBench>,
     /// Live agent requests and results (Home rail).
     activity: activity::Feed,
-    /// The global activity tray (every request, survives panel close).
-    tray: tray::Tray,
     /// Ongoing: the matter open in the detail view (by id: survives pushes).
     matter_open: Option<String>,
     /// Ongoing detail: the Sources expander is open.
@@ -303,6 +301,8 @@ pub struct App {
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
+    /// The global activity tray (every request, survives panel close).
+    tray: tray::Tray,
     mail_body: Option<(String, Result<String, String>)>,
     /// The loaded body, rendered once (links, quotes, signature) for the reader.
     mail_render: Option<(String, pages::mail_body::Rendered)>,
@@ -558,11 +558,11 @@ impl App {
             scroll_bench: None,
             anim_bench: None,
             activity: activity::Feed::default(),
-            tray: tray::Tray::default(),
             matter_open: None,
             sources_open: false,
             quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
+            tray: tray::Tray::default(),
             mail_body: None,
             mail_render: None,
             show_quoted: false,
@@ -1394,7 +1394,6 @@ impl App {
         operation::focus(fix::ACT_INPUT_ID)
     }
 
-    /// Close any modal; a running AI request is cancelled.
     /// Close any modal. Nothing is cancelled: requests keep going and show
     /// in the activity tray (a local offline draft still saves itself).
     fn close_modal(&mut self) {
