@@ -308,6 +308,9 @@ pub struct RequestBody {
     /// Human title, as the activity tray shows it ("Drafting reply to ...").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `sync`: what to refresh (`"all"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// Longest request title.
@@ -329,6 +332,7 @@ impl RequestBody {
             dismiss: None,
             matter: None,
             title: None,
+            scope: None,
         }
     }
 
@@ -370,7 +374,25 @@ impl RequestBody {
         {
             return bad("matter is only for do_it, step_done and step_undone");
         }
+        if self.scope.is_some() && self.kind != AgentKind::Sync {
+            return bad("scope is only for sync");
+        }
         match self.kind {
+            AgentKind::Sync => {
+                if self.scope.as_deref() != Some("all") {
+                    return bad("scope must be \"all\"");
+                }
+                if marks
+                    || draft
+                    || approve
+                    || dismiss
+                    || matter
+                    || self.item.is_some()
+                    || self.prompt.is_some()
+                {
+                    return bad("only scope and title");
+                }
+            }
             AgentKind::DoIt => {
                 if !matter_ok(false) {
                     return bad("matter {id, step_id?} is required");

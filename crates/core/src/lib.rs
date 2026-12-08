@@ -461,10 +461,12 @@ pub enum AgentKind {
     StepDone,
     /// The user unticked a matter's next step.
     StepUndone,
+    /// "Sync now": refresh everything the agent feeds Daily (`scope: "all"`).
+    Sync,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 11] = [
+    pub const ALL: [AgentKind; 12] = [
         Self::MarkRead,
         Self::MarkUnread,
         Self::DraftReply,
@@ -476,6 +478,7 @@ impl AgentKind {
         Self::DoIt,
         Self::StepDone,
         Self::StepUndone,
+        Self::Sync,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -491,6 +494,7 @@ impl AgentKind {
             Self::DoIt => "do_it",
             Self::StepDone => "step_done",
             Self::StepUndone => "step_undone",
+            Self::Sync => "sync",
         }
     }
 

@@ -306,6 +306,10 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
 - `step_done` / `step_undone`: `matter: {{id, step_id}}`. The user ticked or
   unticked one of a matter's next steps (batched, at most every 5 s). Update
   your notes; no answer needed. Daily keeps the tick locally across pushes.
+- `sync`: `scope: "all"` (title "Syncing everything"). The user pressed
+  "Sync now": refresh everything you feed Daily (mail, calendar, Arc,
+  matters), then answer `{{"request_id", "kind": "sync", "status": "done"}}`
+  (or `failed` with an `error`); report `running` while you work.
 - `act` may also name a matter: `item: {{"type": "matter", "id": "m-..."}}`.
 
 Every request carries a human `title` (e.g. "Drafting reply to Example
