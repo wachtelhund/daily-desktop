@@ -83,6 +83,16 @@ pub fn slide_from<'a>(
     moved(faded, Vector::new((1.0 - p) * dx, 0.0), 1.0)
 }
 
+/// Draw `el` shifted by `v` (layout animation: a card still on its way
+/// from its old place). At rest it is the element itself.
+pub fn offset<'a>(el: impl Into<Element<'a, Message>>, v: Vector) -> Element<'a, Message> {
+    let el = el.into();
+    if v.x.abs() < 0.5 && v.y.abs() < 0.5 {
+        return el;
+    }
+    moved(el, v, 1.0)
+}
+
 /// Pop in from a smaller scale (`p` from an `out_back` tween overshoots a
 /// little): the next-step check, a "done" check.
 pub fn pop<'a>(el: impl Into<Element<'a, Message>>, p: f32) -> Element<'a, Message> {

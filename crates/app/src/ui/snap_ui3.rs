@@ -818,6 +818,32 @@ pub fn animations() -> Vec<super::snap::Anim> {
             },
         ),
         (
+            "card-reorder",
+            "A push reorders the Ongoing cards: they glide to their new places, a new one fades in",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.note_cards(t0 - std::time::Duration::from_secs(10));
+                    // The agent pushes: the second card jumps to the top and a
+                    // new matter arrives.
+                    let order = super::ongoing::split(a).0;
+                    if order.len() >= 2 {
+                        let (x, y) = (order[0] as usize, order[1] as usize);
+                        let px = a.snap.matters[x].priority;
+                        a.snap.matters[x].priority = a.snap.matters[y].priority + 1;
+                        a.snap.matters[y].priority = px;
+                    }
+                    let mut m = matter();
+                    m.id = "m-new-push".into();
+                    m.title = "Lakeside depot: approve the meter swap date".into();
+                    m.priority = 2;
+                    m.updated_at = chrono::Utc::now() + chrono::Duration::hours(1);
+                    a.snap.matters.push(m);
+                    a.rebuild();
+                    a.note_cards(t0);
+                })
+            },
+        ),
+        (
             "step-tick",
             "Next step ticked: the check pops, the strike-through draws across",
             |t| {

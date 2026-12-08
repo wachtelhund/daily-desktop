@@ -507,14 +507,36 @@ fn list_view(app: &App) -> Element<'_, Message> {
         .into();
     }
     let cards = iced::widget::responsive(move |area| {
+        let two = area.width >= TWO_COLUMNS;
+        // Grid position of index `i` (two columns fill row by row).
+        let at = |i: usize| -> iced::Vector {
+            if two {
+                iced::Vector::new(
+                    (i % 2) as f32 * (area.width + space::LG) / 2.0,
+                    (i / 2) as f32 * motion::dist::CARD_ROW,
+                )
+            } else {
+                iced::Vector::new(0.0, i as f32 * motion::dist::CARD_ROW)
+            }
+        };
         let cards: Vec<Element<'_, Message>> = list
             .iter()
             .enumerate()
             .map(|(n, &mi)| {
-                super::anim::enter(card(app, mi), app.card_progress(n.min(8)), color::BG)
+                let c = card(app, mi);
+                match app.card_move(&app.snap.matters[mi as usize].id) {
+                    // Moved: glide from the old place.
+                    Some((p, Some(from))) => {
+                        let d = at(from) - at(n);
+                        super::anim::offset(c, d * (1.0 - p))
+                    }
+                    // New in this push: fade + rise in.
+                    Some((p, None)) => super::anim::enter(c, p, color::BG),
+                    None => super::anim::enter(c, app.card_progress(n.min(8)), color::BG),
+                }
             })
             .collect();
-        if area.width >= TWO_COLUMNS {
+        if two {
             // Two columns, filled row by row so priority reads left to right.
             let mut left = Column::new().spacing(space::LG).width(Length::Fill);
             let mut right = Column::new().spacing(space::LG).width(Length::Fill);

@@ -72,6 +72,9 @@ pub mod dur {
 pub mod dist {
     /// Card entrance rise.
     pub const RISE: f32 = 12.0;
+    /// Estimated height of one Ongoing card row plus its gap (the layout
+    /// animation's step; cards are not measured).
+    pub const CARD_ROW: f32 = 212.0;
     /// View transition slide.
     pub const SLIDE: f32 = 24.0;
     /// Streamed-in item slide.

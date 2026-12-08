@@ -237,6 +237,11 @@ pub struct App {
     /// When the matter detail last opened or closed (its slide), and which way.
     matter_since: Instant,
     matter_back: bool,
+    /// Ongoing cards as last laid out (matter ids in order), and where
+    /// each came from when a push changed the set (`None` = new).
+    card_layout: Vec<String>,
+    card_from: std::collections::HashMap<String, Option<usize>>,
+    cards_moved: Instant,
     /// Ongoing detail: the Sources expander is open.
     sources_open: bool,
     /// Ongoing: the "Nothing for you right now" footer is open.
@@ -439,6 +444,9 @@ impl App {
             matter_open: None,
             matter_since: boot_t - Duration::from_secs(60),
             matter_back: false,
+            card_layout: Vec::new(),
+            card_from: std::collections::HashMap::new(),
+            cards_moved: boot_t - Duration::from_secs(60),
             sources_open: false,
             quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
@@ -464,6 +472,7 @@ impl App {
 
     /// Start motion for what changed in this update.
     fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        self.note_cards(Instant::now());
         // "Activity" is the tray panel over the current page, not a page of
         // its own: one place for every request (sidebar, g y, palette).
         if self.page == Page::Activity {
@@ -522,6 +531,43 @@ impl App {
             self.notice = Some("Could not queue the request for your agent");
         }
         Task::none()
+    }
+
+    /// A push changed the Ongoing cards: remember where each one was so the
+    /// cards glide to their new places and new ones fade in.
+    fn note_cards(&mut self, t: Instant) {
+        let now: Vec<String> = ongoing::split(self)
+            .0
+            .iter()
+            .map(|&i| self.snap.matters[i as usize].id.clone())
+            .collect();
+        if now == self.card_layout {
+            return;
+        }
+        if !self.card_layout.is_empty() && self.drawn {
+            self.card_from = now
+                .iter()
+                .map(|id| (id.clone(), self.card_layout.iter().position(|x| x == id)))
+                .collect();
+            self.cards_moved = t;
+            self.clock.keep_until(t + motion::dur::REORDER);
+        }
+        self.card_layout = now;
+    }
+
+    /// Where card `id` at `index` is drawn while the cards rearrange:
+    /// (progress, old index) — `None` when it just arrived.
+    fn card_move(&self, id: &str) -> Option<(f32, Option<usize>)> {
+        let p = motion::Tween::new(
+            self.cards_moved,
+            motion::dur::REORDER,
+            motion::ease::out_cubic,
+        )
+        .at(self.clock.now);
+        if p >= 1.0 {
+            return None;
+        }
+        Some((p, *self.card_from.get(id)?))
     }
 
     /// Matter detail opens (slides in from the right) or closes (the list
