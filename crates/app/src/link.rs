@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("daily"))
+    std::env::current_exe()
+        .map(|e| daily_agentlink::setup::prefer_nod(&e))
+        .unwrap_or_else(|_| PathBuf::from("nod"))
 }
 
 /// `sources.configure` in full: the Arc base URL first (Arc only), then [`configure_source`].
@@ -278,7 +280,7 @@ mod tests {
                 .iter()
                 .all(|p| p["needed"] == false)
         );
-        assert!(v["socket"].as_str().unwrap().ends_with("daily.sock"));
+        assert!(v["socket"].as_str().unwrap().ends_with("nod.sock"));
     }
 
     #[test]

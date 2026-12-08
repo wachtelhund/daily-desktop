@@ -1,4 +1,4 @@
-//! Local cache: SQLite in WAL mode under `~/Library/Application Support/Daily/`.
+//! Local cache: SQLite in WAL mode under `~/Library/Application Support/Nod/`.
 //!
 //! The store is the UI's first source of truth: at startup the app calls
 //! [`Store::load_snapshot`] (one read transaction, < 5 ms even with 5k mail
@@ -114,15 +114,19 @@ pub fn default_path() -> PathBuf {
     data_dir().join("daily.sqlite")
 }
 
-/// `~/Library/Application Support/Daily` (overridable with `DAILY_DATA_DIR`).
+/// `~/Library/Application Support/Nod` (overridable with `NOD_DATA_DIR`; `DAILY_DATA_DIR` is
+/// still honoured). Before 0.5.0 this was `.../Daily`, now a symlink to it
+/// ([`daily_core::migrate`]). The database file keeps its name (`daily.sqlite`, with its WAL).
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("DAILY_DATA_DIR") {
+    if let Some(dir) =
+        std::env::var_os("NOD_DATA_DIR").or_else(|| std::env::var_os("DAILY_DATA_DIR"))
+    {
         return PathBuf::from(dir);
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Library/Application Support/Daily")
+    home.join("Library/Application Support/Nod")
 }
 
 // ---------------------------------------------------------------------------

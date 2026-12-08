@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "daily", version = daily_updater::CURRENT_VERSION, about = "Daily: your day, local and instant.")]
+#[command(name = "nod", version = daily_updater::CURRENT_VERSION, about = "Nod: a nod is enough, then it gets done.")]
 pub struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]

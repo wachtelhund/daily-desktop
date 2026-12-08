@@ -7,13 +7,13 @@
 # and the cold-start budget.
 #
 #   scripts/m1-check.sh                  full check
-#   M1_SKIP_BUILD=1 scripts/m1-check.sh  reuse target/release/daily
+#   M1_SKIP_BUILD=1 scripts/m1-check.sh  reuse target/release/nod
 #   M1_STARTUP_BUDGET_MS=150             first-frame budget (median of 5)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BUDGET_MS="${M1_STARTUP_BUDGET_MS:-150}"
-BIN=./target/release/daily
+BIN=./target/release/nod
 pass() { printf '  ok   %s\n' "$*"; }
 fail() { printf '  FAIL %s\n' "$*" >&2; exit 1; }
 

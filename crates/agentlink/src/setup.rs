@@ -24,12 +24,13 @@ pub const SETUP_JSON: &str = "setup.json";
 /// Bumped when the meaning of setup.json changes.
 pub const SETUP_SCHEMA: u32 = 1;
 
-/// `~/.daily` (overridable with `DAILY_HOME`).
+/// `~/.nod` (overridable with `NOD_HOME`; `DAILY_HOME` is still honoured). Before 0.5.0 this
+/// was `~/.daily`, which [`daily_core::migrate`] turns into a symlink to `~/.nod`.
 pub fn setup_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DAILY_HOME") {
+    if let Some(d) = std::env::var_os("NOD_HOME").or_else(|| std::env::var_os("DAILY_HOME")) {
         return PathBuf::from(d);
     }
-    home_dir().join(".daily")
+    home_dir().join(".nod")
 }
 
 pub fn home_dir() -> PathBuf {
@@ -89,11 +90,27 @@ pub fn cli_command(exe: &Path, path_env: Option<&std::ffi::OsStr>, home: &Path) 
     }
 }
 
+/// The `nod` binary for `exe`: a process started through the pre-0.5 name `daily` (a link next
+/// to `nod`) still points agents at `nod`.
+pub fn prefer_nod(exe: &Path) -> PathBuf {
+    if exe.file_name().is_some_and(|n| n == "daily")
+        && let Some(nod) = exe.parent().map(|d| d.join("nod"))
+        && nod.is_file()
+    {
+        return nod;
+    }
+    exe.to_path_buf()
+}
+
 /// The CLI command for the current process.
 pub fn current_cli() -> String {
     match std::env::current_exe() {
-        Ok(exe) => cli_command(&exe, std::env::var_os("PATH").as_deref(), &home_dir()),
-        Err(_) => "daily".into(),
+        Ok(exe) => cli_command(
+            &prefer_nod(&exe),
+            std::env::var_os("PATH").as_deref(),
+            &home_dir(),
+        ),
+        Err(_) => "nod".into(),
     }
 }
 
@@ -812,15 +829,28 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_daily_link_points_agents_at_nod() {
+        let d = tmp("bundle");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("nod"), "bin").unwrap();
+        std::os::unix::fs::symlink("nod", d.join("daily")).unwrap();
+        assert_eq!(prefer_nod(&d.join("daily")), d.join("nod"));
+        assert_eq!(prefer_nod(&d.join("nod")), d.join("nod"));
+        // An old bundle without nod: keep what we have.
+        let old = tmp("old");
+        assert_eq!(prefer_nod(&old.join("daily")), old.join("daily"));
+    }
+
+    #[test]
     fn written_files_have_no_home_paths_and_are_private() {
         let home = tmp("home");
-        let dir = home.join(".daily");
-        let exe = home.join("bin dir/daily");
+        let dir = home.join(".nod");
+        let exe = home.join("bin dir/nod");
         let cli = cli_command(&exe, None, &home);
-        assert_eq!(cli, "~/'bin dir/daily'");
+        assert_eq!(cli, "~/'bin dir/nod'");
         let hs = write_setup_files(&dir, &cli, &home).unwrap();
-        assert_eq!(hs.setup_file, "~/.daily/SETUP.md");
-        assert_eq!(hs.setup_json, "~/.daily/setup.json");
+        assert_eq!(hs.setup_file, "~/.nod/SETUP.md");
+        assert_eq!(hs.setup_json, "~/.nod/setup.json");
         assert!(!hs.copied);
         let home_s = home.to_string_lossy().into_owned();
         for f in [SETUP_MD, SETUP_JSON] {
@@ -839,13 +869,13 @@ mod tests {
         let j: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join(SETUP_JSON)).unwrap()).unwrap();
         assert_eq!(j["schema"], SETUP_SCHEMA);
-        assert_eq!(j["socket"], "~/.daily/daily.sock");
+        assert_eq!(j["socket"], "~/.nod/nod.sock");
         assert_eq!(j["sources"].as_array().unwrap().len(), 5);
         assert_eq!(j["sources"][4]["id"], "arc");
         assert_eq!(j["permissions"].as_array().unwrap().len(), 3);
         assert_eq!(
             j["permissions"][1]["request"],
-            "~/'bin dir/daily' permissions request full_disk_access"
+            "~/'bin dir/nod' permissions request full_disk_access"
         );
         assert_eq!(j["methods"].as_array().unwrap().len(), METHODS.len());
         // Rewriting is idempotent (atomic replace).

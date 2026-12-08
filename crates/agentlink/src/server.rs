@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const SOCKET_NAME: &str = "daily.sock";
+pub const SOCKET_NAME: &str = "nod.sock";
+/// The pre-0.5 name: a symlink to [`SOCKET_NAME`] next to it, for tools that still use it.
+pub const LEGACY_SOCKET_NAME: &str = "daily.sock";
 
 /// Idle connections are dropped after this long.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -19,7 +21,7 @@ const LIVENESS_TIMEOUT: Duration = Duration::from_secs(1);
 /// A single request line larger than this is refused.
 const MAX_LINE: usize = crate::ingest::MAX_PAYLOAD_BYTES + 64 * 1024;
 
-/// `~/.daily/daily.sock` (follows `DAILY_HOME`).
+/// `~/.nod/nod.sock` (follows `NOD_HOME` / `DAILY_HOME`).
 pub fn socket_path() -> PathBuf {
     crate::setup::setup_dir().join(SOCKET_NAME)
 }
@@ -54,12 +56,13 @@ pub fn serve(path: &Path, handler: Arc<dyn ControlHandler>) -> Result<std::threa
     // is not enough: a listener fd briefly inherited by a forking child still accepts, so ask.
     if path.exists() {
         if request(path, &Request::Status, LIVENESS_TIMEOUT).is_ok() {
-            return Err(Error::Command("another Daily instance is running".into()));
+            return Err(Error::Command("another Nod instance is running".into()));
         }
         std::fs::remove_file(path)?;
     }
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    link_legacy_socket(path);
     Ok(std::thread::Builder::new()
         .name("daily-control".into())
         .spawn(move || {
@@ -104,9 +107,38 @@ fn handle_conn(stream: UnixStream, handler: &dyn ControlHandler) -> std::io::Res
     }
 }
 
+/// `daily.sock -> nod.sock` next to the socket (best effort; only replaces a stale file or link).
+fn link_legacy_socket(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    if name != SOCKET_NAME {
+        return;
+    }
+    let legacy = dir.join(LEGACY_SOCKET_NAME);
+    if std::fs::symlink_metadata(&legacy).is_ok() {
+        if UnixStream::connect(&legacy).is_ok() && std::fs::read_link(&legacy).is_err() {
+            return; // a live pre-0.5 app still owns it
+        }
+        let _ = std::fs::remove_file(&legacy);
+    }
+    let _ = std::os::unix::fs::symlink(SOCKET_NAME, &legacy);
+}
+
+fn connect(path: &Path) -> std::io::Result<UnixStream> {
+    match UnixStream::connect(path) {
+        // A pre-0.5 app (still running from before the update) listens on daily.sock.
+        Err(e) if path.file_name().is_some_and(|n| n == SOCKET_NAME) => path
+            .parent()
+            .map(|d| UnixStream::connect(d.join(LEGACY_SOCKET_NAME)))
+            .unwrap_or(Err(e)),
+        r => r,
+    }
+}
+
 /// Send one request to a running app (command framing).
 pub fn request(path: &Path, req: &Request, timeout: Duration) -> Result<Response> {
-    let mut s = UnixStream::connect(path)?;
+    let mut s = connect(path)?;
     s.set_read_timeout(Some(timeout))?;
     s.set_write_timeout(Some(timeout))?;
     let mut line = serde_json::to_vec(req)?;
@@ -174,6 +206,36 @@ mod tests {
         // A second server refuses while the first answers.
         assert!(serve(&path, handler).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_daily_sock_keeps_working() {
+        let handler: Arc<dyn ControlHandler> =
+            Arc::new(|_: Request| Response::ok(json!({"app": "nod"})));
+        // Nod listens on nod.sock and links daily.sock to it.
+        let dir = tmp("leg");
+        let _ = std::fs::remove_dir_all(&dir);
+        serve(&dir.join(SOCKET_NAME), handler.clone()).unwrap();
+        let legacy = dir.join(LEGACY_SOCKET_NAME);
+        assert_eq!(
+            std::fs::read_link(&legacy).unwrap(),
+            PathBuf::from(SOCKET_NAME)
+        );
+        let r = request(&legacy, &Request::Status, Duration::from_secs(2)).unwrap();
+        assert_eq!(r.data["app"], "nod");
+        let _ = std::fs::remove_dir_all(&dir);
+        // A pre-0.5 app still listening on daily.sock: the nod CLI finds it.
+        let old = tmp("old");
+        let _ = std::fs::remove_dir_all(&old);
+        serve(&old.join(LEGACY_SOCKET_NAME), handler).unwrap();
+        let r = request(
+            &old.join(SOCKET_NAME),
+            &Request::Status,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(r.ok);
+        let _ = std::fs::remove_dir_all(old);
     }
 
     #[test]

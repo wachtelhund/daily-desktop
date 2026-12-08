@@ -1031,8 +1031,9 @@ pub fn curl_send(
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::{Command, Stdio};
-    let tmp = dir().join(format!(
-        "agent-out-{}-{}.json",
+    // The per-user temp dir ($TMPDIR is private to the user on macOS); the file itself is 0600.
+    let tmp = std::env::temp_dir().join(format!(
+        "nod-agent-out-{}-{}.json",
         std::process::id(),
         webhook::new_request_id().map_err(|e| e.to_string())?
     ));
