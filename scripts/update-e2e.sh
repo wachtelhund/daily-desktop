@@ -53,11 +53,11 @@ export DAILY_INSTALL_PATH="$T/Applications/Daily.app"
 export DAILY_UPDATE_DIR="$T/releases"
 APP="$DAILY_INSTALL_PATH"
 PREV="$T/Applications/Daily.app.previous"
-daily() { "$APP/Contents/MacOS/daily" "$@"; }
+daily() { "$APP/Contents/MacOS/daily" --json "$@"; }
 installed() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"; }
 
 echo "== headless"
-expect "installed binary" "$(daily --version)" "daily 0.0.1"
+expect "installed binary" "$("$APP/Contents/MacOS/daily" --version)" "daily 0.0.1"
 out=$(daily update check)
 expect "check finds" "$(jq -r '.update.state + " " + .update.version' <<<"$out")" "available 0.0.2"
 
@@ -72,14 +72,14 @@ expect "install untouched" "$(installed "$APP")" "0.0.1"
 
 out=$(daily update install)
 expect "install" "$(jq -r .installed <<<"$out")" "0.0.2"
-expect "new binary" "$(daily --version)" "daily 0.0.2"
+expect "new binary" "$("$APP/Contents/MacOS/daily" --version)" "daily 0.0.2"
 expect "previous kept" "$(installed "$PREV")" "0.0.1"
 expect "pending until healthy" "$(jq -r .details.pending.version <<<"$out")" "0.0.2"
 codesign --verify --strict "$APP" && pass "swapped bundle signature valid"
 
 # The new version never writes its health marker -> watchdog rolls back.
 out=$(DAILY_LAUNCH=none DAILY_HEALTH_GRACE_SECS=2 \
-  "$PREV/Contents/MacOS/daily" __update-watchdog --version 0.0.2)
+  "$PREV/Contents/MacOS/daily" --json __update-watchdog --version 0.0.2)
 expect "watchdog" "$(jq -r '.outcome + " " + .to' <<<"$out")" "rolled_back 0.0.1"
 expect "rolled back" "$(installed "$APP")" "0.0.1"
 out=$(daily update check)

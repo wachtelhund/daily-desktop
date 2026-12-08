@@ -4,7 +4,7 @@
 
 use super::{Bus, Handles, SyncRequest, set_source, status_json};
 use daily_agentlink::{ControlHandler, Request, Response};
-use daily_core::{Error, Result, SyncEvent};
+use daily_core::{Error, Result, SourceKind, SourceStatus, SyncEvent};
 use daily_store::Store;
 use daily_updater::UpdateState;
 use serde_json::json;
@@ -40,7 +40,31 @@ impl Control {
         }
     }
 
+    fn sources(&self) -> Result<Vec<SourceStatus>> {
+        self.store
+            .lock()
+            .map_err(|_| Error::Storage("lock poisoned".into()))?
+            .source_statuses()
+    }
+
     fn run(&self, req: Request) -> Result<serde_json::Value> {
+        // Requests that probe or open things: do not hold the store lock while they run.
+        match req {
+            Request::TestSource { source } => {
+                return crate::link::test_source_json(source, &self.sources()?);
+            }
+            Request::Permissions => {
+                return Ok(crate::link::permissions_json(&self.sources()?, true));
+            }
+            Request::RequestPermission { permission } => {
+                let sync = self.handles.sync.clone();
+                let queue = move || {
+                    let _ = sync.send(SyncRequest::One(SourceKind::Calendar));
+                };
+                return crate::link::request_permission(permission, &self.sources()?, Some(&queue));
+            }
+            _ => {}
+        }
         let store = self
             .store
             .lock()
@@ -81,12 +105,20 @@ impl Control {
                 let _ = self.handles.update.send(action);
                 Ok(json!({ "update": update, "action": action, "details": details }))
             }
+            Request::TestSource { .. }
+            | Request::Permissions
+            | Request::RequestPermission { .. } => {
+                Err(Error::Command("internal: request routed twice".into()))
+            }
         }
     }
 }
 
 impl ControlHandler for Control {
     fn handle(&self, req: Request) -> Response {
+        if let Ok(b) = self.bus.lock() {
+            let _ = b.send(Bus::AgentContact);
+        }
         match self.run(req) {
             Ok(v) => Response::ok(v),
             Err(e) => Response::err(e.to_string()),

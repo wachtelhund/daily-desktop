@@ -6,7 +6,8 @@ use crate::runtime::{self, Bus, Handles};
 use crate::startup;
 use crate::theme::{self, color, size, space};
 use chrono::{DateTime, Datelike, Local, Timelike};
-use daily_core::{ItemRef, PrRole, Snapshot, SourceState};
+use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
+use daily_core::{ItemRef, PrRole, Snapshot, SourceState, SyncEvent};
 use daily_updater::UpdateState;
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Subscription, Task};
@@ -44,7 +45,12 @@ impl Page {
 pub struct App {
     snap: Snapshot,
     page: Page,
-    handshake: Option<Result<daily_agentlink::Handshake, String>>,
+    /// First-run state machine (only `Complete` is persisted, as `snap.setup_complete`).
+    phase: SetupPhase,
+    /// The last handshake (its prompt feeds the open-agent actions).
+    handshake: Option<daily_agentlink::Handshake>,
+    /// One line of feedback under the first-run button.
+    link_note: Option<Result<String, String>>,
     update: UpdateState,
     load_error: Option<String>,
     /// Set once the first frame has been drawn (stops the frame probe).
@@ -57,6 +63,8 @@ pub enum Message {
     ConnectAgent,
     Navigate(Page),
     Handshake(Result<daily_agentlink::Handshake, String>),
+    OpenAgent(AgentTarget),
+    AgentOpened(AgentTarget, Result<AgentOpened, String>),
     Bus(Bus),
     Restart,
     /// First redraw after boot (frame probe).
@@ -64,6 +72,7 @@ pub enum Message {
 }
 
 pub fn run() -> iced::Result {
+    startup::mark("ui::run");
     // Fonts + snapshot load in parallel with window and GPU setup.
     startup::prewarm();
     let mut app = iced::application(boot, update, view)
@@ -77,6 +86,7 @@ pub fn run() -> iced::Result {
     for f in theme::FONT_FILES {
         app = app.font(f);
     }
+    startup::mark("iced run");
     app.run()
 }
 
@@ -93,9 +103,11 @@ fn boot() -> (App, Task<Message>) {
     startup::mark("boot done");
     (
         App {
+            phase: SetupPhase::initial(snap.setup_complete),
             snap,
             page: Page::Overview,
             handshake: None,
+            link_note: None,
             update: UpdateState::Idle,
             load_error,
             drawn: false,
@@ -117,23 +129,81 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
             // Writes one small file and runs `pbcopy`: fast, but keep it off the UI thread anyway.
             return Task::perform(
                 async {
-                    let cli = std::env::current_exe()
-                        .ok()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "daily".into());
-                    daily_agentlink::handshake(&daily_agentlink::setup_dir(), &cli)
-                        .map_err(|e| e.to_string())
+                    daily_agentlink::handshake(
+                        &daily_agentlink::setup_dir(),
+                        &daily_agentlink::current_cli(),
+                    )
+                    .map_err(|e| e.to_string())
                 },
                 Message::Handshake,
             );
         }
-        Message::Handshake(r) => app.handshake = Some(r),
+        Message::Handshake(r) => {
+            let (ev, note) = match &r {
+                Ok(hs) => (
+                    SetupEvent::HandshakeDone { copied: hs.copied },
+                    Ok(if hs.copied {
+                        "Prompt copied. Paste it into your agent (Claude Code, Codex, Grok Bot, …)."
+                            .to_owned()
+                    } else {
+                        format!("Ask your agent to follow {}.", hs.setup_file)
+                    }),
+                ),
+                Err(e) => (SetupEvent::HandshakeFailed, Err(e.clone())),
+            };
+            app.phase = app.phase.next(ev);
+            app.link_note = Some(note);
+            app.handshake = r.ok();
+        }
+        Message::OpenAgent(target) => {
+            let Some(prompt) = app.handshake.as_ref().map(|h| h.prompt.clone()) else {
+                return Task::none();
+            };
+            // Writes a small file and runs `open`/`pbcopy`: keep it off the UI thread.
+            return Task::perform(
+                async move {
+                    daily_agentlink::open_agent(target, &daily_agentlink::setup_dir(), &prompt)
+                        .map_err(|e| e.to_string())
+                },
+                move |r| Message::AgentOpened(target, r),
+            );
+        }
+        Message::AgentOpened(target, r) => {
+            app.link_note = Some(match r {
+                Ok(AgentOpened::Terminal) => {
+                    Ok("Terminal opened with Claude Code. Waiting for it to set Daily up.".into())
+                }
+                Ok(AgentOpened::Copied) => Ok(format!(
+                    "Prompt copied for {}. Paste it there.",
+                    match target {
+                        AgentTarget::Codex => "Codex",
+                        AgentTarget::GrokBot => "Grok Bot",
+                        AgentTarget::ClaudeCode => "Claude Code",
+                    }
+                )),
+                Err(e) => Err(e),
+            });
+        }
         Message::Navigate(p) => app.page = p,
-        Message::Bus(Bus::Sync(e)) => app.snap.apply(e),
+        Message::Bus(Bus::Sync(e)) => {
+            if let SyncEvent::SetupChanged { complete } = e {
+                app.phase = app.phase.next(if complete {
+                    SetupEvent::SetupCompleted
+                } else {
+                    SetupEvent::Reset
+                });
+            }
+            app.snap.apply(e);
+        }
+        Message::Bus(Bus::AgentContact) => app.phase = app.phase.next(SetupEvent::AgentContact),
         Message::Bus(Bus::Update(s)) => app.update = s,
         Message::Drawn => {
             app.drawn = true;
             startup::first_frame();
+            if startup::bench() {
+                println!("{}", startup::bench_line());
+                return iced::exit();
+            }
         }
         Message::Restart => {
             // Swap + relaunch happen on the update worker; this never blocks.
@@ -192,10 +262,10 @@ fn view(app: &App) -> Element<'_, Message> {
     if !app.drawn {
         startup::mark("view");
     }
-    let body = if app.snap.setup_complete {
-        shell(app)
-    } else {
+    let body = if app.phase.is_first_run() {
         first_run(app)
+    } else {
+        shell(app)
     };
     container(body)
         .width(Length::Fill)
@@ -212,7 +282,8 @@ fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(size::SMALL).color(color::TEXT_MUTED)
 }
 
-/// First launch: ONE button and nothing else.
+/// First launch: ONE button and nothing else. After the click, one line of feedback and the
+/// open-agent actions; once the agent talks to the socket, its progress.
 fn first_run(app: &App) -> Element<'_, Message> {
     let mut col = column![
         button(
@@ -226,18 +297,43 @@ fn first_run(app: &App) -> Element<'_, Message> {
     ]
     .spacing(space::LG)
     .align_x(Alignment::Center);
-    // Feedback appears only after the click.
-    match &app.handshake {
-        Some(Ok(hs)) => {
-            let line = if hs.copied {
-                "Prompt copied. Paste it into your agent (Claude Code, Codex, …). Waiting for it to finish setup."
-            } else {
-                "Ask your agent to follow ~/.daily/SETUP.md. Waiting for it to finish setup."
-            };
-            col = col.push(muted(line));
+
+    match app.phase {
+        SetupPhase::FirstRun | SetupPhase::Complete => {}
+        SetupPhase::PromptReady { .. } => {
+            let mut actions = row![].spacing(space::SM);
+            for t in AgentTarget::ALL {
+                actions = actions.push(
+                    button(text(t.label()).size(size::SMALL))
+                        .padding([space::XS, space::MD])
+                        .style(theme::button_ghost)
+                        .on_press(Message::OpenAgent(t)),
+                );
+            }
+            col = col.push(actions);
         }
-        Some(Err(e)) => col = col.push(text(e.clone()).size(size::SMALL).color(color::ORANGE)),
-        None => {}
+        SetupPhase::AgentConnected => {
+            let (green, total) = daily_agentlink::state::progress(&app.snap.sources);
+            col = col.push(
+                row![
+                    text("Agent connected").size(size::SMALL).color(color::CYAN),
+                    mono(format!("{green}/{total}"))
+                        .size(size::SMALL)
+                        .color(color::CYAN),
+                    muted("sources ready"),
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+    // Feedback appears only after a click.
+    match &app.link_note {
+        Some(Ok(line)) if app.phase != SetupPhase::AgentConnected => {
+            col = col.push(muted(line.as_str()))
+        }
+        Some(Err(e)) => col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE)),
+        _ => {}
     }
     container(col).center(Length::Fill).into()
 }

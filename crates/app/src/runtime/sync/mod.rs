@@ -221,26 +221,8 @@ mod tests {
         assert!(!snap.insights.is_empty());
     }
 
-    #[test]
-    fn failing_source_reports_error_state() {
-        let mut store = Store::open_in_memory().unwrap();
-        set_source(&store, SourceKind::Calendar, true).unwrap();
-        // Real calendar stub (EventKit not wired yet) -> error status, no panic.
-        run_pass(
-            &mut store,
-            &mut tasks(false, None),
-            SyncRequest::One(SourceKind::Calendar),
-            &|_| {},
-        )
-        .unwrap();
-        let cal = store
-            .source_statuses()
-            .unwrap()
-            .into_iter()
-            .find(|s| s.kind == SourceKind::Calendar)
-            .unwrap();
-        assert!(matches!(cal.state, SourceState::Error { .. }));
-    }
+    // The calendar permission/error path is tested in `calendar.rs` against an
+    // in-memory store; `tasks(false)` would reach the real EventKit.
 
     struct Counting {
         kind: SourceKind,
