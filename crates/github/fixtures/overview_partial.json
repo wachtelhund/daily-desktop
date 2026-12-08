@@ -1,0 +1,9 @@
+{
+  "data": {
+    "viewer": { "login": "octo-me" },
+    "authored": { "issueCount": 0, "nodes": [] },
+    "review": { "issueCount": 0, "nodes": [] },
+    "issues": { "issueCount": 0, "nodes": [] }
+  },
+  "errors": [ { "type": "FORBIDDEN", "message": "Resource protected by organization SAML enforcement." } ]
+}

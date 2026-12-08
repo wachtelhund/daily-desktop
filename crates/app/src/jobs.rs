@@ -2,12 +2,28 @@
 //! "Låt AI fixa" task, open a link. Each runs on its own short-lived thread;
 //! the UI awaits a oneshot channel, so nothing blocks the event loop.
 
-use crate::runtime::{Sources, fixtures_mode};
-use daily_core::{AiAction, AiTask, Insight, ItemRef, MailItem};
+use crate::runtime::fixtures_mode;
+use daily_core::{AiAction, AiEngine, AiTask, Insight, ItemRef, MailItem, MailSource};
 use iced::futures::channel::oneshot;
 
 /// Longest mail body handed to the AI (chars).
 const MAX_BODY_CHARS: usize = 8_000;
+
+fn mail_source() -> Box<dyn MailSource> {
+    if fixtures_mode() {
+        Box::new(daily_mail::FixtureMail)
+    } else {
+        Box::new(daily_mail::LocalMail::discover())
+    }
+}
+
+fn ai_engine() -> Box<dyn AiEngine> {
+    if fixtures_mode() {
+        Box::new(daily_ai::FixtureAi)
+    } else {
+        Box::new(daily_ai::ClaudeCli::default())
+    }
+}
 
 async fn on_thread<T: Send + 'static>(
     name: &str,
@@ -26,10 +42,7 @@ async fn on_thread<T: Send + 'static>(
 /// Plain-text body of one mail (reading pane).
 pub async fn mail_body(id: String) -> Result<String, String> {
     on_thread("daily-job-body", move || {
-        Sources::new(fixtures_mode())
-            .mail
-            .body(&id)
-            .map_err(|e| e.to_string())
+        mail_source().body(&id).map_err(|e| e.to_string())
     })
     .await
 }
@@ -52,24 +65,24 @@ pub struct AiOutcome {
 /// draft is saved on the mail's insight); everything else through `assist`.
 pub async fn ai(job: AiJob) -> Result<AiOutcome, String> {
     on_thread("daily-job-ai", move || {
-        let src = Sources::new(fixtures_mode());
+        let (mail_src, ai) = (mail_source(), ai_engine());
         let AiJob { mut task, mail } = job;
         let body = mail.as_ref().map(|m| {
-            src.mail
+            mail_src
                 .body(&m.id)
                 .map(|b| truncate(&b, MAX_BODY_CHARS).to_owned())
                 .unwrap_or_else(|_| m.snippet.clone())
         });
         let text = match (&mail, &body, task.action) {
             (Some(m), Some(b), AiAction::DraftReply) => {
-                src.ai.draft_reply(m, &with_instructions(b, &task.extra))
+                ai.draft_reply(m, &with_instructions(b, &task.extra))
             }
             _ => {
                 if let Some(b) = &body {
                     task.context.push_str("\n\n");
                     task.context.push_str(b);
                 }
-                src.ai.assist(&task)
+                ai.assist(&task)
             }
         }
         .map_err(|e| e.to_string())?;

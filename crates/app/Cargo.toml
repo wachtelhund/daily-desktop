@@ -21,6 +21,7 @@ daily-ai.workspace = true
 daily-agentlink.workspace = true
 daily-updater.workspace = true
 iced.workspace = true
+iced_graphics.workspace = true
 clap.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
