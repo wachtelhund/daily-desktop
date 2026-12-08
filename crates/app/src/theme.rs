@@ -1299,6 +1299,16 @@ pub fn action_card(_: &Theme) -> container::Style {
     }
 }
 
+/// An action that must not be approved ("Already replied"): dimmed.
+pub fn action_card_dim(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::SURFACE, 0.5))),
+        border: border(alpha(color::BORDER, 0.5), radius::MD),
+        text_color: Some(color::TEXT_FAINT),
+        ..Default::default()
+    }
+}
+
 /// Update pill by state accent; `glow_on` for the actionable "ready" state.
 pub fn update_pill(c: Color, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {

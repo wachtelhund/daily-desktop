@@ -251,6 +251,9 @@ pub struct App {
     activity: activity::Feed,
     /// The global activity tray (every request, survives panel close).
     tray: tray::Tray,
+    /// Your own mail addresses (dd-link's local "me" list; never in the
+    /// repo): a thread whose latest mail is from you is already answered.
+    me: Vec<String>,
     mail_body: Option<(String, Result<String, String>)>,
     /// The loaded body, rendered once (links, quotes, signature) for the reader.
     mail_render: Option<(String, pages::mail_body::Rendered)>,
@@ -493,6 +496,7 @@ impl App {
             anim_bench: None,
             activity: activity::Feed::default(),
             tray: tray::Tray::default(),
+            me: Vec::new(),
             mail_body: None,
             mail_render: None,
             show_quoted: false,
@@ -1144,7 +1148,60 @@ impl App {
 
     /// Fix/Act cards whose proposal waits for the user show as "Needs you";
     /// once every action is handled they move on.
+    /// Dedupe guard: mark reply/send actions on a thread whose latest
+    /// known mail is from you as "Already replied".
+    fn mark_replied(&mut self) {
+        let me: Vec<String> = self.me.iter().map(|m| m.to_ascii_lowercase()).collect();
+        let mut replied = Vec::new();
+        if !me.is_empty() {
+            for f in &self.fixes.list {
+                let fix::State::Proposal { actions, .. } = &f.state else {
+                    continue;
+                };
+                for a in actions {
+                    if !matches!(
+                        a.kind,
+                        daily_core::ProposalActionType::ReplyMail
+                            | daily_core::ProposalActionType::SendMail
+                    ) {
+                        continue;
+                    }
+                    let mail_id = match &a.target {
+                        Some(t) if t.kind == daily_core::AgentItemType::Mail => t.id.as_str(),
+                        Some(_) => continue,
+                        None if f.target.kind == daily_core::AgentItemType::Mail => {
+                            f.target.id.as_str()
+                        }
+                        None => continue,
+                    };
+                    if self.thread_answered(mail_id, &me) {
+                        replied.push((f.request_id.clone(), a.action_id.clone()));
+                    }
+                }
+            }
+        }
+        self.fixes.replied = replied;
+    }
+
+    /// The latest known mail in `mail_id`'s thread is from one of `me`.
+    fn thread_answered(&self, mail_id: &str, me: &[String]) -> bool {
+        let Some(m) = self.snap.mail.iter().find(|m| m.id == mail_id) else {
+            return false;
+        };
+        let latest = match &m.thread_id {
+            Some(t) => self
+                .snap
+                .mail
+                .iter()
+                .filter(|x| x.thread_id.as_ref() == Some(t))
+                .max_by_key(|x| x.received),
+            None => Some(m),
+        };
+        latest.is_some_and(|l| me.contains(&l.from_addr.to_ascii_lowercase()))
+    }
+
     fn sync_tray_cards(&mut self) {
+        self.mark_replied();
         let updates: Vec<(String, tray::State)> = self
             .tray
             .list
@@ -1189,9 +1246,10 @@ impl App {
                 {
                     return Some((e.request_id.clone(), tray::State::Running));
                 }
-                let open = actions
-                    .iter()
-                    .any(|a| a.status == daily_core::ActionStatus::Proposed);
+                let open = actions.iter().enumerate().any(|(ai, a)| {
+                    a.status == daily_core::ActionStatus::Proposed
+                        && !self.fixes.already_replied(fi, ai)
+                });
                 Some((
                     e.request_id.clone(),
                     if open {
@@ -2402,6 +2460,28 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn a_reply_to_a_thread_you_answered_is_already_replied_and_not_approvable() {
+        let mut a = snap_ui3::replied_app();
+        let fix::State::Proposal { actions, .. } = &a.fixes.list[0].state else {
+            panic!("no proposal")
+        };
+        let reply = actions
+            .iter()
+            .position(|x| x.kind == daily_core::ProposalActionType::ReplyMail)
+            .unwrap();
+        assert!(a.fixes.already_replied(0, reply));
+        // Other actions stay approvable.
+        assert!(!a.fixes.already_replied(0, 0));
+        let before = a.agent_out.len();
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, reply)));
+        assert_eq!(a.agent_out.len(), before, "approve must not be sent");
+        // Without the "me" list nothing is deduped.
+        a.me.clear();
+        a.sync_tray_cards();
+        assert!(!a.fixes.already_replied(0, reply));
     }
 
     #[test]

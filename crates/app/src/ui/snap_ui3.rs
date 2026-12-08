@@ -533,6 +533,33 @@ pub fn matter() -> daily_core::matters::Matter {
 }
 
 /// The app with a fix for PR 0 at `stage` (None = still pending).
+/// A fix on a mail you already answered: the proposed reply shows
+/// "Already replied" (dimmed, no Approve & send).
+pub fn replied_app() -> App {
+    let mut a = base();
+    a.page = Page::Mail;
+    a.agent_name = Some("Master Chief".into());
+    a.me = vec!["me@example.invalid".into()];
+    let thread = Some("thread-replied".to_owned());
+    a.snap.mail[0].thread_id = thread.clone();
+    let mut mine = a.snap.mail[0].clone();
+    mine.id = "mail-mine".into();
+    mine.from_name = "Me".into();
+    mine.from_addr = "me@example.invalid".into();
+    mine.received = a.snap.mail[0].received + chrono::Duration::minutes(20);
+    a.snap.mail.push(mine);
+    let _ = a.update(Message::FixFor(super::FixSubject::Item(Sel::Mail(0))));
+    let rid = a.fixes.list[0].request_id.clone();
+    let mut u = fix_update(&rid, false, 0);
+    for x in &mut u.actions {
+        x.target = None;
+    }
+    a.fixes.apply(u);
+    a.fixes.list[0].since -= std::time::Duration::from_secs(40);
+    a.sync_tray_cards();
+    a
+}
+
 /// A fix proposal whose approve came back "proposal expired" (the agent's
 /// run that made it has ended); `tray` opens the activity tray instead.
 pub fn expired_app(tray: bool) -> App {
@@ -620,6 +647,11 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "tray-needs-you",
             "Activity tray: a proposal needs you, one failed",
             tray_app(true, true),
+        ),
+        (
+            "fix-already-replied",
+            "A proposed reply to a thread you already answered: Already replied",
+            replied_app(),
         ),
         (
             "fix-proposal-expired",
