@@ -559,7 +559,7 @@ mod tests {
         assert!(p.starts_with("Set up my Daily app"));
         assert!(p.contains("`daily ingest`"));
         assert!(p.contains("Never print my mail content"));
-        assert!(!p.chars().any(|c| "åäöÅÄÖ".contains(c)));
+        assert!(!p.chars().any(|c| "åäöÅÄÖ".contains(c))); // english-check: allow
         assert!(p.contains("~/.daily/SETUP.md"));
         assert!(p.contains("`daily setup`"));
         assert!(p.contains("`daily status`"));

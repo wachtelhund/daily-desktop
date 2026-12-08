@@ -232,9 +232,9 @@ added, never renamed; agents should ignore unknown fields.
                  "hint": "Mail has no account: open Mail and add an account" } }
   ],
   "checklist": [                   // the same, in plain words (what the first-run screen shows)
-    { "source": "mail", "enabled": true, "green": false, "needs_action": true,
-      "en": "setup needed: Mail has no account: open Mail and add an account",
-      "sv": "Mail har inget konto: öppna Mail och lägg till ett" }
+    { "source": "mail", "provider": "agent-bridge", "enabled": true, "green": false,
+      "needs_action": true,
+      "text": "setup needed: waiting for the agent's first push: fetch mail with your own connection and run `daily ingest mail --json <file>` (see ~/.daily/SETUP.md)" }
   ],
   "permissions": [                 // agentlink::permissions::PermissionStatus
     { "permission": "full_disk_access", "grant": "granted",   // granted | denied | unknown
