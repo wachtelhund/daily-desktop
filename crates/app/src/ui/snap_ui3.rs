@@ -260,6 +260,8 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     let mut a = vec![
         Action {
             action_id: "a1".into(),
+            cc: vec![],
+            subject: None,
             kind: T::StartAgents,
             title: ext("Start an agent to fix the failing staging check"),
             preview: ext(
@@ -274,6 +276,8 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
         },
         Action {
             action_id: "a2".into(),
+            cc: vec![],
+            subject: None,
             kind: T::ReplyMail,
             title: ext("Tell Maya the review lands after the fix"),
             preview: "Replies in the thread \"Postgres bump\" with the text below.".into(),
@@ -291,6 +295,8 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
         },
         Action {
             action_id: "a3".into(),
+            cc: vec![],
+            subject: None,
             kind: T::ArcNote,
             title: ext("Note the delay on the Northwind pilot"),
             preview: ext("Adds a note to the Arc project: database upgrade slips one day"),

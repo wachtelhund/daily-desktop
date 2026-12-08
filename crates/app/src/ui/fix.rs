@@ -37,6 +37,7 @@ fn type_label(t: ActionType) -> &'static str {
     match t {
         ActionType::ForwardMail => "Forward",
         ActionType::ReplyMail => "Reply",
+        ActionType::SendMail => "Send mail",
         ActionType::StartAgents => "Start agents",
         ActionType::ArcNote => "Arc note",
         ActionType::CalendarReply => "Calendar reply",
@@ -49,6 +50,8 @@ fn status_label(s: ActionStatus) -> &'static str {
         ActionStatus::Proposed => "Proposed",
         ActionStatus::Approved => "Approved",
         ActionStatus::Running => "Running",
+        ActionStatus::Sending => "Sending",
+        ActionStatus::Sent => "Sent",
         ActionStatus::Done => "Done",
         ActionStatus::Failed => "Failed",
         ActionStatus::Dismissed => "Dismissed",
@@ -58,8 +61,8 @@ fn status_label(s: ActionStatus) -> &'static str {
 fn status_color(s: ActionStatus) -> Color {
     match s {
         ActionStatus::Proposed => color::VIOLET_LIGHT,
-        ActionStatus::Approved | ActionStatus::Running => color::MAGENTA,
-        ActionStatus::Done => color::CYAN,
+        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => color::MAGENTA,
+        ActionStatus::Done | ActionStatus::Sent => color::CYAN,
         ActionStatus::Failed => color::ORANGE,
         ActionStatus::Dismissed => color::TEXT_FAINT,
     }
@@ -1035,6 +1038,8 @@ mod tests {
     fn act(id: &str, st: ActionStatus) -> Action {
         Action {
             action_id: id.into(),
+            cc: vec![],
+            subject: None,
             kind: ActionType::ReplyMail,
             title: "Reply".into(),
             preview: "Sends a reply".into(),
