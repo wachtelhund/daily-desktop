@@ -347,6 +347,7 @@ fn push_result(
 ) {
     let r = daily_core::AgentResult {
         request_id: request_id.into(),
+        matter_id: None,
         kind,
         status,
         summary: summary.map(Into::into),
@@ -356,7 +357,6 @@ fn push_result(
         actions: vec![],
         proposal: None,
         item: None,
-        matter_id: None,
         received_at: chrono::Utc::now(),
     };
     let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
@@ -417,6 +417,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         a.fixes.apply(fix_update(&rid, false, 0));
         let mut r = daily_core::AgentResult {
             request_id: rid,
+            matter_id: None,
             kind: K::Fix,
             status: R::Done,
             summary: None,
@@ -426,7 +427,6 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             actions: vec![],
             proposal: None,
             item: None,
-            matter_id: None,
             received_at: chrono::Utc::now(),
         };
         let u = fix_update(&r.request_id, false, 0);
@@ -448,6 +448,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             .unwrap_or_default();
         let mut f = daily_core::AgentResult {
             request_id: fid,
+            matter_id: None,
             kind: K::Fix,
             status: R::Failed,
             summary: None,
@@ -457,7 +458,6 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             actions: vec![],
             proposal: None,
             item: None,
-            matter_id: None,
             received_at: chrono::Utc::now(),
         };
         f.status = R::Failed;
@@ -480,7 +480,87 @@ fn tray_app(needs_you: bool, open: bool) -> App {
     a
 }
 
+/// A fabricated agent matter for the Do it screens.
+pub fn matter() -> daily_core::matters::Matter {
+    use daily_core::matters::{DoIt, Matter, MatterState, NextStep};
+    let step = |id: &str, text: &str, do_it: bool| NextStep {
+        id: id.into(),
+        text: text.into(),
+        done: false,
+        do_it,
+    };
+    Matter {
+        id: "m-harbor-grid".into(),
+        title: "Harbor Street battery: grid connection".into(),
+        status: "Waiting on the grid operator to confirm the meter swap date".into(),
+        state: MatterState::Waiting,
+        priority: 1,
+        phase: Some("Grid connection".into()),
+        progress_permille: Some(600),
+        blocking: None,
+        waiting_on: Some("Grid operator".into()),
+        next_steps: vec![
+            step("s1", "Confirm the installer can be on site Thursday", false),
+            step(
+                "s2",
+                "Send the signed connection form to the grid operator",
+                true,
+            ),
+        ],
+        do_it: Some(DoIt {
+            label: "Do it for me".into(),
+            preview: "Sends the signed form and asks for the meter swap date".into(),
+        }),
+        due: None,
+        due_all_day: false,
+        updated_at: chrono::Utc::now(),
+        sources: vec![],
+        tags: vec![],
+    }
+}
+
 /// The app with a fix for PR 0 at `stage` (None = still pending).
+/// A fix proposal whose approve came back "proposal expired" (the agent's
+/// run that made it has ended); `tray` opens the activity tray instead.
+pub fn expired_app(tray: bool) -> App {
+    let mut a = fix_app(false, Some(0));
+    let _ = a.update(Message::Fix(super::fix::Msg::Approve(0, 0)));
+    let approve_id = a
+        .tray
+        .list
+        .last()
+        .map(|e| e.request_id.clone())
+        .unwrap_or_default();
+    let r = daily_core::AgentResult {
+        request_id: approve_id,
+        matter_id: None,
+        kind: daily_core::AgentKind::Approve,
+        status: daily_core::ResultStatus::Failed,
+        summary: None,
+        draft: None,
+        error: Some("Proposal expired: the run that made it has ended.".into()),
+        link: None,
+        actions: vec![],
+        proposal: None,
+        item: None,
+        received_at: chrono::Utc::now(),
+    };
+    let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+        r,
+    ))));
+    for e in &mut a.tray.list {
+        e.since -= std::time::Duration::from_secs(95);
+    }
+    if tray {
+        let _ = a.update(Message::Tray(super::tray::Msg::Open));
+    } else {
+        let mut sheet = super::ai_sheet::Sheet::new(&a, None);
+        sheet.fix = Some(0);
+        a.modal = Some(super::Modal::Ai(Box::new(sheet)));
+    }
+    a
+}
+
 fn fix_app(long: bool, stage: Option<u8>) -> App {
     let mut a = if long {
         demo_app(long_snapshot())
@@ -526,6 +606,27 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "tray-needs-you",
             "Activity tray: a proposal needs you, one failed",
             tray_app(true, true),
+        ),
+        (
+            "fix-proposal-expired",
+            "An approve came back 'proposal expired': Run Fix again",
+            expired_app(false),
+        ),
+        (
+            "tray-proposal-expired",
+            "The tray offers Run Fix again for an expired proposal",
+            expired_app(true),
+        ),
+        (
+            "fix-do-it",
+            "Do it for me on a matter step: the agent is on it",
+            with(base(), |a| {
+                a.agent_name = Some("Master Chief".into());
+                a.snap.matters = vec![matter()];
+                a.rebuild();
+                let _ = a.update(Message::DoIt(0, Some(1)));
+                a.fixes.list[0].since -= std::time::Duration::from_secs(9);
+            }),
         ),
         (
             "act-compose",

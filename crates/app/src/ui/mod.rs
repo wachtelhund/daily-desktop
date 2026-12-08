@@ -409,8 +409,6 @@ pub enum Message {
     ToggleSources,
     /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
     StepToggle(u32, u32),
-    /// "Do it for me" on a matter, or on one of its steps.
-    DoIt(u32, Option<u32>),
     Open(Sel),
     CopyLink(Sel),
 
@@ -448,6 +446,8 @@ pub enum Message {
     Fix(fix::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
+    /// "Do it for me" on a matter (index) or one of its steps (step index).
+    DoIt(u32, Option<u32>),
     /// The activity tray (pill, rows).
     Tray(tray::Msg),
 
@@ -516,6 +516,8 @@ fn boot() -> (App, Task<Message>) {
     let mut app = App::new(snap, load_error, handles);
     // Only the display name reaches the UI; the webhook URL never does.
     app.agent_live = true;
+    // What was set in motion before a restart is still in the tray.
+    app.tray.load(crate::agent::activity(), Instant::now());
     app.agent_missing = !crate::agent::configured();
     app.agent_name = Some(crate::agent::agent_name());
     startup::mark("boot done");
@@ -644,47 +646,6 @@ impl App {
         {
             log::warn!("agent outbox: {e}");
             self.notice = Some("Could not queue the request for your agent");
-        }
-        Task::none()
-    }
-
-    /// "Do it for me" on a matter (or one step): one `do_it` request, shown in
-    /// the activity tray under a human title.
-    fn do_it(&mut self, mi: u32, si: Option<u32>) -> Task<Message> {
-        let Some(m) = self.snap.matters.get(mi as usize) else {
-            return Task::none();
-        };
-        let step_id = si
-            .and_then(|i| m.next_steps.get(i as usize))
-            .map(|s| s.id.clone());
-        let req = crate::agent::Request::DoIt {
-            matter: daily_core::matters::MatterRef {
-                id: m.id.clone(),
-                step_id,
-            },
-            prompt: None,
-        };
-        if self.agent_live {
-            match crate::agent::request(req) {
-                Ok(id) => {
-                    let state = if crate::agent::configured() {
-                        daily_core::AgentDelivery::Queued
-                    } else {
-                        daily_core::AgentDelivery::NotConfigured
-                    };
-                    self.activity.on_queued(
-                        &id,
-                        daily_core::AgentKind::DoIt,
-                        None,
-                        state,
-                        chrono::Utc::now(),
-                    );
-                }
-                Err(e) => {
-                    log::warn!("agent outbox: {e}");
-                    self.notice = Some("Could not queue the request for your agent");
-                }
-            }
         }
         Task::none()
     }
@@ -993,8 +954,17 @@ impl App {
                 }
             }
         }
+        // Approve/dismiss carry the card's id; their own row needs its own.
+        let row_id = if matches!(
+            out,
+            fix::Outgoing::Approve { .. } | fix::Outgoing::Dismiss { .. }
+        ) {
+            self.fixes.next_id()
+        } else {
+            local.clone()
+        };
         self.agent_out.push(out);
-        self.tray.record(local.clone(), kind, title, opens);
+        self.tray.record(row_id, kind, title, opens);
         local
     }
 
@@ -1017,6 +987,16 @@ impl App {
                 tray::title(K::Act, card_title(request_id).as_deref(), Some(prompt)),
                 opens(request_id),
             ),
+            fix::Outgoing::DoIt { request_id, .. } => {
+                let t = match card(request_id).map(|i| &self.fixes.list[i]) {
+                    Some(f) => match &f.prompt {
+                        Some(step) => format!("Do it for me: {step}"),
+                        None => format!("Do it for me: {}", f.title),
+                    },
+                    None => "Do it for me".to_owned(),
+                };
+                (K::DoIt, t, opens(request_id))
+            }
             fix::Outgoing::Ask { prompt, .. } => {
                 let about = match &self.modal {
                     Some(Modal::Ai(sheet)) => sheet.focus_title(),
@@ -1062,6 +1042,13 @@ impl App {
             fix::Outgoing::Fix { target, .. } => (AgentKind::Fix, Some(target.clone())),
             fix::Outgoing::Act { target, .. } => (AgentKind::Act, Some(target.clone())),
             fix::Outgoing::Ask { item, .. } => (AgentKind::Ask, item.clone()),
+            fix::Outgoing::DoIt { matter, .. } => (
+                AgentKind::DoIt,
+                Some(daily_core::AgentItem {
+                    kind: daily_core::AgentItemType::Matter,
+                    id: matter.id.clone(),
+                }),
+            ),
             fix::Outgoing::Approve { .. } => (AgentKind::Approve, None),
             fix::Outgoing::Dismiss { .. } => (AgentKind::Dismiss, None),
         };
@@ -1119,16 +1106,6 @@ impl App {
                     dec(&x.title),
                 )
             }
-            FixSubject::Arc(i) => {
-                let a = self.snap.arc.get(i as usize)?;
-                (
-                    Target {
-                        kind: Kind::Arc,
-                        id: a.id.clone(),
-                    },
-                    dec(&a.name),
-                )
-            }
             FixSubject::Matter(i) => {
                 let m = self.snap.matters.get(i as usize)?;
                 (
@@ -1137,6 +1114,16 @@ impl App {
                         id: m.id.clone(),
                     },
                     dec(&m.title),
+                )
+            }
+            FixSubject::Arc(i) => {
+                let a = self.snap.arc.get(i as usize)?;
+                (
+                    Target {
+                        kind: Kind::Arc,
+                        id: a.id.clone(),
+                    },
+                    dec(&a.name),
                 )
             }
         })
@@ -1165,12 +1152,25 @@ impl App {
         Task::none()
     }
 
+    /// Refresh the tray from the persisted activity list (live app only).
+    fn reload_tray(&mut self) {
+        if self.agent_live {
+            self.tray.load(crate::agent::activity(), Instant::now());
+        }
+    }
+
     fn tray_msg(&mut self, m: tray::Msg) -> Task<Message> {
         match m {
             tray::Msg::Open => {
                 self.close_modal();
+                self.reload_tray();
                 self.tray.prune(Instant::now());
                 self.tray.seen();
+                if self.agent_live
+                    && let Err(e) = crate::agent::mark_seen(None)
+                {
+                    log::warn!("activity: {e}");
+                }
                 self.modal = Some(Modal::Tray);
             }
             tray::Msg::Row(i) => {
@@ -1194,6 +1194,14 @@ impl App {
                     }
                 }
             }
+            // "Run Fix again" from the tray: re-send, then show the card.
+            tray::Msg::Rerun(fi) => {
+                let task = self.update(Message::Fix(fix::Msg::Retry(fi)));
+                let mut sheet = ai_sheet::Sheet::new(self, None);
+                sheet.fix = Some(fi);
+                self.modal = Some(Modal::Ai(Box::new(sheet)));
+                return task;
+            }
             tray::Msg::Link(i) => {
                 if let Some(l) = self.tray.list.get(i).and_then(|e| e.link.as_deref()) {
                     jobs::open_url(l);
@@ -1216,11 +1224,20 @@ impl App {
                 };
                 if !matches!(
                     e.kind,
-                    daily_core::AgentKind::Fix | daily_core::AgentKind::Act
+                    daily_core::AgentKind::Fix
+                        | daily_core::AgentKind::Act
+                        | daily_core::AgentKind::DoIt
                 ) {
                     return None;
                 }
                 let f = self.fixes.list.get(fi)?;
+                // After "Run again" the card belongs to the new request.
+                if f.request_id != e.request_id {
+                    return None;
+                }
+                if f.expired() {
+                    return Some((e.request_id.clone(), tray::State::Failed));
+                }
                 let fix::State::Proposal { actions, .. } = &f.state else {
                     return None;
                 };
@@ -1257,6 +1274,33 @@ impl App {
         for (id, st) in updates {
             self.tray.set_state(&id, st);
         }
+    }
+
+    /// "Do it for me": send it and show its card in the AI panel.
+    fn do_it(&mut self, mi: u32, step: Option<u32>) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(FixSubject::Matter(mi)) else {
+            return Task::none();
+        };
+        let step = step.and_then(|si| {
+            let s = self
+                .snap
+                .matters
+                .get(mi as usize)?
+                .next_steps
+                .get(si as usize)?;
+            Some((s.id.clone(), s.text.clone()))
+        });
+        if let Some(out) = self.fixes.do_it(target, title, step, Instant::now()) {
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
+        }
+        self.close_modal();
+        self.refresh_agent();
+        let mut sheet = ai_sheet::Sheet::new(self, None);
+        sheet.fix = self.fixes.list.len().checked_sub(1);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        Task::none()
     }
 
     /// Act button: open the AI panel with the prompt box for the item.
@@ -1480,7 +1524,6 @@ impl App {
             Message::CloseMatter => self.matter_open = None,
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
-            Message::DoIt(mi, si) => return self.do_it(mi, si),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::AgentResult(res) = &e
@@ -1542,12 +1585,28 @@ impl App {
                         state,
                     } => {
                         self.tray.on_delivery(&request_id, &state);
+                        self.reload_tray();
                         self.activity
                             .on_request(&request_id, kind, state, chrono::Utc::now());
                         return Task::none();
                     }
                     SyncEvent::AgentResult(r) => {
+                        // An approve's own failure (e.g. the proposal expired)
+                        // lands on the card it approved from.
+                        if r.kind == daily_core::AgentKind::Approve
+                            && r.status.is_failure()
+                            && let Some(tray::Opens::Card(fi)) = self
+                                .tray
+                                .list
+                                .iter()
+                                .find(|e| e.request_id == r.request_id)
+                                .map(|e| e.opens)
+                        {
+                            let err = r.error.as_deref().unwrap_or("The approve failed.");
+                            self.fixes.approve_failed(fi, err);
+                        }
                         self.tray.on_result(&r);
+                        self.reload_tray();
                         self.sync_tray_cards();
                         self.activity.on_result(r, chrono::Utc::now());
                         return Task::none();
@@ -1723,18 +1782,23 @@ impl App {
 
             Message::FixFor(subj) => return self.fix_for(subj),
             Message::ActFor(subj) => return self.act_for(subj),
+            Message::DoIt(m, step) => return self.do_it(m, step),
             Message::Tray(m) => return self.tray_msg(m),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
-                    let new_card =
-                        matches!(out, fix::Outgoing::Fix { .. } | fix::Outgoing::Act { .. });
+                    let new_card = matches!(
+                        out,
+                        fix::Outgoing::Fix { .. }
+                            | fix::Outgoing::Act { .. }
+                            | fix::Outgoing::DoIt { .. }
+                    );
                     let id = self.send(out);
                     if new_card {
                         self.fixes.rekey(&local, &id);
-                        // The panel follows the card it just started.
+                        // The panel follows the card it just started (or ran again).
                         if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                            sheet.fix = self.fixes.list.len().checked_sub(1);
+                            sheet.fix = self.fixes.list.iter().position(|f| f.request_id == id);
                         }
                     }
                 }
@@ -2464,6 +2528,58 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn expired_approve_offers_run_again_which_resends_the_original() {
+        let mut a = snap_ui3::expired_app(false);
+        let fi = 0;
+        assert!(a.fixes.list[fi].expired());
+        let old = a.fixes.list[fi].request_id.clone();
+        // The tray shows the fix as failed, with the retry.
+        let fix_row = a.tray.list.iter().find(|e| e.request_id == old).unwrap();
+        assert_eq!(fix_row.state, tray::State::Failed);
+        let before = a.agent_out.len();
+        let _ = a.update(Message::Tray(tray::Msg::Rerun(fi)));
+        assert_eq!(a.agent_out.len(), before + 1);
+        let Some(fix::Outgoing::Fix {
+            request_id, target, ..
+        }) = a.agent_out.last()
+        else {
+            panic!("not a fix: {:?}", a.agent_out.last())
+        };
+        assert_ne!(request_id, &old);
+        assert_eq!(target, &a.fixes.list[fi].target);
+        assert!(matches!(a.fixes.list[fi].state, fix::State::Pending));
+        assert!(!a.fixes.list[fi].expired());
+        // The new request is in the tray and opens the same card.
+        let new_row = a
+            .tray
+            .list
+            .iter()
+            .find(|e| &e.request_id == request_id)
+            .unwrap();
+        assert_eq!(new_row.opens, tray::Opens::Card(fi));
+        assert!(matches!(&a.modal, Some(Modal::Ai(s)) if s.fix == Some(fi)));
+    }
+
+    #[test]
+    fn do_it_on_a_step_queues_do_it_and_shows_in_the_tray() {
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::DoIt(0, Some(1)));
+        let Some(fix::Outgoing::DoIt { matter, .. }) = a.agent_out.last() else {
+            panic!("no do_it queued: {:?}", a.agent_out)
+        };
+        assert_eq!(matter.step_id.as_deref(), Some("s2"));
+        assert_eq!(a.fixes.list[0].label, "DO IT FOR ME");
+        // A second press while pending sends nothing new.
+        let _ = a.update(Message::DoIt(0, Some(1)));
+        assert_eq!(a.agent_out.len(), 1);
+        // Closing the panel cancels nothing: the tray still has it.
+        a.close_modal();
+        assert_eq!(a.tray.list.len(), 1);
+        assert!(a.tray.list[0].title.starts_with("Do it for me: "));
     }
 
     #[test]

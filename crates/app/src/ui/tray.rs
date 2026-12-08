@@ -103,6 +103,8 @@ pub enum Msg {
     Open,
     Row(usize),
     Link(usize),
+    /// Re-send the original request of card N (its proposal expired).
+    Rerun(usize),
 }
 
 /// A human title for a request: kind + subject + the first words of a prompt.
@@ -167,6 +169,60 @@ impl Tray {
         self.list.iter_mut().find(|e| e.request_id == id)
     }
 
+    /// Merge the persisted activity list (dd-link's outbox + results): it
+    /// survives restarts and knows titles and seen marks. Rows this session
+    /// already has keep what they reopen.
+    pub fn load(&mut self, entries: Vec<daily_core::matters::ActivityEntry>, now: Instant) {
+        use daily_core::matters::ActivityState as A;
+        let ago = |t: DateTime<Utc>| {
+            (Utc::now() - t)
+                .to_std()
+                .map_or(now, |d| now.checked_sub(d).unwrap_or(now))
+        };
+        for e in entries {
+            let state = match e.state {
+                A::Queued => State::Queued,
+                A::Sent => State::Sent,
+                A::Running => State::Running,
+                A::NeedsYou => State::NeedsYou,
+                A::Done => State::Done,
+                A::Failed => State::Failed,
+            };
+            let summary = e
+                .summary
+                .or_else(|| e.delivery_error.as_ref().map(|x| format!("Retrying: {x}")));
+            let unseen = !e.seen && (state.finished() || state == State::NeedsYou);
+            match self.list.iter_mut().find(|x| x.request_id == e.request_id) {
+                Some(x) => {
+                    x.state = state;
+                    if summary.is_some() {
+                        x.summary = summary;
+                    }
+                    if e.link.is_some() {
+                        x.link = e.link;
+                    }
+                    if state.finished() && x.finished.is_none() {
+                        x.finished = Some(e.finished_at.map_or(now, ago));
+                    }
+                    x.unseen = unseen;
+                }
+                None => self.list.push(Entry {
+                    request_id: e.request_id,
+                    title: e.title,
+                    kind: e.kind,
+                    created_at: e.created_at,
+                    since: ago(e.created_at),
+                    state,
+                    finished: e.finished_at.filter(|_| state.finished()).map(ago),
+                    summary,
+                    link: e.link,
+                    opens: Opens::Inline,
+                    unseen,
+                }),
+            }
+        }
+    }
+
     /// Delivery progress from the outbox.
     pub fn on_delivery(&mut self, id: &str, d: &AgentDelivery) {
         let Some(e) = self.find(id) else { return };
@@ -195,9 +251,9 @@ impl Tray {
                 .any(|a| a.status == daily_core::ActionStatus::Proposed)
         });
         let state = match r.status {
+            ResultStatus::NeedsYou => State::NeedsYou,
             ResultStatus::Pending => State::Sent,
             ResultStatus::Running => State::Running,
-            ResultStatus::NeedsYou => State::NeedsYou,
             ResultStatus::Failed | ResultStatus::Error => State::Failed,
             _ if needs_you => State::NeedsYou,
             ResultStatus::Done | ResultStatus::Ok => State::Done,
@@ -477,7 +533,31 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
         );
     }
-    let mut links = row![].spacing(space::MD);
+    let mut links = row![].spacing(space::MD).align_y(Alignment::Center);
+    let expired = match e.opens {
+        // One retry per card: on the fix/act/do-it row, not the approve.
+        Opens::Card(fi) if e.state == State::Failed && e.kind != AgentKind::Approve => {
+            app.fixes.list.get(fi).filter(|f| f.expired())
+        }
+        _ => None,
+    };
+    if let Some(f) = expired {
+        col = col.push(
+            container(
+                text("The proposal expired before it was approved. Run it again for a fresh one.")
+                    .size(size::SMALL)
+                    .color(color::ORANGE)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
+            .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
+        );
+        if let Opens::Card(fi) = e.opens {
+            links = links.push(super::widgets::primary(
+                f.rerun_label(),
+                Some(Message::Tray(Msg::Rerun(fi))),
+            ));
+        }
+    }
     if matches!(e.opens, Opens::Card(_)) {
         links = links.push(super::widgets::link(
             if e.state == State::NeedsYou {
@@ -586,6 +666,7 @@ mod tests {
     fn result(id: &str, status: ResultStatus) -> AgentResult {
         AgentResult {
             request_id: id.into(),
+            matter_id: None,
             kind: AgentKind::Ask,
             status,
             summary: Some("ok".into()),
@@ -595,7 +676,6 @@ mod tests {
             actions: vec![],
             proposal: None,
             item: None,
-            matter_id: None,
             received_at: Utc::now(),
         }
     }
@@ -642,6 +722,45 @@ mod tests {
         assert_eq!(a.badge(), 0);
         a.prune(Instant::now() + KEEP + Duration::from_secs(1));
         assert!(a.list.is_empty());
+    }
+
+    #[test]
+    fn persisted_list_survives_restart_and_keeps_seen_marks() {
+        use daily_core::matters::{ActivityEntry, ActivityState as A};
+        let e = |id: &str, state: A, seen: bool| ActivityEntry {
+            request_id: id.into(),
+            title: format!("Request {id}"),
+            kind: AgentKind::Act,
+            created_at: Utc::now() - chrono::Duration::minutes(5),
+            state,
+            finished_at: Some(Utc::now() - chrono::Duration::minutes(1)),
+            delivery_error: None,
+            link: None,
+            summary: Some("Note added".into()),
+            item: None,
+            matter_id: None,
+            has_proposal: false,
+            seen,
+        };
+        // A fresh app (after a restart) gets the list back.
+        let mut t = Tray::default();
+        t.load(
+            vec![
+                e("a", A::Running, true),
+                e("b", A::Done, false),
+                e("c", A::Done, true),
+            ],
+            Instant::now(),
+        );
+        assert_eq!(t.list.len(), 3);
+        assert_eq!(t.list[0].state, State::Running);
+        assert!(t.list[0].since < Instant::now());
+        assert_eq!(t.badge(), 1);
+        // A later load updates in place.
+        t.load(vec![e("a", A::Done, false)], Instant::now());
+        assert_eq!(t.list.len(), 3);
+        assert_eq!(t.list[0].state, State::Done);
+        assert_eq!(t.badge(), 2);
     }
 
     #[test]
