@@ -20,6 +20,7 @@
 //! remove (tombstones). Unknown fields are rejected so typos surface at once.
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use daily_core::text::decode_entities;
 use daily_core::{Attendance, CalendarEvent, MailItem, Window};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -400,8 +401,11 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         if m.labels.len() > MAX_LABELS {
             e.push(p("labels"), format!("at most {MAX_LABELS} labels"));
         }
-        let (subject, cut_s) = cut_chars(&one_line(&m.subject), MAX_TEXT_CHARS);
-        let body = m.body_text.as_deref().map(|b| cut_bytes(b, MAX_BODY_BYTES));
+        let (subject, cut_s) = cut_chars(&one_line(&decode_entities(&m.subject)), MAX_TEXT_CHARS);
+        let body = m
+            .body_text
+            .as_deref()
+            .map(|b| cut_bytes(&decode_entities(b), MAX_BODY_BYTES));
         if cut_s {
             warnings.push(format!(
                 "{}: subject cut to {MAX_TEXT_CHARS} chars",
@@ -417,9 +421,10 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         let snippet_src = m
             .snippet
             .as_deref()
-            .or(body.as_ref().map(|(b, _)| b.as_str()))
-            .unwrap_or("");
-        let (snippet, _) = cut_chars(&one_line(snippet_src), MAX_SNIPPET_CHARS);
+            .map(decode_entities)
+            .or(body.as_ref().map(|(b, _)| b.as_str().into()))
+            .unwrap_or_default();
+        let (snippet, _) = cut_chars(&one_line(&snippet_src), MAX_SNIPPET_CHARS);
         let mailbox =
             if m.labels.iter().any(|l| l.eq_ignore_ascii_case("INBOX")) || m.labels.is_empty() {
                 "INBOX".to_owned()
@@ -429,11 +434,14 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         let from_name = m
             .from
             .name()
-            .map(|n| cut_chars(&one_line(n), 200).0)
+            .map(|n| cut_chars(&one_line(&decode_entities(n)), 200).0)
             .unwrap_or_else(|| email.to_owned());
         if let Some((b, _)) = body {
             bodies.push((m.id.clone(), b));
         }
+        let needs_reply = m
+            .needs_reply
+            .unwrap_or_else(|| m.unread && !is_automated(email, &m.labels));
         let mt = Meta {
             source: env.source.clone(),
             labels: m.labels.into_iter().take(MAX_LABELS).collect(),
@@ -442,7 +450,7 @@ pub fn parse_mail(v: &Value) -> Result<MailBatch, IngestError> {
         };
         meta.push((m.id.clone(), mt));
         items.push(MailItem {
-            needs_reply: m.needs_reply.unwrap_or(m.unread),
+            needs_reply,
             id: m.id,
             thread_id: m.thread_id.filter(|t| !t.is_empty()),
             from_name,
@@ -542,7 +550,7 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
         {
             e.push(p("color"), "must be a hex colour like #00f0ff");
         }
-        let (title, cut) = cut_chars(&one_line(&ev.title), MAX_TEXT_CHARS);
+        let (title, cut) = cut_chars(&one_line(&decode_entities(&ev.title)), MAX_TEXT_CHARS);
         if cut {
             warnings.push(format!(
                 "{}: title cut to {MAX_TEXT_CHARS} chars",
@@ -569,7 +577,10 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
             start,
             end,
             all_day: ev.all_day,
-            location: ev.location.filter(|l| !l.trim().is_empty()),
+            location: ev
+                .location
+                .map(|l| decode_entities(&l).trim().to_owned())
+                .filter(|l| !l.is_empty()),
             video_url: ev.meeting_url,
             attendance: ev.response.unwrap_or(Attendance::Accepted),
         });
@@ -588,6 +599,48 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
 }
 
 /// A fabricated example payload (SETUP.md, tests). Never real data.
+/// Sender local parts that never expect a reply.
+const AUTOMATED_SENDERS: [&str; 7] = [
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "do-not-reply",
+    "notifications",
+    "newsletter",
+    "mailer-daemon",
+];
+
+/// Gmail category labels for bulk mail.
+const AUTOMATED_LABELS: [&str; 4] = [
+    "CATEGORY_PROMOTIONS",
+    "CATEGORY_UPDATES",
+    "CATEGORY_FORUMS",
+    "CATEGORY_SOCIAL",
+];
+
+/// Mail that does not want a reply even when unread: automated senders
+/// (`noreply@`, `notifications@`, `newsletter@`, `mailer-daemon@`, also as `noreply+x@` or
+/// `x.noreply@`) or Gmail's bulk categories. Used only when the agent omits `needs_reply`.
+pub fn is_automated(email: &str, labels: &[String]) -> bool {
+    let local = email
+        .rsplit_once('@')
+        .map_or(email, |(l, _)| l)
+        .to_ascii_lowercase();
+    let local = local.split('+').next().unwrap_or("");
+    let sender = AUTOMATED_SENDERS.iter().any(|p| {
+        local == *p
+            || local.split(['.', '_', '-']).any(|part| part == *p)
+            || local.ends_with(&format!("-{p}"))
+            || local.ends_with(&format!(".{p}"))
+            || local.starts_with(&format!("{p}-"))
+            || local.starts_with(&format!("{p}."))
+    });
+    sender
+        || labels
+            .iter()
+            .any(|l| AUTOMATED_LABELS.iter().any(|a| l.eq_ignore_ascii_case(a)))
+}
+
 pub fn sample_mail() -> Value {
     serde_json::json!({
         "schema": SCHEMA,
@@ -653,6 +706,87 @@ mod tests {
 
     fn errs(r: Result<impl std::fmt::Debug, IngestError>) -> Vec<String> {
         r.unwrap_err().errors
+    }
+
+    #[test]
+    fn html_entities_are_decoded_at_ingest() {
+        let mut v = sample_mail();
+        let m = &mut v["items"][0];
+        m["subject"] = json!("Q&amp;A: &lt;draft&gt; it&#39;s &quot;done&quot;");
+        m["snippet"] = json!("see&nbsp;&amp;lt;b&amp;gt; &#x27;x&#x27;");
+        m["body_text"] = json!("a &amp;amp; b\n&lt;tag&gt;");
+        m["from"] = json!({"name": "Ada &amp; Co", "email": "ada@example.com"});
+        let b = parse_mail(&v).unwrap();
+        assert_eq!(b.items[0].subject, "Q&A: <draft> it's \"done\"");
+        assert_eq!(b.items[0].snippet, "see <b> 'x'");
+        assert_eq!(b.items[0].from_name, "Ada & Co");
+        assert_eq!(b.bodies[0].1, "a & b\n<tag>");
+
+        let mut v = sample_calendar();
+        v["items"][0]["title"] = json!("R&amp;D &ndash; 1:1");
+        v["items"][0]["location"] = json!("Room&nbsp;4 &amp;amp; 5");
+        let b = parse_events(&v).unwrap();
+        assert_eq!(b.items[0].title, "R&D \u{2013} 1:1");
+        assert_eq!(b.items[0].location.as_deref(), Some("Room 4 & 5"));
+        // Plain text with a bare ampersand is untouched.
+        v["items"][0]["title"] = json!("AT&T sync");
+        assert_eq!(parse_events(&v).unwrap().items[0].title, "AT&T sync");
+    }
+
+    #[test]
+    fn needs_reply_defaults_skip_automated_mail() {
+        let reply = |from: &str, labels: Value, unread: bool, explicit: Option<bool>| {
+            let mut v = sample_mail();
+            let m = &mut v["items"][0];
+            m["from"] = json!({ "email": from });
+            m["labels"] = labels;
+            m["unread"] = json!(unread);
+            match explicit {
+                Some(x) => m["needs_reply"] = json!(x),
+                None => {
+                    m.as_object_mut().unwrap().remove("needs_reply");
+                }
+            }
+            parse_mail(&v).unwrap().items[0].needs_reply
+        };
+        let inbox = || json!(["INBOX"]);
+        assert!(reply("ada@example.com", inbox(), true, None));
+        assert!(!reply("ada@example.com", inbox(), false, None));
+        for sender in [
+            "noreply@example.com",
+            "no-reply@example.com",
+            "NoReply+abc@example.com",
+            "billing.noreply@example.com",
+            "donotreply@example.com",
+            "do-not-reply@example.com",
+            "notifications@example.com",
+            "team-notifications@example.com",
+            "newsletter@example.com",
+            "MAILER-DAEMON@example.com",
+        ] {
+            assert!(!reply(sender, inbox(), true, None), "{sender}");
+        }
+        for label in [
+            "CATEGORY_PROMOTIONS",
+            "CATEGORY_UPDATES",
+            "CATEGORY_FORUMS",
+            "category_social",
+        ] {
+            assert!(
+                !reply("ada@example.com", json!(["INBOX", label]), true, None),
+                "{label}"
+            );
+        }
+        // Lookalikes are people, and an explicit value always wins.
+        assert!(reply("noreplyfan@example.com", inbox(), true, None));
+        assert!(reply(
+            "ada.notification.fan@example.com",
+            inbox(),
+            true,
+            None
+        ));
+        assert!(reply("noreply@example.com", inbox(), false, Some(true)));
+        assert!(!reply("ada@example.com", inbox(), true, Some(false)));
     }
 
     #[test]

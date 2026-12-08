@@ -134,5 +134,14 @@ mod tests {
         assert_eq!(decode_entities("trailing &"), "trailing &");
         assert_eq!(decode_entities("&lt"), "&lt");
         assert_eq!(decode_entities("café &amp; ok"), "café & ok");
+        assert_eq!(decode_entities("5 & 6 &amp"), "5 & 6 &amp");
+        assert_eq!(decode_entities("&apos;x&apos; &rsquo;"), "'x' \u{2019}");
+    }
+
+    #[test]
+    fn rounds_are_bounded() {
+        // Five layers of encoding: three rounds peel three, the rest stays visible.
+        assert_eq!(decode_entities("&amp;amp;amp;amp;lt;"), "&amp;lt;");
+        assert_eq!(decode_entities("&amp;#39;quoted&amp;#39;"), "'quoted'");
     }
 }

@@ -278,7 +278,10 @@ validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
 - **Schema `v1`** (full text and examples in the generated `~/.daily/SETUP.md`):
   `{schema:"v1", source?, mode?: merge|replace, items:[…], deleted?:[id], window?:{from,to}}`.
   Mail item: `id, thread_id?, from{name?,email}, to?, subject, snippet?, body_text?, date, unread, starred,
-  labels, needs_reply?` (default `unread`). Event: `id, calendar, title, start, end, all_day, location?,
+  labels, needs_reply?` (default: `unread`, but `false` for automated senders such as `noreply@`,
+  `notifications@`, `newsletter@`, `mailer-daemon@` and Gmail's PROMOTIONS/UPDATES/FORUMS/SOCIAL categories).
+  HTML entities in subject, snippet, body, sender name, title and location are decoded at ingest
+  (`daily_core::text::decode_entities`, double-encoding included). Event: `id, calendar, title, start, end, all_day, location?,
   attendees_count?, meeting_url? (https), color? (#hex), response?`. Unknown fields are rejected; errors
   carry JSON paths (`items[3].date: …`); a bad batch writes nothing.
 - **Limits**: 16 MiB payload (the socket line limit follows it), 5,000 items, 20,000 tombstones per batch;
@@ -288,6 +291,10 @@ validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
   `bridge.body.mail.<id>`, the extra v1 fields (labels, recipient count, colour, attendees, source) in
   `bridge.meta.<mail|event>.<id>`, push statistics in `bridge.stats.<source>`. Core types do not carry
   the extra fields yet; adding `color`/`attendees_count`/`labels` to core is a follow-up for the UI.
+- **Live refresh**: pushes over the socket emit at once; a push written to the cache by another
+  process (`daily ingest` falling back to the store) is picked up by `runtime/watch.rs`, which polls
+  the push statistics every 400 ms and emits the same events (`writer_pid` tells them apart).
+  `DAILY_TRACE_BUS=1` prints the data events the open UI applies (counts only).
 - **Events**: each push emits `SyncEvent::Removed { feed, ids }` (if any), then
   `SyncEvent::MailUpserted` / `EventsUpserted { items, new }`, where `new` lists the ids the cache had not
   seen (the UI animates exactly those), then the source's status. The store's change hub fires on the

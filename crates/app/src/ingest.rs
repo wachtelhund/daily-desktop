@@ -94,6 +94,7 @@ fn record(store: &Store, kind: SourceKind, o: &Outcome, now: DateTime<Utc>) -> R
             last_new: o.new,
             last_deleted: o.deleted,
             total: o.total,
+            writer_pid: Some(std::process::id()),
         },
     )
 }

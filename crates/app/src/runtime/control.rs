@@ -26,6 +26,19 @@ pub(super) fn serve(
     let _ = daily_agentlink::serve(&super::socket_path(), Arc::new(handler));
 }
 
+/// The socket handler over a given store and bus, for tests that drive the real request path.
+#[cfg(test)]
+pub(crate) fn handler(store: Store, bus: Sender<Bus>) -> impl ControlHandler {
+    let (sync, _) = std::sync::mpsc::channel();
+    let (update, _) = std::sync::mpsc::channel();
+    Control {
+        store: Mutex::new(store),
+        bus: Mutex::new(bus),
+        handles: Handles { sync, update },
+        update: Arc::new(Mutex::new(UpdateState::Idle)),
+    }
+}
+
 struct Control {
     store: Mutex<Store>,
     bus: Mutex<Sender<Bus>>,

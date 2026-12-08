@@ -161,7 +161,10 @@ Fetch with your own Gmail connection:
 - the inbox of the last 14 days, newest first, at most 500 messages;
 - for each: `id`, `thread_id`, `from` (`name`, `email`), `to`, `subject`,
   `snippet`, `body_text` (plain text; strip HTML; at most {max_body} KiB, longer is
-  cut), `date` (RFC 3339 with offset), `unread`, `starred`, `labels`.
+  cut), `date` (RFC 3339 with offset), `unread`, `starred`, `labels`, and
+  `needs_reply` if you know it (otherwise Daily guesses: unread mail from a
+  person, not from `noreply@`-style senders or Gmail's bulk categories).
+  Plain text is best; HTML entities such as `&amp;` are decoded anyway.
 
 Write the JSON to a private temporary file (mode 600), push it, then delete
 the file:

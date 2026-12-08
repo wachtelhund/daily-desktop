@@ -91,6 +91,10 @@ pub struct IngestStats {
     pub last_new: usize,
     pub last_deleted: usize,
     pub total: usize,
+    /// The process that wrote the push: the open app refreshes from the cache when another
+    /// process (`daily ingest` with the app busy, a second CLI) wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_pid: Option<u32>,
 }
 
 pub fn stats(store: &Store, kind: SourceKind) -> Option<IngestStats> {
@@ -263,13 +267,20 @@ pub struct Routed {
     kind: SourceKind,
     pull: Box<dyn SyncTask>,
     fixtures: bool,
+    /// What the last run found: on agent-bridge the pull task's own pace and triggers (a
+    /// 3 s EventKit poll for calendar) do not apply; pushes update the status themselves.
+    bridged: bool,
 }
+
+/// How often a pushed source's freshness is re-checked (the stale threshold is hours).
+pub const BRIDGE_CHECK: Duration = Duration::from_secs(60);
 
 pub fn routed(kind: SourceKind, pull: Box<dyn SyncTask>, fixtures: bool) -> Box<dyn SyncTask> {
     Box::new(Routed {
         kind,
         pull,
         fixtures,
+        bridged: false,
     })
 }
 
@@ -286,18 +297,26 @@ impl SyncTask for Routed {
     }
 
     fn interval(&self) -> Duration {
-        self.pull.interval()
+        if self.bridged {
+            BRIDGE_CHECK
+        } else {
+            self.pull.interval()
+        }
     }
 
     fn wants_run(&mut self) -> bool {
-        self.pull.wants_run()
+        // Bridged: time-based only (BRIDGE_CHECK). The pull task's trigger is still drained,
+        // so a later switch to macos-local starts clean.
+        let pull_wants = self.pull.wants_run();
+        self.bridged || pull_wants
     }
 
     fn run(&mut self, ctx: &mut Ctx<'_>) -> Result<u32> {
-        if self.pulls(ctx.store) {
-            self.pull.run(ctx)
-        } else {
+        self.bridged = !self.pulls(ctx.store);
+        if self.bridged {
             bridge_check(ctx.store, self.kind, Utc::now())
+        } else {
+            self.pull.run(ctx)
         }
     }
 }
@@ -305,6 +324,49 @@ impl SyncTask for Routed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Fast;
+    impl SyncTask for Fast {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Calendar
+        }
+        fn interval(&self) -> Duration {
+            Duration::from_secs(3)
+        }
+        fn wants_run(&mut self) -> bool {
+            false
+        }
+        fn run(&mut self, _: &mut Ctx<'_>) -> Result<u32> {
+            Ok(7)
+        }
+    }
+
+    /// On agent-bridge the 3 s calendar poll does not apply: no status churn every 3 s.
+    #[test]
+    fn bridged_sources_check_freshness_slowly() {
+        let mut s = Store::open_in_memory().unwrap();
+        let mut t = Routed {
+            kind: SourceKind::Calendar,
+            pull: Box::new(Fast),
+            fixtures: false,
+            bridged: false,
+        };
+        assert!(!t.wants_run());
+        let r = t.run(&mut Ctx {
+            store: &mut s,
+            emit: &|_| {},
+        });
+        assert!(r.is_err(), "nothing pushed yet");
+        assert_eq!(t.interval(), BRIDGE_CHECK);
+        assert!(t.wants_run());
+        set_provider(&mut s, SourceKind::Calendar, ProviderId::MacosLocal).unwrap();
+        let r = t.run(&mut Ctx {
+            store: &mut s,
+            emit: &|_| {},
+        });
+        assert_eq!(r.unwrap(), 7);
+        assert_eq!(t.interval(), Duration::from_secs(3));
+    }
 
     #[test]
     fn default_and_switch() {
@@ -350,6 +412,7 @@ mod tests {
             last_new: 3,
             last_deleted: 0,
             total: 3,
+            writer_pid: None,
         };
         put_stats(&s, SourceKind::Mail, &st).unwrap();
         assert_eq!(bridge_check(&s, SourceKind::Mail, now).unwrap(), 3);
