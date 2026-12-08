@@ -2,8 +2,8 @@
 //! search PATH. Nothing here runs the real CLI or touches real data.
 
 use daily_ai::{
-    ActionKind, AiError, AiRunner, ClaudeCli, Context, Job, JobEvent, JobOutput, MailInput,
-    MemoryCache, RunCtl, event_inputs, mail_inputs,
+    AiError, AiRunner, ClaudeCli, Context, Job, JobEvent, JobOutput, MailInput, MemoryCache,
+    RunCtl, event_inputs, mail_inputs,
 };
 use daily_core::{AiEngine, ItemRef, Priority, fixtures};
 use serde_json::json;
@@ -233,46 +233,31 @@ fn unparseable_answer_gets_one_repair_round() {
     assert_eq!(g.calls(), 2);
 }
 
+/// "Let AI fix it" and AI-sheet assist run through the user's agent: no
+/// local model call, a clear error instead.
 #[test]
-fn fix_returns_a_validated_proposal() {
+fn fix_and_assist_never_call_a_local_model() {
     let f = Fake::recording();
-    let c = ctx();
-    let mail_id = c.mail[0].id.clone();
-    let answer = json!({
-        "summary": "Reply to Anna and review the PR.",
-        "actions": [
-            {"kind":"reply","title":"Reply to Anna","detail":null,"ref":format!("mail:{mail_id}"),"draft":"Hi Anna!"},
-            {"kind":"review","title":"Review","detail":"CI is green","ref":"pr:does/not#1","draft":null}
-        ]
-    });
-    f.put("out", &envelope(&answer.to_string()));
     let job = Job::Fix {
         task: "Fix the most important thing".into(),
-        focus: Some(ItemRef::Mail(mail_id.clone())),
-        ctx: c,
-    };
-    let JobOutput::Plan(plan) = f.cli().run(&job, &mut RunCtl::default()).unwrap() else {
-        panic!("expected a plan");
-    };
-    assert_eq!(plan.actions.len(), 2);
-    assert_eq!(plan.actions[0].kind, ActionKind::Reply);
-    assert_eq!(plan.actions[0].item, Some(ItemRef::Mail(mail_id.clone())));
-    assert_eq!(plan.actions[1].item, None, "unknown refs are dropped");
-    let stdin = f.get("stdin.1");
-    assert!(
-        stdin.contains("Fix the most important thing")
-            && stdin.contains(&format!("mail:{mail_id}"))
-    );
-
-    let empty = Job::Fix {
-        task: "  ".into(),
         focus: None,
         ctx: ctx(),
     };
-    assert!(matches!(
-        f.cli().run(&empty, &mut RunCtl::default()),
-        Err(AiError::Invalid(_))
-    ));
+    let e = f.cli().run(&job, &mut RunCtl::default()).unwrap_err();
+    assert!(matches!(e, AiError::AgentOnly(_)));
+    assert!(e.to_string().contains("runs through your agent"));
+
+    let m = MailInput::from(&fixtures::mail()[0]);
+    let task = daily_core::AiTask {
+        item: ItemRef::Mail(m.id.clone()),
+        action: daily_core::AiAction::Summarize,
+        title: m.subject.clone(),
+        context: m.text().to_owned(),
+        extra: String::new(),
+    };
+    let e = f.cli().assist(&task).unwrap_err();
+    assert!(e.to_string().contains("runs through your agent"), "{e}");
+    assert_eq!(f.calls(), 0, "claude was never started");
 }
 
 #[test]
@@ -499,16 +484,19 @@ fn swedish_mail_gets_an_english_insight() {
     assert!(f.get("stdin.2").contains("in English"));
 }
 
+/// The offline draft follows the thread's language: a Swedish thread gets a
+/// Swedish draft (an English answer is rewritten once), an English thread an
+/// English one.
 #[test]
-fn swedish_mail_gets_an_english_draft_by_default() {
+fn offline_draft_is_written_in_the_thread_language() {
     let f = Fake::recording();
     f.put(
         "out.1",
-        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."), // english-check: allow-swedish-fixture
+        &envelope("Hi Anna,\n\nThanks, I'll review the contract before Friday."),
     );
     f.put(
         "out.2",
-        &envelope("Hi Anna,\n\nThanks, I'll review the contract before Friday."),
+        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."), // english-check: allow-swedish-fixture
     );
     let job = Job::DraftReply {
         mail: swedish_mail(),
@@ -517,50 +505,44 @@ fn swedish_mail_gets_an_english_draft_by_default() {
     let JobOutput::Draft(d) = f.cli().run(&job, &mut RunCtl::default()).unwrap() else {
         panic!("expected a draft")
     };
-    assert!(d.starts_with("Hi Anna"));
+    assert!(
+        daily_ai::language::looks_non_english(&d),
+        "Swedish draft kept"
+    );
+    assert!(
+        f.get("stdin.1")
+            .contains("same language as the email thread")
+    );
     assert!(
         f.get("stdin.2")
-            .contains("Rewrite the text below in natural English")
+            .contains("Rewrite the text below in natural Swedish")
     );
 
-    // Asked for Swedish: the answer is kept as is.
+    // An English thread gets an English draft, no rewrite.
     let g = Fake::recording();
     g.put(
         "out",
-        &envelope("Hej Anna! Tack f\u{f6}r brevet, jag tittar p\u{e5} det innan fredag."), // english-check: allow-swedish-fixture
+        &envelope("Hi Maya,\n\nThanks, I'll send the numbers tomorrow."),
     );
+    let mut m = MailInput::from(&fixtures::mail()[0]);
+    m.subject = "Quarterly numbers".into();
     let job = Job::DraftReply {
-        mail: swedish_mail(),
-        instructions: Some("Reply in Swedish".into()),
+        mail: m.with_body("Hi! Could you send me the quarterly numbers by Friday? Thanks, Maya"),
+        instructions: None,
     };
     assert!(g.cli().run(&job, &mut RunCtl::default()).is_ok());
     assert_eq!(g.calls(), 1);
-}
 
-#[test]
-fn assist_through_the_engine_trait() {
-    let f = Fake::recording();
-    f.put(
+    // The user named a language: their call, kept as is.
+    let h = Fake::recording();
+    h.put(
         "out",
-        &[
-            json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Anna asks "}}}),
-            json!({"type":"result","subtype":"success","is_error":false,"result":"Anna asks for a contract review by Friday."}),
-        ]
-        .iter()
-        .map(|l| format!("{l}\n"))
-        .collect::<String>(),
+        &envelope("Hi Anna,\n\nThanks, I'll review the contract before Friday."),
     );
-    let m = swedish_mail();
-    let task = daily_core::AiTask {
-        item: ItemRef::Mail(m.id.clone()),
-        action: daily_core::AiAction::Summarize,
-        title: m.subject.clone(),
-        context: m.text().to_owned(),
-        extra: String::new(),
+    let job = Job::DraftReply {
+        mail: swedish_mail(),
+        instructions: Some("Reply in English".into()),
     };
-    assert_eq!(
-        f.cli().assist(&task).unwrap(),
-        "Anna asks for a contract review by Friday."
-    );
-    assert!(f.get("stdin.1").contains("Summarise the item"));
+    assert!(h.cli().run(&job, &mut RunCtl::default()).is_ok());
+    assert_eq!(h.calls(), 1);
 }
