@@ -17,19 +17,21 @@ use std::time::Duration;
 /// How often the watcher looks; the open app shows foreign pushes within this plus a frame.
 pub const POLL: Duration = Duration::from_millis(400);
 
-const FEEDS: [SourceKind; 2] = [SourceKind::Mail, SourceKind::Calendar];
+const FEEDS: [SourceKind; 3] = [SourceKind::Mail, SourceKind::Calendar, SourceKind::Arc];
 
 pub struct Watcher {
     pid: u32,
+    /// The last `daily ingest agent` seen (kv `agent.last_push`).
+    agent_push: Option<String>,
     seen: HashMap<SourceKind, Option<IngestStats>>,
     ids: HashMap<SourceKind, HashSet<String>>,
 }
 
 fn collection(kind: SourceKind) -> Collection {
-    if kind == SourceKind::Mail {
-        Collection::Mail
-    } else {
-        Collection::Events
+    match kind {
+        SourceKind::Mail => Collection::Mail,
+        SourceKind::Arc => Collection::Arc,
+        _ => Collection::Events,
     }
 }
 
@@ -38,6 +40,7 @@ impl Watcher {
     pub fn new(store: &Store, pid: u32) -> Result<Self> {
         let mut w = Self {
             pid,
+            agent_push: store.get_kv(crate::ingest::AGENT_PUSH_KEY)?,
             seen: HashMap::new(),
             ids: HashMap::new(),
         };
@@ -52,6 +55,22 @@ impl Watcher {
     /// One look. Returns the events to send to the UI (empty when nothing foreign happened).
     pub fn poll(&mut self, store: &Store) -> Result<Vec<SyncEvent>> {
         let mut out = Vec::new();
+        let push = store.get_kv(crate::ingest::AGENT_PUSH_KEY)?;
+        if push != self.agent_push {
+            self.agent_push = push.clone();
+            let p: Option<crate::ingest::AgentPush> =
+                push.and_then(|j| serde_json::from_str(&j).ok());
+            if let Some(p) = p.filter(|p| p.writer_pid != self.pid) {
+                for id in p.request_ids {
+                    let r: Option<daily_core::AgentResult> = store
+                        .agent_result(&id)?
+                        .and_then(|j| serde_json::from_str(&j).ok());
+                    if let Some(r) = r {
+                        out.push(SyncEvent::AgentResult(r));
+                    }
+                }
+            }
+        }
         for k in FEEDS {
             let now = providers::stats(store, k);
             if self.seen.get(&k) == Some(&now) {
@@ -77,10 +96,10 @@ fn refresh(
     current: &HashSet<String>,
 ) -> Result<Vec<SyncEvent>> {
     let mut out = Vec::new();
-    let feed = if kind == SourceKind::Mail {
-        Feed::Mail
-    } else {
-        Feed::Events
+    let feed = match kind {
+        SourceKind::Mail => Feed::Mail,
+        SourceKind::Arc => Feed::Arc,
+        _ => Feed::Events,
     };
     let mut gone: Vec<String> = known.difference(current).cloned().collect();
     if !gone.is_empty() {
@@ -99,6 +118,18 @@ fn refresh(
                 .collect();
             out.push(SyncEvent::MailUpserted {
                 items: snap.mail,
+                new,
+            });
+        }
+        SourceKind::Arc => {
+            let new = snap
+                .arc
+                .iter()
+                .map(|a| a.id.clone())
+                .filter(is_new)
+                .collect();
+            out.push(SyncEvent::ArcUpserted {
+                items: snap.arc,
                 new,
             });
         }

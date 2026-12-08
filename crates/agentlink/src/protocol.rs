@@ -30,6 +30,9 @@ pub enum Request {
         /// Switch the source's provider (mail and calendar: `agent-bridge` or `macos-local`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<ProviderId>,
+        /// Arc only: the allowed URL prefix of pushed Arc links (`https://<host>/`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
     },
     /// Check that a source can work right now (tool signed in, permission granted, store present).
     /// Reads nothing but metadata and exit codes; never prints source content.
@@ -52,6 +55,12 @@ pub enum Request {
     IngestMail { batch: Value },
     /// Agent-bridge push of calendar events (schema `v1`).
     IngestCalendar { batch: Value },
+    /// Arc projects and sites (schema `v1`).
+    IngestArc { batch: Value },
+    /// The agent's results for requests Daily sent over the webhook (schema `v1`).
+    IngestAgent { batch: Value },
+    /// Agent webhook config, secret presence and outbox counts (never the URL or secret).
+    AgentStatus,
 }
 
 fn yes() -> bool {
@@ -100,10 +109,12 @@ fn configure_params() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "source": { "type": "string", "enum": ["mail", "calendar", "github", "ai"] },
+            "source": { "type": "string", "enum": ["mail", "calendar", "github", "ai", "arc"] },
             "enabled": { "type": "boolean", "default": true },
             "provider": { "type": "string", "enum": ["agent-bridge", "macos-local"],
-                          "description": "mail/calendar only; default agent-bridge" }
+                          "description": "mail/calendar only; default agent-bridge" },
+            "base_url": { "type": "string",
+                          "description": "arc only: the Arc base URL, https://<host>/" }
         },
         "required": ["source"],
         "additionalProperties": false
@@ -139,6 +150,34 @@ fn ingest_mail_params() -> Value {
             "deleted": { "type": "array", "items": { "type": "string" } }
         },
         "required": ["schema"]
+    })
+}
+
+fn ingest_arc_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 Arc batch: {schema:\"v1\", source?: \"arc\", mode?: merge|replace, items: [{id, kind: project|site, name, status?, phase?, next_step?, due?, owner?, site?, updated_at?, url}], deleted?: [id]}",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source": { "type": "string" },
+            "mode": { "type": "string", "enum": ["merge", "replace"] },
+            "items": { "type": "array", "items": { "type": "object" } },
+            "deleted": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["schema", "items"]
+    })
+}
+
+fn ingest_agent_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 agent results: {schema:\"v1\", source?: \"agent\", items: [{request_id, kind, status: pending|running|done|failed|ok|error, summary?, draft?, error?, link?, actions?: [{title, detail, tag}], proposal?: {summary, actions: [{action_id, type, title, preview, editable_text?, to?, target?, status, link?, error?}]}}]}",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source": { "const": "agent" },
+            "items": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": ["schema", "items"]
     })
 }
 
@@ -239,6 +278,30 @@ pub const METHODS: &[Method] = &[
         wrap: Some("batch"),
         description: "Push calendar events the agent fetched (e.g. from Google Calendar) in schema v1. Upserts by id; mode replace (optionally within window) makes the batch the full set; deleted removes ids.",
         params_schema: ingest_calendar_params,
+    },
+    Method {
+        name: "ingest.arc",
+        cmd: "ingest_arc",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Push Arc projects and sites (read-only) in schema v1. Links must start with the Arc base URL configured with sources.configure {source: arc, base_url}.",
+        params_schema: ingest_arc_params,
+    },
+    Method {
+        name: "ingest.agent",
+        cmd: "ingest_agent",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Report results for requests Daily sent to the agent's webhook (draft_reply, ask, fix proposals and action status). Upserts by request_id and action_id.",
+        params_schema: ingest_agent_params,
+    },
+    Method {
+        name: "agent.status",
+        cmd: "agent_status",
+        fixed: None,
+        wrap: None,
+        description: "Agent webhook: config present, secret present, outbox depth, last delivery. Never the URL or the secret.",
+        params_schema: no_params,
     },
     Method {
         name: "update.status",
@@ -360,6 +423,9 @@ impl Request {
             },
             Request::IngestMail { .. } => "ingest.mail",
             Request::IngestCalendar { .. } => "ingest.calendar",
+            Request::IngestArc { .. } => "ingest.arc",
+            Request::IngestAgent { .. } => "ingest.agent",
+            Request::AgentStatus => "agent.status",
         }
     }
 }
@@ -455,6 +521,7 @@ mod tests {
             source: SourceKind::Github,
             enabled: true,
             provider: None,
+            base_url: None,
         })
         .unwrap();
         assert_eq!(
@@ -494,6 +561,9 @@ mod tests {
             (json!({}), "setup.complete"),
             (json!({"schema": "v1"}), "ingest.mail"),
             (json!({"schema": "v1"}), "ingest.calendar"),
+            (json!({"schema": "v1"}), "ingest.arc"),
+            (json!({"schema": "v1"}), "ingest.agent"),
+            (json!({}), "agent.status"),
             (json!({}), "update.status"),
             (json!({}), "update.check"),
             (json!({}), "update.install"),
@@ -514,7 +584,8 @@ mod tests {
             Request::SetSource {
                 source: SourceKind::Github,
                 enabled: true,
-                provider: None
+                provider: None,
+                base_url: None
             }
         );
         let r = Request::from_rpc(
