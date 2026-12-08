@@ -340,13 +340,51 @@ local `claude -p` path only keeps priority/insight badges.
 - **Mail sends only when the user approves**: mail actions (`ActionType::sends_mail`) show "Approve &
   send" with the exact recipients and text, editable; the agent reports `sending` -> `sent` (link) or
   `failed`.
-- **App API** (`crate::agent`): `request(Request::{Ask, DraftReply, Fix, Approve, Dismiss}) -> request_id`,
+- **App API** (`crate::agent`): `request(Request::{Ask, DraftReply, Fix, Act, DoIt, Approve, Dismiss}) -> request_id`,
   `mark(ids, read)`, `pending(id) -> Pending{kind, delivery, result}`, `agent_name()`, `configured()`.
   Events: `SyncEvent::AgentRequest{request_id, kind, state: queued|delivered|retrying|not_configured|
   answered}` and `SyncEvent::AgentResult(AgentResult)` (merged). Pushes from another process reach the
   open UI through `runtime/watch.rs` (kv `agent.last_push`).
 - **CLI**: `daily agent status` (config/secret presence, outbox counts, last delivery), `daily agent
   outbox` (counts), `daily agent test` (one signed `ask` ping now; exit 1 if not delivered).
+
+## Matters and activity (v0.4.0)
+
+Daily is an abstraction layer over the user's agent, not a mirror of mail, GitHub or Arc. Its home
+("Ongoing") shows **matters**: what is going on, abstracted by the agent from its own research (mail
+threads, issues, sites, chat). The underlying items stay in the secondary "Sources" views.
+
+- **Ingest**: `daily ingest matters --json <file|->` / JSON-RPC `ingest.matters` (`agentlink`
+  `parse_matters`, app `ingest::apply_matters`). `{schema: "v1", source?: "agent", mode?: merge|replace,
+  generated_at?, items: [{id, title (<= 200), status (one line, <= 300), state: active|waiting|blocked|done,
+  priority (1 = most important), phase?, progress? (0..1), blocking?, waiting_on?, next_steps?: [{id, text,
+  done, do_it?}] (<= 20), do_it?: {label, preview}, due? (YYYY-MM-DD or RFC 3339), updated_at,
+  sources?: [{type: mail|thread|pr|issue|arc|event|discord|doc|other, ref, label, url? (https)}] (<= 30),
+  tags?}] (<= 200), deleted?}`, unknown fields rejected. `replace` replaces the whole set (no window).
+- **Model** (`core::matters`): `Matter` (progress kept as per-mille so `Snapshot` stays `Eq`;
+  `Matter::progress()` gives the fraction), `sort_matters` (priority, then newest `updated_at`, then id),
+  `Matter::visible_at` (done fades after 24 h). Stored as `Collection::Matters`; `Snapshot.matters` in
+  agent order; events `SyncEvent::MattersUpserted{items, new}` and `Removed{feed: matters}`; pushes from
+  another process reach the UI through the watcher (kv `matters.last_push`).
+- **Next-step ticks are local state**: store v4 table `matter_steps` (matter id + step id -> done) is
+  applied over every push (`Store::matters`, `apply_step_ticks`) and pruned when a matter disappears.
+  `agent::tick_step(matter, step, done)` records it at once and queues `step_done` / `step_undone`
+  (table `step_marks`, last tick per step wins), flushed like read marks (at most every 5 s).
+- **Requests**: `do_it {matter: {id, step_id?}, prompt?}` ("Do it for me"; answered like `fix`), `act` with
+  `item {type: "matter"}`, `step_done` / `step_undone {matter: {id, step_id}}`. Every body carries a human
+  `title` (`agent::title_for`: kind + item/matter title + the prompt's first words, e.g. "Drafting reply to
+  Example Energy", "Do it for me: Example depot grid connection"), also stored in `outbox.title`.
+- **Results** may carry `matter_id` (else the request's matter is used) and `status: needs_you` (a question
+  or an approval for the user; not final).
+- **Activity** (`crate::agent`): `activity() -> Vec<ActivityEntry>` (newest first) built from `outbox` +
+  `agent_results`, so it survives closing a modal and restarting. Entry: request_id, title, kind,
+  created_at, state (`queued` undelivered | `sent` delivered, no result | `running` pending/running or an
+  approved action in motion | `needs_you` needs_you or a proposal waiting for approval | `done` | `failed`),
+  finished_at, delivery_error, link, summary, item, matter_id, has_proposal, seen. Read marks and step
+  ticks are bookkeeping and not listed; finished entries drop out 24 h after they finished.
+  `activity_counts()` (`ActivityCounts`: per state + `unseen` = finished or needs_you not seen since it
+  changed; the dock badge), `mark_seen(Some(ids) | None)` (`outbox.seen_at`). The UI refreshes the list on
+  `SyncEvent::AgentRequest` / `AgentResult`.
 
 ## Arc source (v0.3.0)
 
