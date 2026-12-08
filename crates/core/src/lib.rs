@@ -33,6 +33,10 @@ pub enum Error {
         permission: Permission,
         binary: String,
     },
+    /// A local tool the source relies on (e.g. `gh`) is missing or not
+    /// signed in. The user's agent has to install or authenticate it.
+    #[error("setup needed: {tool} is missing or not signed in")]
+    SetupNeeded { tool: String },
     #[error("timed out after {0:?}")]
     Timeout(Duration),
     #[error("external command failed: {0}")]
