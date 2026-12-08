@@ -286,6 +286,9 @@ validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
   carry JSON paths (`items[3].date: …`); a bad batch writes nothing.
 - **Limits**: 16 MiB payload (the socket line limit follows it), 5,000 items, 20,000 tombstones per batch;
   bodies over 256 KiB and over-long subjects/titles are cut with a warning.
+- **Absent = keep**: a field an item leaves out keeps the stored value (mail `body_text`, `needs_reply`,
+  labels; event `response`, `attendees_count`, colour); an explicit value replaces it. New mail without
+  `needs_reply` gets the default heuristic.
 - **Writes**: one transaction per collection. `merge` upserts by id (idempotent) and deletes `deleted`;
   `replace` makes the batch the whole set (calendar: only inside `window`). Bodies live in kv
   `bridge.body.mail.<id>`, the extra v1 fields (labels, recipient count, colour, attendees, source) in
@@ -319,6 +322,7 @@ local `claude -p` path only keeps priority/insight badges.
   Body `{schema: "v1", request_id: <uuid v4>, kind, ...}`, unknown fields rejected:
   `mark_read`/`mark_unread` `mail_ids`; `draft_reply` `mail_id, thread_id?, instruction?`;
   `ask` `prompt, item?`; `fix` `item {type: mail|event|pr|issue|arc, id}, prompt?`;
+  `act` `item, prompt` (what the user typed; answered with a proposal like `fix`);
   `approve {request_id, action_id, edited_text?}`; `dismiss {request_id, action_id?}`.
 - **Outbox**: persistent (survives restart and offline). 2xx = delivered; otherwise retry after 5 s,
   doubling, capped at 5 min. Marks are coalesced per mail (last wins) and flushed at most every 5 s in
@@ -328,10 +332,14 @@ local `claude -p` path only keeps priority/insight badges.
 - **Results**: `daily ingest agent --json <file|->` / JSON-RPC `ingest.agent`:
   `{schema: "v1", source?: "agent", items: [{request_id, kind, status: pending|running|done|failed|ok|error,
   summary?, draft?, error?, link?, actions?: [{title, detail, tag}], proposal?: {summary,
-  actions: [{action_id, type: forward_mail|reply_mail|start_agents|arc_note|calendar_reply|other, title,
-  preview, editable_text?, to?, target?, status: proposed|approved|running|done|failed|dismissed, link?,
-  error?}]}}]}`. Upsert by `request_id`, then `action_id` (partial updates keep the rest; a new action
-  needs type/title/preview; at most 3). Links https only. Unknown request ids: warning, ignored.
+  actions: [{action_id, type: send_mail|reply_mail|forward_mail|start_agents|arc_note|calendar_reply|other,
+  title, preview, editable_text?, to?, cc?, subject?, target?, status: proposed|approved|running|sending|sent|
+  done|failed|dismissed, link?, error?}]}}]}`. Upsert by `request_id`, then `action_id` (absent fields keep
+  their value; a new action needs type/title/preview, a new `send_mail` also `to` and `editable_text`; at
+  most 3). Links https only. Unknown request ids: warning, ignored.
+- **Mail sends only when the user approves**: mail actions (`ActionType::sends_mail`) show "Approve &
+  send" with the exact recipients and text, editable; the agent reports `sending` -> `sent` (link) or
+  `failed`.
 - **App API** (`crate::agent`): `request(Request::{Ask, DraftReply, Fix, Approve, Dismiss}) -> request_id`,
   `mark(ids, read)`, `pending(id) -> Pending{kind, delivery, result}`, `agent_name()`, `configured()`.
   Events: `SyncEvent::AgentRequest{request_id, kind, state: queued|delivered|retrying|not_configured|

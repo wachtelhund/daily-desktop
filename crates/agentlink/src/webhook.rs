@@ -354,6 +354,17 @@ impl RequestBody {
                     return bad("only prompt and item");
                 }
             }
+            AgentKind::Act => {
+                if self.item.is_none() {
+                    return bad("item is required");
+                }
+                if self.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
+                    return bad("prompt is required (what the user typed)");
+                }
+                if marks || draft || approve || dismiss {
+                    return bad("only item and prompt");
+                }
+            }
             AgentKind::Fix => {
                 if self.item.is_none() {
                     return bad("item is required");
@@ -561,6 +572,16 @@ mod tests {
         r.mail_id = Some("m1".into());
         r.thread_id = Some("t1".into());
         r.validate().unwrap();
+        let mut act = RequestBody::new(id(), AgentKind::Act);
+        act.item = Some(AgentItem {
+            kind: AgentItemType::Arc,
+            id: "proj-1".into(),
+        });
+        assert!(act.validate().is_err(), "act needs what the user typed");
+        act.prompt = Some("Ask the installer for a new date".into());
+        act.validate().unwrap();
+        act.mail_ids = vec!["m1".into()];
+        assert!(act.validate().is_err());
         let mut q = RequestBody::new(id(), AgentKind::Ask);
         q.prompt = Some("  ".into());
         assert!(q.validate().is_err());
