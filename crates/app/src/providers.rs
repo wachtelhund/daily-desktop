@@ -89,6 +89,50 @@ pub fn arc_base(store: &Store) -> Option<String> {
     store.get_kv(ARC_BASE_KEY).ok().flatten()
 }
 
+/// kv: the user's own mail addresses (JSON list, lowercase). Local only, never in the repo.
+pub const MAIL_ME_KEY: &str = "mail.me";
+/// Most addresses in the "me" list.
+pub const MAX_ME: usize = 20;
+
+/// The user's own addresses (`daily sources configure mail --me <email>`), lowercase.
+pub fn mail_me(store: &Store) -> Vec<String> {
+    store
+        .get_kv(MAIL_ME_KEY)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default()
+}
+
+/// Replace the "me" list (empty clears it). Returns how many addresses are stored.
+pub fn set_mail_me(store: &Store, addrs: &[String]) -> Result<usize> {
+    let mut v: Vec<String> = Vec::new();
+    for a in addrs.iter().map(|a| a.trim().to_ascii_lowercase()) {
+        if a.is_empty() {
+            continue;
+        }
+        let ok = a.len() <= 320
+            && a.split_once('@')
+                .is_some_and(|(l, d)| !l.is_empty() && d.contains('.'))
+            && !a.chars().any(|c| c.is_whitespace() || c.is_control());
+        if !ok {
+            return Err(daily_core::Error::Parse(
+                "--me takes an email address such as you@example.com".into(),
+            ));
+        }
+        if !v.contains(&a) {
+            v.push(a);
+        }
+    }
+    if v.len() > MAX_ME {
+        return Err(daily_core::Error::Parse(format!(
+            "at most {MAX_ME} addresses"
+        )));
+    }
+    store.set_kv(MAIL_ME_KEY, &serde_json::to_string(&v)?)?;
+    Ok(v.len())
+}
+
 /// Set the Arc base URL; a trailing `/` is added. Errors if it is not an https URL.
 pub fn set_arc_base(store: &Store, url: &str) -> Result<String> {
     let mut u = url.trim().to_owned();

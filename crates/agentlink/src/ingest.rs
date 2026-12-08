@@ -1689,6 +1689,7 @@ pub fn merge_result(
         let mut p = r.proposal.take().unwrap_or(Proposal {
             summary: String::new(),
             actions: Vec::new(),
+            proposed_at: Some(now),
         });
         if let Some(s) = u.proposal_summary {
             p.summary = s;
@@ -1778,6 +1779,7 @@ pub fn merge_result(
                         error: x.error,
                         error_code: x.error_code,
                         wire: Some(x.wire),
+                        reply_guard: None,
                     });
                 }
             }

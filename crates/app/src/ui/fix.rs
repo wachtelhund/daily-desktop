@@ -1314,6 +1314,7 @@ mod tests {
             error_code: None,
             exec: None,
             wire: None,
+            reply_guard: None,
         }
     }
 

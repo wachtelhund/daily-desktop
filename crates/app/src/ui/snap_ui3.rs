@@ -287,6 +287,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             error_code: None,
             exec: None,
             wire: None,
+            reply_guard: None,
         },
         Action {
             action_id: "a2".into(),
@@ -312,6 +313,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             error_code: None,
             exec: None,
             wire: None,
+            reply_guard: None,
         },
         Action {
             action_id: "a3".into(),
@@ -330,6 +332,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             error_code: None,
             exec: None,
             wire: None,
+            reply_guard: None,
         },
     ];
     if stage == 0 && !long {
