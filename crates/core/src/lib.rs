@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub mod fixtures;
+pub mod matters;
 pub mod process;
 pub mod rank;
 pub mod text;
@@ -388,6 +389,9 @@ pub struct Snapshot {
     /// Arc projects and sites (pushed by the agent), sorted by due date, then name.
     #[serde(default)]
     pub arc: Vec<ArcItem>,
+    /// What is going on (pushed by the agent), in agent order ([`matters::sort_matters`]).
+    #[serde(default)]
+    pub matters: Vec<matters::Matter>,
 }
 
 // ---------------------------------------------------------------------------
@@ -451,10 +455,16 @@ pub enum AgentKind {
     Dismiss,
     /// "Act" on any item: the user typed what to do; answered like `fix` (a proposal).
     Act,
+    /// "Do it for me" on a matter or one of its steps.
+    DoIt,
+    /// The user ticked a matter's next step (batched like read marks).
+    StepDone,
+    /// The user unticked a matter's next step.
+    StepUndone,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 8] = [
+    pub const ALL: [AgentKind; 11] = [
         Self::MarkRead,
         Self::MarkUnread,
         Self::DraftReply,
@@ -463,6 +473,9 @@ impl AgentKind {
         Self::Approve,
         Self::Dismiss,
         Self::Act,
+        Self::DoIt,
+        Self::StepDone,
+        Self::StepUndone,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -475,12 +488,23 @@ impl AgentKind {
             Self::Approve => "approve",
             Self::Dismiss => "dismiss",
             Self::Act => "act",
+            Self::DoIt => "do_it",
+            Self::StepDone => "step_done",
+            Self::StepUndone => "step_undone",
         }
+    }
+
+    /// Background bookkeeping (read marks, step ticks): not listed in the activity tray.
+    pub fn is_bookkeeping(self) -> bool {
+        matches!(
+            self,
+            Self::MarkRead | Self::MarkUnread | Self::StepDone | Self::StepUndone
+        )
     }
 
     /// Answered with a proposal of actions the user approves (`fix`, `act`).
     pub fn proposes(self) -> bool {
-        matches!(self, Self::Fix | Self::Act)
+        matches!(self, Self::Fix | Self::Act | Self::DoIt)
     }
 }
 
@@ -493,9 +517,11 @@ pub enum AgentItemType {
     Pr,
     Issue,
     Arc,
+    /// A matter (`act` on a matter).
+    Matter,
 }
 
-/// `{"type": "mail|event|pr|issue|arc", "id": ".."}`.
+/// `{"type": "mail|event|pr|issue|arc|matter", "id": ".."}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentItem {
@@ -541,6 +567,8 @@ pub enum ResultStatus {
     Ok,
     /// Same as `failed` (v1 short form).
     Error,
+    /// The agent needs the user: a question or an approval.
+    NeedsYou,
 }
 
 impl ResultStatus {
@@ -655,6 +683,9 @@ pub struct AgentResult {
     /// The item the request was about, when Daily knows it (fix, draft_reply).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<AgentItem>,
+    /// The matter the result belongs to (agent-reported, or the request's matter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_id: Option<String>,
     pub received_at: DateTime<Utc>,
 }
 
@@ -692,6 +723,12 @@ pub enum SyncEvent {
     Removed {
         feed: Feed,
         ids: Vec<String>,
+    },
+    /// Matters pushed in (see [`SyncEvent::MailUpserted`]); a `replace` push first removes
+    /// what it dropped with `Removed { feed: Matters }`. Local step ticks are already applied.
+    MattersUpserted {
+        items: Vec<matters::Matter>,
+        new: Vec<String>,
     },
     /// Arc items pushed in (see [`SyncEvent::MailUpserted`]).
     ArcUpserted {
@@ -736,6 +773,7 @@ pub enum Feed {
     Mail,
     Events,
     Arc,
+    Matters,
 }
 
 fn upsert_by_id<T: Clone>(list: &mut Vec<T>, items: Vec<T>, id: impl Fn(&T) -> &str) {
@@ -794,7 +832,12 @@ impl Snapshot {
                 Feed::Mail => self.mail.retain(|m| !ids.contains(&m.id)),
                 Feed::Events => self.events.retain(|e| !ids.contains(&e.id)),
                 Feed::Arc => self.arc.retain(|a| !ids.contains(&a.id)),
+                Feed::Matters => self.matters.retain(|m| !ids.contains(&m.id)),
             },
+            SyncEvent::MattersUpserted { items, .. } => {
+                upsert_by_id(&mut self.matters, items, |m| &m.id);
+                matters::sort_matters(&mut self.matters);
+            }
             SyncEvent::ArcUpserted { items, .. } => {
                 upsert_by_id(&mut self.arc, items, |a| &a.id);
                 sort_arc(&mut self.arc);
