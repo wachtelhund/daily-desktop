@@ -85,6 +85,23 @@ pub fn fit<'a>(s: &'a str, size: f32, font: Font, color: Color) -> Element<'a, M
     .into()
 }
 
+/// [`fit`] for text built in the view (owned).
+pub fn fit_owned<'a>(s: String, size: f32, font: Font, color: Color) -> Element<'a, Message> {
+    container(responsive(move |avail| {
+        let d = dec(&s);
+        text(ellipsize(&d, avail.width, size, font).into_owned())
+            .size(size)
+            .font(font)
+            .color(color)
+            .wrapping(text::Wrapping::None)
+            .into()
+    }))
+    .width(Length::Fill)
+    .height(Length::Fixed((size * 1.3).ceil()))
+    .clip(true)
+    .into()
+}
+
 /// Small-caps section label ("WHY IT MATTERS").
 pub fn label<'a>(s: &'a str) -> text::Text<'a> {
     text(s)
@@ -228,7 +245,10 @@ mod tests {
         assert!(e.ends_with('…') && e.chars().count() < long.chars().count());
         assert_eq!(ellipsize("a\nb", 400.0, 14.0, theme::SANS), "a b");
         // Mono: 10 chars at 10 px ≈ 61 px.
-        assert_eq!(ellipsize("0123456789", 62.0, 10.0, theme::MONO), "0123456789");
+        assert_eq!(
+            ellipsize("0123456789", 62.0, 10.0, theme::MONO),
+            "0123456789"
+        );
         assert!(ellipsize("0123456789", 40.0, 10.0, theme::MONO).ends_with('…'));
     }
 }

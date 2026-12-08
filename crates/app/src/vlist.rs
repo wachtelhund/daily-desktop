@@ -65,6 +65,12 @@ pub fn view<'a, T, M: 'a>(
     }
     col = col.push(Space::new().height(below));
     scrollable(col)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(3.0)
+                .scroller_width(3.0)
+                .spacing(2.0),
+        ))
         .id(id)
         .on_scroll(on_scroll)
         .height(Length::Fill)

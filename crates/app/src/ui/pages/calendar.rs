@@ -6,11 +6,11 @@
 //! view only stacks spacers and blocks; nothing here sorts or formats per
 //! event beyond borrowing pre-built strings.
 
-use super::{dot, empty_state, hline, label};
+use super::{dec, dot, empty_state, fit, fit_owned, hline, label};
 use crate::jobs;
 use crate::theme::{self, color, layout, size, size_extra, space};
 use crate::ui::derived::{MONTHS_LONG, Placed, Week, monday_of};
-use crate::ui::widgets::{ai_button, ghost, line, mono, muted, pill};
+use crate::ui::widgets::{ai_button, ghost, mono, muted, pill};
 use crate::ui::{App, Message, Sel};
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
 use daily_core::{Attendance, CalendarEvent};
@@ -101,16 +101,16 @@ fn block<'a>(app: &'a App, p: &Placed, height: f32) -> Element<'a, Message> {
     if e.attendance == Attendance::NeedsAction {
         title = title.push(dot(color::MAGENTA, 6.0));
     }
-    title = title.push(
-        line(&e.title)
-            .size(size::CAPTION)
-            .font(theme::SANS_SEMIBOLD)
-            .color(if past || quiet(&e.attendance) {
-                color::TEXT_MUTED
-            } else {
-                color::TEXT
-            }),
-    );
+    title = title.push(fit(
+        &e.title,
+        size::CAPTION,
+        theme::SANS_SEMIBOLD,
+        if past || quiet(&e.attendance) {
+            color::TEXT_MUTED
+        } else {
+            color::TEXT
+        },
+    ));
     let mut c = column![title].spacing(1.0);
     if height >= 38.0 {
         c = c.push(
@@ -123,7 +123,7 @@ fn block<'a>(app: &'a App, p: &Placed, height: f32) -> Element<'a, Message> {
     if height >= 70.0
         && let Some(loc) = &e.location
     {
-        c = c.push(line(loc).size(size_extra::LABEL).color(color::TEXT_MUTED));
+        c = c.push(fit(loc, size_extra::LABEL, theme::SANS, color::TEXT_MUTED));
     }
     let accent = if past {
         theme::alpha_of(r.accent, 0.6)
@@ -410,11 +410,12 @@ fn day_headers(app: &App) -> Element<'_, Message> {
             let accent = app.derived.events[i as usize].accent;
             let selected = app.sel_event.as_deref() == Some(e.id.as_str());
             c = c.push(
-                button(
-                    line(&e.title)
-                        .size(size::CAPTION)
-                        .font(theme::SANS_SEMIBOLD),
-                )
+                button(fit(
+                    &e.title,
+                    size::CAPTION,
+                    theme::SANS_SEMIBOLD,
+                    color::TEXT,
+                ))
                 .width(Length::Fill)
                 .padding([space::XXS + 1.0, space::SM])
                 .style(theme::event_card(accent, selected, false))
@@ -574,7 +575,7 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
         ]
         .spacing(space::SM)
         .align_y(Alignment::Center),
-        text(&e.title)
+        text(dec(&e.title).into_owned())
             .size(size::TITLE)
             .font(theme::SANS_BOLD)
             .line_height(1.3),
@@ -590,7 +591,7 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
         c = c.push(
             row![
                 text("⌖").size(size::SMALL).color(color::TEXT_MUTED),
-                text(loc).size(size::SMALL)
+                text(dec(loc).into_owned()).size(size::SMALL)
             ]
             .spacing(space::SM),
         );
@@ -690,11 +691,13 @@ fn agenda(app: &App) -> Element<'_, Message> {
                     .spacing(1.0)
                     .width(Length::Fixed(layout::LEAD - space::SM)),
                     column![
-                        line(&e.title)
-                            .size(size::SMALL)
-                            .font(theme::SANS_SEMIBOLD)
-                            .color(if past { color::TEXT_MUTED } else { color::TEXT }),
-                        line(sub).size(size::CAPTION).color(color::TEXT_MUTED),
+                        fit(
+                            &e.title,
+                            size::SMALL,
+                            theme::SANS_SEMIBOLD,
+                            if past { color::TEXT_MUTED } else { color::TEXT }
+                        ),
+                        fit_owned(sub, size::CAPTION, theme::SANS, color::TEXT_MUTED),
                     ]
                     .spacing(1.0)
                     .width(Length::Fill)

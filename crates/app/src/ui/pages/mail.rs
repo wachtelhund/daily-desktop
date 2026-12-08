@@ -59,9 +59,38 @@ fn page(app: &App) -> Element<'_, Message> {
             Some("daily ingest mail --json <file>"),
         );
     }
-    row![list_pane(app), thread_pane(app), insight_pane(app)]
-        .height(Length::Fill)
-        .into()
+    iced::widget::responsive(move |avail| {
+        if avail.width >= layout::MAIL_LIST + layout::INSIGHT_W + layout::READ_MIN {
+            row![
+                list_pane(app, layout::MAIL_LIST),
+                thread_pane(app, true),
+                insight_pane(app)
+            ]
+            .height(Length::Fill)
+            .into()
+        } else {
+            // Narrow window: list + one scrolling reader with the insight below.
+            let list_w = (avail.width * 0.45).clamp(layout::MAIL_LIST_MIN, layout::MAIL_LIST);
+            let reader: Element<'_, Message> = if selected(app).is_some() {
+                scrollable(
+                    column![
+                        thread_pane(app, false),
+                        container(insight_column(app))
+                            .padding(Padding::from([0.0, space::XL]).bottom(space::XL))
+                    ]
+                    .width(Length::Fill),
+                )
+                .height(Length::Fill)
+                .into()
+            } else {
+                thread_pane(app, true)
+            };
+            row![list_pane(app, list_w), reader]
+                .height(Length::Fill)
+                .into()
+        }
+    })
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -247,9 +276,9 @@ fn list(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn list_pane(app: &App) -> Element<'_, Message> {
+fn list_pane(app: &App, width: f32) -> Element<'_, Message> {
     container(column![header(app), list(app)].height(Length::Fill))
-        .width(Length::Fixed(layout::MAIL_LIST))
+        .width(Length::Fixed(width))
         .height(Length::Fill)
         .style(theme::rail)
         .into()
@@ -324,7 +353,9 @@ fn thread_stub(app: &App, j: usize) -> Element<'_, Message> {
     .into()
 }
 
-fn thread_pane(app: &App) -> Element<'_, Message> {
+/// The reader. `fill`: the message card takes the remaining height and its
+/// body scrolls (wide layout); otherwise everything flows in an outer scroll.
+fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
     let Some(i) = selected(app) else {
         return container(
             column![
@@ -363,16 +394,24 @@ fn thread_pane(app: &App) -> Element<'_, Message> {
         tags = tags.push(crate::ui::widgets::pill("Unread", color::CYAN));
     }
 
-    let mut c = Column::new()
-        .spacing(space::LG)
-        .max_width(layout::READ_W)
-        .height(Length::Fill);
+    let mut c = Column::new().spacing(space::LG).max_width(layout::READ_W);
+    if fill {
+        c = c.height(Length::Fill);
+    }
     c = c.push(tags);
     c = c.push(
-        text(dec(&m.subject))
-            .size(size::HEADLINE)
-            .font(theme::SANS_BOLD)
-            .line_height(1.25),
+        text(
+            super::ellipsize(
+                &dec(&m.subject),
+                layout::READ_W * 2.0,
+                size::HEADLINE,
+                theme::SANS_BOLD,
+            )
+            .into_owned(),
+        )
+        .size(size::HEADLINE)
+        .font(theme::SANS_BOLD)
+        .line_height(1.25),
     );
 
     let earlier = thread_of(app, i);
@@ -433,35 +472,38 @@ fn thread_pane(app: &App) -> Element<'_, Message> {
     .spacing(space::MD)
     .align_y(Alignment::Center);
 
-    // The message card takes the remaining height; its body scrolls.
-    c = c.push(
-        container(
-            column![
-                head,
-                hline(),
-                scrollable(body)
-                    .height(Length::Fill)
-                    .width(Length::Fill)
-                    .direction(scrollable::Direction::Vertical(
-                        scrollable::Scrollbar::new()
-                            .width(3.0)
-                            .scroller_width(3.0)
-                            .spacing(space::SM),
-                    )),
-            ]
-            .spacing(space::LG),
-        )
+    let body: Element<'_, Message> = if fill {
+        // The message card takes the remaining height; its body scrolls.
+        scrollable(body)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(3.0)
+                    .scroller_width(3.0)
+                    .spacing(space::SM),
+            ))
+            .into()
+    } else {
+        body
+    };
+    let mut card = container(column![head, hline(), body].spacing(space::LG))
         .padding(space::XL)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::card),
-    );
+        .style(theme::card);
+    if fill {
+        card = card.height(Length::Fill);
+    }
+    c = c.push(card);
 
-    container(c)
-        .padding([space::XL, space::XXL])
-        .center_x(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    let outer = container(c)
+        .padding([space::XL, space::XL])
+        .center_x(Length::Fill);
+    if fill {
+        outer.height(Length::Fill).into()
+    } else {
+        outer.into()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -469,6 +511,14 @@ fn thread_pane(app: &App) -> Element<'_, Message> {
 // ---------------------------------------------------------------------------
 
 fn insight_pane(app: &App) -> Element<'_, Message> {
+    container(scrollable(insight_column(app).padding(space::LG)).height(Length::Fill))
+        .width(Length::Fixed(layout::INSIGHT_W))
+        .height(Length::Fill)
+        .style(theme::side_panel)
+        .into()
+}
+
+fn insight_column(app: &App) -> Column<'_, Message> {
     let head = row![
         text("✦").size(size::TITLE).color(color::MAGENTA),
         text("AI insight")
@@ -504,7 +554,9 @@ fn insight_pane(app: &App) -> Element<'_, Message> {
                                 .align_y(Alignment::Center),
                                 hline(),
                                 label("WHY IT MATTERS"),
-                                text(&ins.why).size(size::BODY).line_height(1.5),
+                                text(dec(&ins.why).into_owned())
+                                    .size(size::BODY)
+                                    .line_height(1.5),
                             ]
                             .spacing(space::MD),
                         )
@@ -558,11 +610,7 @@ fn insight_pane(app: &App) -> Element<'_, Message> {
         }
     }
 
-    container(scrollable(c.padding(space::LG)).height(Length::Fill))
-        .width(Length::Fixed(layout::INSIGHT_W))
-        .height(Length::Fill)
-        .style(theme::side_panel)
-        .into()
+    c
 }
 
 #[cfg(test)]

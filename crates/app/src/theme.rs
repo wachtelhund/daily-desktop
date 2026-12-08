@@ -99,6 +99,10 @@ pub mod layout {
     pub const MAIL_ROW: f32 = 84.0;
     /// Width of the mail list column.
     pub const MAIL_LIST: f32 = 384.0;
+    /// Narrowest the mail list gets in the two-pane (narrow window) layout.
+    pub const MAIL_LIST_MIN: f32 = 280.0;
+    /// Narrowest reader column before the mail page drops to two panes.
+    pub const READ_MIN: f32 = 440.0;
     /// Width of the AI insight panel (mail page, right).
     pub const INSIGHT_W: f32 = 340.0;
     /// Readable measure for the mail body.
