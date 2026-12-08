@@ -50,7 +50,6 @@ impl Press {
 pub enum Go {
     Ongoing,
     Activity,
-    Settings,
     /// "Do next" (the v0.3.0 home).
     Overview,
     Mail,
@@ -58,6 +57,7 @@ pub enum Go {
     Github,
     Arc,
     Ai,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,13 +125,13 @@ impl Shortcuts {
             return match p.key {
                 K::Char('o') => Some(Action::Go(Go::Ongoing)),
                 K::Char('y') => Some(Action::Go(Go::Activity)),
-                K::Char('s') => Some(Action::Go(Go::Settings)),
                 K::Char('d') => Some(Action::Go(Go::Overview)),
                 K::Char('m') => Some(Action::Go(Go::Mail)),
                 K::Char('k') => Some(Action::Go(Go::Calendar)),
                 K::Char('p') => Some(Action::Go(Go::Github)),
                 K::Char('r') => Some(Action::Go(Go::Arc)),
                 K::Char('a') => Some(Action::Go(Go::Ai)),
+                K::Char('s') => Some(Action::Go(Go::Settings)),
                 // "g g" starts over.
                 K::Char('g') if !p.repeat => {
                     self.prefix_at = Some(now);
@@ -175,6 +175,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("g p", "GitHub"),
             ("g r", "Arc"),
             ("g a", "AI"),
+            ("g s", "Settings"),
         ],
     ),
     (

@@ -237,6 +237,11 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "settings",
+            "Settings: agent connection and source health",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Settings),
+        ),
+        (
             "ongoing-empty",
             "Ongoing before the agent has pushed any matters",
             with(demo_app(demo::snapshot()), |a| {

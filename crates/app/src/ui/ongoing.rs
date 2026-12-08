@@ -107,6 +107,30 @@ pub fn step_done(app: &App, m: &Matter, i: usize) -> bool {
         .unwrap_or(s.done)
 }
 
+/// Something for the user to do: an open step, a "Do it for me" offer, or an
+/// agent proposal waiting on the matter. Done and informational matters are
+/// not cards on home; they sit behind the "Nothing for you right now" footer.
+pub fn actionable(app: &App, m: &Matter) -> bool {
+    if m.state == MatterState::Done {
+        return false;
+    }
+    m.do_it.is_some()
+        || (0..m.next_steps.len()).any(|i| !step_done(app, m, i))
+        || app.fixes.list.iter().any(|f| {
+            f.target.kind == super::fix::Kind::Matter
+                && f.target.id == m.id
+                && matches!(f.state, super::fix::State::Proposal { .. })
+        })
+}
+
+/// Home split: (actionable, the rest), both in display order.
+pub fn split(app: &App) -> (Vec<u32>, Vec<u32>) {
+    app.derived
+        .ongoing
+        .iter()
+        .partition(|&&i| actionable(app, &app.snap.matters[i as usize]))
+}
+
 fn state_chip<'a>(s: MatterState) -> Element<'a, Message> {
     let c = state_color(s);
     container(
@@ -416,12 +440,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
             actions: Some(back.into()),
         });
     }
-    let n = app
-        .derived
-        .ongoing
-        .iter()
-        .filter(|&&i| app.snap.matters[i as usize].state != MatterState::Done)
-        .count();
+    let n = split(app).0.len();
     let needs = app
         .derived
         .ongoing
@@ -430,7 +449,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
         .count();
     let mut sub = super::overview::date_title(app.now);
     if n > 0 {
-        sub.push_str(&format!(" · {n} in motion"));
+        sub.push_str(&format!(" · {n} need{} you", if n == 1 { "s" } else { "" }));
     }
     if needs > 0 {
         sub.push_str(&format!(" · {needs} blocked"));
@@ -446,11 +465,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(mi) = app.open_matter() {
         return detail(app, mi);
     }
-    let list = &app.derived.ongoing;
-    if list.is_empty() {
+    if app.derived.ongoing.is_empty() {
         return empty_state();
     }
-    iced::widget::responsive(move |area| {
+    let (list, quiet) = split(app);
+    let footer = quiet_footer(app, quiet);
+    if list.is_empty() {
+        return column![
+            container(
+                column![
+                    text("Nothing needs you right now")
+                        .size(size::TITLE)
+                        .font(theme::SANS_SEMIBOLD),
+                    muted("Your agent is on it. New decisions and steps for you land here."),
+                ]
+                .spacing(space::SM)
+                .align_x(Alignment::Center),
+            )
+            .padding(space::XXL)
+            .center_x(Length::Fill)
+            .style(theme::card),
+            footer,
+        ]
+        .spacing(space::LG)
+        .into();
+    }
+    let cards = iced::widget::responsive(move |area| {
         let cards: Vec<Element<'_, Message>> = list
             .iter()
             .enumerate()
@@ -474,8 +514,64 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Column::with_children(cards).spacing(space::LG).into()
         }
     })
-    .height(Length::Shrink)
-    .into()
+    .height(Length::Shrink);
+    column![cards, footer].spacing(space::LG).into()
+}
+
+/// "Nothing for you right now (N)": done and informational matters, collapsed.
+fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
+    if quiet.is_empty() {
+        return Space::new().into();
+    }
+    let open = app.quiet_open;
+    let toggle = button(
+        row![
+            text(if open { "▾" } else { "▸" })
+                .size(size::SMALL)
+                .color(color::TEXT_FAINT),
+            text(format!("Nothing for you right now ({})", quiet.len()))
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED),
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::SM, space::MD])
+    .style(theme::button_link)
+    .on_press(Message::ToggleQuiet);
+    let mut col = column![toggle].spacing(space::XS);
+    if open {
+        for mi in quiet {
+            let m = &app.snap.matters[mi as usize];
+            col = col.push(
+                button(
+                    row![
+                        state_chip(m.state),
+                        container(fit(
+                            &m.title,
+                            size::SMALL,
+                            theme::SANS_SEMIBOLD,
+                            color::TEXT
+                        ))
+                        .width(Length::FillPortion(2)),
+                        container(fit(&m.status, size::SMALL, theme::SANS, color::TEXT_MUTED))
+                            .width(Length::FillPortion(3)),
+                        mono(ago(m.updated_at, app.now))
+                            .size(size::CAPTION)
+                            .color(color::TEXT_FAINT)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(space::MD)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([space::SM, space::MD])
+                .style(theme::row_item(false))
+                .on_press(Message::OpenMatter(mi)),
+            );
+        }
+    }
+    col.into()
 }
 
 // --- Detail ------------------------------------------------------------------------

@@ -27,6 +27,7 @@ mod overview;
 mod page;
 mod pages;
 mod palette;
+mod settings;
 mod shell;
 #[cfg(test)]
 mod snap;
@@ -156,8 +157,6 @@ pub enum Page {
     /// Every request to the agent and where it stands: opens dd-ui3's tray
     /// panel over the current page (never the current page itself).
     Activity,
-    /// Settings, with source sync health (dd-ui).
-    Settings,
     /// "Do next": the ranked list across sources (the v0.3.0 home).
     Overview,
     Mail,
@@ -165,19 +164,21 @@ pub enum Page {
     Github,
     Arc,
     Ai,
+    /// Source health and the agent connection.
+    Settings,
 }
 
 impl Page {
     const ALL: [Page; 9] = [
         Page::Ongoing,
         Page::Activity,
-        Page::Settings,
         Page::Mail,
         Page::Calendar,
         Page::Github,
         Page::Arc,
         Page::Overview,
         Page::Ai,
+        Page::Settings,
     ];
     /// The sidebar (and the palette's GO TO). Raw item lists (mail,
     /// calendar, GitHub, Arc, Do next, AI) are evidence, not destinations:
@@ -188,13 +189,13 @@ impl Page {
         match self {
             Page::Ongoing => "Ongoing",
             Page::Activity => "Activity",
-            Page::Settings => "Settings",
             Page::Overview => "Do next",
             Page::Mail => "Mail",
             Page::Calendar => "Calendar",
             Page::Github => "GitHub",
             Page::Arc => "Arc",
             Page::Ai => "AI",
+            Page::Settings => "Settings",
         }
     }
 
@@ -203,13 +204,13 @@ impl Page {
         match self {
             Page::Ongoing => "◈",
             Page::Activity => "≋",
-            Page::Settings => "⚙",
             Page::Overview => "≡",
             Page::Mail => "✉",
             Page::Calendar => "▦",
             Page::Github => "⑂",
             Page::Arc => "◭",
             Page::Ai => "✦",
+            Page::Settings => "⚙",
         }
     }
 
@@ -217,13 +218,13 @@ impl Page {
         match self {
             Page::Ongoing => "g o",
             Page::Activity => "g y",
-            Page::Settings => "g s",
             Page::Overview => "g d",
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
             Page::Arc => "g r",
             Page::Ai => "g a",
+            Page::Settings => "g s",
         }
     }
 }
@@ -297,6 +298,8 @@ pub struct App {
     matter_open: Option<String>,
     /// Ongoing detail: the Sources expander is open.
     sources_open: bool,
+    /// Ongoing: the "Nothing for you right now" footer is open.
+    quiet_open: bool,
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
@@ -402,6 +405,8 @@ pub enum Message {
     CloseMatter,
     /// Ongoing detail: show/hide the Sources chips.
     ToggleSources,
+    /// Ongoing: show/hide the non-actionable matters.
+    ToggleQuiet,
     /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
     StepToggle(u32, u32),
     Open(Sel),
@@ -556,6 +561,7 @@ impl App {
             tray: tray::Tray::default(),
             matter_open: None,
             sources_open: false,
+            quiet_open: false,
             step_overrides: std::collections::HashMap::new(),
             mail_body: None,
             mail_render: None,
@@ -813,8 +819,8 @@ impl App {
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
             // Arc items are not AI subjects (read-only, no Sel); activity is a panel.
-            Page::Arc | Page::Activity | Page::Settings => None,
-            Page::Ongoing | Page::Overview | Page::Ai => self
+            Page::Arc | Page::Activity => None,
+            Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(MailFilter::Important)
                 .first()
@@ -899,7 +905,7 @@ impl App {
     /// `j` / `k` on the current page.
     fn step(&mut self, delta: i32) -> Task<Message> {
         let order: Vec<Sel> = match self.page {
-            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai => self
+            Page::Mail | Page::Ongoing | Page::Overview | Page::Ai | Page::Settings => self
                 .derived
                 .mail_list(self.mail_filter)
                 .iter()
@@ -907,7 +913,7 @@ impl App {
                 .collect(),
             Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
             Page::Github => github::order(self),
-            Page::Arc | Page::Activity | Page::Settings => Vec::new(),
+            Page::Arc | Page::Activity => Vec::new(),
         };
         if order.is_empty() {
             return Task::none();
@@ -1484,13 +1490,13 @@ impl App {
                 self.page = match g {
                     Go::Ongoing => Page::Ongoing,
                     Go::Activity => Page::Activity,
-                    Go::Settings => Page::Settings,
                     Go::Overview => Page::Overview,
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
                     Go::Github => Page::Github,
                     Go::Arc => Page::Arc,
                     Go::Ai => Page::Ai,
+                    Go::Settings => Page::Settings,
                 };
                 Task::none()
             }
@@ -1599,6 +1605,7 @@ impl App {
                 self.evidence = None;
             }
             Message::ToggleSources => self.sources_open = !self.sources_open,
+            Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
