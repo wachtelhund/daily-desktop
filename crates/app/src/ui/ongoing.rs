@@ -416,7 +416,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
             )
             .center()
             .width(Length::Fixed(layout::EMPTY_W)),
-            faint("It pushes them with daily ingest matters. Daily shows nothing it made up.")
+            faint("It pushes them with nod ingest matters. Nod shows nothing it made up.")
                 .size(size::CAPTION),
         ]
         .spacing(space::MD)

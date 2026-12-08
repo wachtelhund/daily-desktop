@@ -140,7 +140,7 @@ impl State {
             Message::AgentOpened(target, r) => {
                 self.note = Some(match r {
                     Ok(AgentOpened::Terminal) => Ok(
-                        "Terminal opened with Claude Code. Waiting for it to set Daily up.".into(),
+                        "Terminal opened with Claude Code. Waiting for it to set Nod up.".into(),
                     ),
                     Ok(AgentOpened::Copied) => Ok(format!(
                         "Prompt copied for {}. Paste it there.",
@@ -193,7 +193,7 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
     let (green, total) = daily_agentlink::state::progress(&snap.sources);
     let mut col = column![
         row![
-            text("Your agent is setting up Daily")
+            text("Your agent is setting up Nod")
                 .size(size::TITLE)
                 .font(theme::SANS_SEMIBOLD)
                 .width(Length::Fill),
@@ -273,7 +273,7 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
         col = col.push(
             text(
                 "Drafts and \"Let AI fix it\" go to your agent. Ask it to save its webhook in \
-                 ~/.daily/agent.json; Daily signs every request.",
+                 ~/.nod/agent.json; Nod signs every request.",
             )
             .size(size::CAPTION)
             .color(color::TEXT_FAINT),
@@ -319,7 +319,7 @@ pub fn view<'a>(
         .center(Length::Fixed(layout::HERO_LOGO))
         .style(theme::logo_hero);
     let title = column![
-        text("daily").size(size::DISPLAY).font(theme::SANS_BOLD),
+        text("nod").size(size::DISPLAY).font(theme::SANS_BOLD),
         text("Mail, calendar and code, triaged by your own local AI.")
             .size(size::SUBTITLE)
             .color(color::TEXT_MUTED),
@@ -382,7 +382,7 @@ pub fn view<'a>(
         col = col.push(Space::new().height(Length::Fixed(space::MD)));
         col = col.push(
             text(
-                "Your agent also saves its webhook in ~/.daily/agent.json, \
+                "Your agent also saves its webhook in ~/.nod/agent.json, \
                  so drafts and Fix go to it.",
             )
             .size(size::CAPTION)
