@@ -118,6 +118,10 @@ pub mod layout {
     pub const NOW_LINE: f32 = 2.0;
     /// Width of the accent bar on event blocks / unread rows.
     pub const ACCENT_BAR: f32 = 3.0;
+    /// Fixed slot for the unread dot in mail rows (keeps its glow off the name).
+    pub const UNREAD_SLOT: f32 = 12.0;
+    /// Fixed date/time column in the mail reader header.
+    pub const DATE_COL: f32 = 132.0;
     /// Command palette / AI sheet / help widths.
     pub const PALETTE_W: f32 = 640.0;
     pub const SHEET_W: f32 = 480.0;
@@ -218,6 +222,8 @@ pub mod size_extra {
 }
 
 pub mod glow {
+    /// Tight glow for dots inside dense rows.
+    pub const BLUR_TIGHT: f32 = 5.0;
     /// Outer glow blur radius for focus/active/key accents.
     pub const BLUR: f32 = 16.0;
     /// Small elements (dots, bars) glow tighter.
@@ -1351,6 +1357,20 @@ pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
         background: Some(Background::Color(c)),
         border: border(c, radius::PILL),
         shadow: glow(c, glow::ALPHA_STRONG),
+        ..Default::default()
+    }
+}
+
+/// Status dot for dense rows: small, tight glow that stays inside its slot.
+pub fn dot_soft(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        border: border(c, radius::PILL),
+        shadow: Shadow {
+            color: alpha(c, glow::ALPHA),
+            offset: Vector::ZERO,
+            blur_radius: glow::BLUR_TIGHT,
+        },
         ..Default::default()
     }
 }
