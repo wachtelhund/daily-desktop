@@ -181,25 +181,38 @@ fn run_cli(cmd: Cmd) -> daily_core::Result<serde_json::Value> {
                 UpdateCmd::Status => UpdateAction::Status,
                 UpdateCmd::Rollback => UpdateAction::Rollback,
             };
-            ask_app(&Request::Update { action }).unwrap_or_else(|| {
-                // No app running: do the work here (no relaunch).
-                let u = daily_updater::Updater::from_env(daily_store::data_dir());
-                let mut out = json!({ "app_running": false, "details": u.status() });
-                match action {
-                    UpdateAction::Status => {}
-                    UpdateAction::Check => out["update"] = json!(runtime::check_update(&u)),
-                    UpdateAction::Install => {
-                        out["installed"] = json!(u.install_now()?);
-                        out["details"] = u.status();
-                    }
-                    UpdateAction::Rollback => {
-                        let (from, to) = u.rollback()?;
-                        out["rolled_back"] = json!({ "from": from, "to": to });
-                        out["details"] = u.status();
-                    }
+            // Fall back to working locally only when no app listens at all: an
+            // app that cut the reply short is restarting into the update.
+            let reply = daily_agentlink::request(
+                &runtime::socket_path(),
+                &Request::Update { action },
+                Duration::from_secs(10),
+            );
+            let not_running = matches!(&reply, Err(daily_core::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused));
+            if !not_running {
+                return match reply {
+                    Ok(r) if r.ok => Ok(r.data),
+                    Ok(r) => Err(daily_core::Error::Command(r.error.unwrap_or_default())),
+                    Err(e) => Err(daily_core::Error::Command(format!(
+                        "the running app did not answer ({e}); it may be restarting into an update, see `daily update status`"
+                    ))),
+                };
+            }
+            // No app running: do the work here (no relaunch).
+            let u = daily_updater::Updater::from_env(daily_store::data_dir());
+            let mut out = json!({ "app_running": false });
+            match action {
+                UpdateAction::Status => {}
+                UpdateAction::Check => out["update"] = json!(runtime::check_update(&u)),
+                UpdateAction::Install => out["installed"] = json!(u.install_now()?),
+                UpdateAction::Rollback => {
+                    let (from, to) = u.rollback()?;
+                    out["rolled_back"] = json!({ "from": from, "to": to });
                 }
-                Ok(out)
-            })
+            }
+            out["details"] = u.status();
+            Ok(out)
         }
         Cmd::UpdateWatchdog { version, parent } => {
             let u = daily_updater::Updater::from_env(daily_store::data_dir());

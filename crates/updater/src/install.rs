@@ -217,6 +217,13 @@ pub fn swap(cfg: &Config, staged: &Staged, current: &Version) -> Result<()> {
     }
     // The installed version may differ from the running one (e.g. the CLI).
     let installed = bundle_version(install).ok();
+    if installed.as_ref() == Some(&staged.version) {
+        let _ = remove_dir_if_exists(&cfg.staged_root());
+        return Err(Error::Command(format!(
+            "{} is already installed",
+            staged.version
+        )));
+    }
     if prev.exists() {
         let trash = cfg.scratch_path("trash");
         remove_dir_if_exists(&trash)?;
@@ -414,6 +421,10 @@ mod tests {
 
         swap(&cfg, &staged, &v("0.0.1")).unwrap();
         assert_eq!(bundle_version(&cfg.install_path).unwrap(), v("0.0.2"));
+        // A second swap of the same version is refused and keeps .previous.
+        let again = stage(&cfg, &src, &rel).unwrap();
+        assert!(swap(&cfg, &again, &v("0.0.1")).is_err());
+        assert!(!cfg.staged_root().exists());
         assert_eq!(bundle_version(&cfg.previous_path()).unwrap(), v("0.0.1"));
         assert!(!cfg.staged_root().exists());
         let st = Persisted::load(&cfg.data_dir);

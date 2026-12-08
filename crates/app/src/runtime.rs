@@ -302,7 +302,11 @@ pub fn start() -> Handles {
                     }
                     let _ = bus.send(Bus::Update(s));
                 };
-                updater.run(&rx, &set, &user_idle, &|| std::process::exit(0));
+                updater.run(&rx, &set, &user_idle, &|| {
+                    // Let in-flight control replies reach the CLI first.
+                    std::thread::sleep(Duration::from_millis(300));
+                    std::process::exit(0)
+                });
             });
     }
 
@@ -403,8 +407,10 @@ impl Control {
                 Ok(json!({ "setup_complete": true }))
             }
             Request::Update { action } => {
-                let _ = self.handles.update.send(action);
+                // Build the reply before queueing: install/rollback may end
+                // this process shortly after.
                 let details = daily_updater::Updater::from_env(daily_store::data_dir()).status();
+                let _ = self.handles.update.send(action);
                 Ok(json!({ "update": update, "action": action, "details": details }))
             }
         }

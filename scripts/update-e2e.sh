@@ -116,7 +116,9 @@ if [ "$gui" = 1 ]; then
   pass "0.0.2 running"
   wait_for 30 '.details.healthy_version == "0.0.2" and .details.pending == null' daily update status \
     || fail "0.0.2 not healthy: $(daily update status)"
-  pass "0.0.2 healthy, previous kept: $(installed "$PREV")"
+  pass "0.0.2 healthy"
+  expect "previous kept" "$(installed "$PREV")" "0.0.1"
+  expect "installed" "$(installed "$APP")" "0.0.2"
 fi
 
 echo "update-e2e: OK"
