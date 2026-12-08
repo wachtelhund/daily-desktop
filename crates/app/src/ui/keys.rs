@@ -48,12 +48,14 @@ impl Press {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Go {
+    Ongoing,
     Overview,
     Mail,
     Calendar,
     Github,
     Arc,
     Ai,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,12 +121,14 @@ impl Shortcuts {
             .is_some_and(|t| now.saturating_duration_since(t) <= SEQUENCE_TIMEOUT);
         if waiting {
             return match p.key {
-                K::Char('o') => Some(Action::Go(Go::Overview)),
+                K::Char('o') => Some(Action::Go(Go::Ongoing)),
+                K::Char('d') => Some(Action::Go(Go::Overview)),
                 K::Char('m') => Some(Action::Go(Go::Mail)),
                 K::Char('k') => Some(Action::Go(Go::Calendar)),
                 K::Char('p') => Some(Action::Go(Go::Github)),
                 K::Char('r') => Some(Action::Go(Go::Arc)),
                 K::Char('a') => Some(Action::Go(Go::Ai)),
+                K::Char('s') => Some(Action::Go(Go::Settings)),
                 // "g g" starts over.
                 K::Char('g') if !p.repeat => {
                     self.prefix_at = Some(now);
@@ -161,12 +165,14 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Go to",
         &[
-            ("g o", "Overview"),
+            ("g o", "Ongoing"),
+            ("g d", "Do next"),
             ("g m", "Mail"),
             ("g k", "Calendar"),
             ("g p", "GitHub"),
             ("g r", "Arc"),
             ("g a", "AI"),
+            ("g s", "Settings"),
         ],
     ),
     (

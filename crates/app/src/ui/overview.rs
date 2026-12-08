@@ -311,9 +311,12 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             };
             column![first, second].spacing(space::LG).into()
         };
-        column![enter(0, stats_el), enter(1, brief(app)), main]
-            .spacing(space::LG)
-            .into()
+        // The agent's matters are the overview now: no local brief next to them.
+        let mut c = column![enter(0, stats_el)].spacing(space::LG);
+        if app.snap.matters.is_empty() {
+            c = c.push(enter(1, brief(app)));
+        }
+        c.push(main).into()
     })
     .height(Length::Shrink)
     .into()

@@ -72,12 +72,14 @@ fn logo<'a>() -> Element<'a, Message> {
 fn nav_count(app: &App, p: Page) -> usize {
     let k = &app.derived.kpi;
     match p {
+        Page::Ongoing => super::ongoing::split(app).0.len(),
         Page::Overview => 0,
         Page::Mail => k.unread,
         Page::Calendar => k.meetings,
         Page::Github => k.reviews,
         Page::Arc => arc::active_count(app),
         Page::Ai => app.snap.insights.len(),
+        Page::Settings => 0,
     }
 }
 
@@ -137,7 +139,7 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
         .into()
 }
 
-fn source_mark(s: &SourceState) -> (iced::Color, bool) {
+pub(super) fn source_mark(s: &SourceState) -> (iced::Color, bool) {
     match s {
         SourceState::Ok => (color::CYAN, true),
         SourceState::Syncing => (color::CYAN, true),
@@ -149,7 +151,7 @@ fn source_mark(s: &SourceState) -> (iced::Color, bool) {
     }
 }
 
-fn source_label(k: SourceKind) -> &'static str {
+pub(super) fn source_label(k: SourceKind) -> &'static str {
     match k {
         SourceKind::Mail => "Mail",
         SourceKind::Calendar => "Calendar",
@@ -157,46 +159,6 @@ fn source_label(k: SourceKind) -> &'static str {
         SourceKind::Ai => "AI",
         SourceKind::Arc => "Arc",
     }
-}
-
-fn source_state_text(app: &App, s: &daily_core::SourceStatus) -> String {
-    match &s.state {
-        SourceState::Ok => s.last_sync.map_or_else(
-            || "ok".to_owned(),
-            |t| derived::ago(t.with_timezone(&chrono::Local), app.now),
-        ),
-        SourceState::Syncing => "syncing".to_owned(),
-        SourceState::Off => "off".to_owned(),
-        SourceState::PermissionNeeded { .. } => "needs access".to_owned(),
-        SourceState::SetupNeeded { .. } => "needs setup".to_owned(),
-        SourceState::Error { .. } => "error".to_owned(),
-    }
-}
-
-fn sources(app: &App) -> Element<'_, Message> {
-    let mut col = Column::new().spacing(space::SM).push(label("SOURCES"));
-    for s in &app.snap.sources {
-        let (c, lit) = source_mark(&s.state);
-        col = col.push(
-            row![
-                dot(c, lit),
-                text(source_label(s.kind))
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED)
-                    .width(Length::Fill),
-                mono(source_state_text(app, s)).size(size::CAPTION).color(
-                    if s.state.needs_action() {
-                        c
-                    } else {
-                        color::TEXT_FAINT
-                    }
-                ),
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center),
-        );
-    }
-    col.into()
 }
 
 /// The update pill: one look per updater state (`ui/update_pill.rs`).
@@ -216,7 +178,6 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         Space::new().height(Length::Fixed(space::SM)),
         nav,
         Space::new().height(Length::Fill),
-        container(sources(app)).padding([0.0, space::MD]),
     ]
     .padding(iced::Padding {
         top: space::XL,

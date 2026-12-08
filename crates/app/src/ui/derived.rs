@@ -379,6 +379,8 @@ pub struct Derived {
     pub week: Week,
     /// Home: the ranked "Do next" list.
     pub do_next: Vec<DoRow>,
+    /// Ongoing: matter indices in display order.
+    pub ongoing: Vec<u32>,
 }
 
 /// One "Do next" row, display-ready.
@@ -761,6 +763,7 @@ impl Derived {
             palette,
             week: week_layout(&snap.events, week_start),
             do_next: do_rows(snap, now),
+            ongoing: super::ongoing::order(snap, now.with_timezone(&chrono::Utc)),
         }
     }
 
