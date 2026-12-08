@@ -52,6 +52,58 @@ fn plan() -> ActionPlan {
     }
 }
 
+/// Type `t` into the open Act prompt box.
+fn type_into(a: &mut App, t: &str) {
+    use iced::widget::text_editor::{Action, Edit};
+    for ch in t.chars() {
+        let _ = a.update(Message::Fix(super::fix::Msg::ComposeAction(Action::Edit(
+            Edit::Insert(ch),
+        ))));
+    }
+}
+
+/// The agent's answer to the panel's last `ask`, as `ingest agent` delivers it.
+pub fn answer_ask(a: &mut App, p: &ActionPlan) {
+    let Some(rid) = a.agent_out.iter().rev().find_map(|o| match o {
+        super::fix::Outgoing::Ask { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let tag = |k: ActionKind| match k {
+        ActionKind::Reply => "reply",
+        ActionKind::Review => "review",
+        ActionKind::Schedule => "schedule",
+        ActionKind::FollowUp => "follow up",
+        ActionKind::Read => "read",
+        ActionKind::Other => "other",
+    };
+    let r = daily_core::AgentResult {
+        request_id: rid,
+        kind: daily_core::AgentKind::Ask,
+        status: daily_core::ResultStatus::Ok,
+        summary: Some(p.summary.clone()),
+        draft: None,
+        error: None,
+        link: None,
+        actions: p
+            .actions
+            .iter()
+            .map(|x| daily_core::AgentAction {
+                title: x.title.clone(),
+                detail: x.detail.clone().unwrap_or_default(),
+                tag: tag(x.kind).into(),
+            })
+            .collect(),
+        proposal: None,
+        item: None,
+        received_at: chrono::Utc::now(),
+    };
+    let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+        r,
+    ))));
+}
+
 /// Fabricated Arc projects and sites (demo "now" is Tue 8 Dec 2026).
 pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
     use super::arc::{ArcItem, ArcKind, parse_due};
@@ -297,6 +349,39 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             fix_app(false, None),
         ),
         (
+            "act-compose",
+            "Act: the prompt box for a PR, instruction typed",
+            with(base(), |a| {
+                a.agent_name = Some("Master Chief".into());
+                a.page = Page::Github;
+                let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Pr(0))));
+                type_into(
+                    a,
+                    "Rebase on main, rerun the staging check and ping me if it is still red",
+                );
+            }),
+        ),
+        (
+            "act-pending",
+            "Act: the instruction went to the agent",
+            with(base(), |a| {
+                a.agent_name = Some("Master Chief".into());
+                a.page = Page::Github;
+                let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Pr(0))));
+                type_into(a, "Rebase on main and rerun the staging check");
+                let _ = a.update(Message::Fix(super::fix::Msg::ComposeSend));
+                a.fixes.list[0].since -= std::time::Duration::from_secs(6);
+            }),
+        ),
+        (
+            "ai-panel-no-agent",
+            "AI panel before agent.json exists: Connect your agent",
+            with(base(), |a| {
+                a.agent_missing = true;
+                let _ = a.open_ai(None);
+            }),
+        ),
+        (
             "fix-proposal",
             "Fix: summary and three proposed actions",
             fix_app(false, Some(0)),
@@ -420,10 +505,12 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
-            "ai-sheet-working",
-            "Let AI fix it, waiting for the first words (skeleton)",
+            "ai-panel-pending",
+            "AI panel: the ask went to the agent, waiting for the answer",
             with(base(), |a| {
-                let _ = a.open_ai(None);
+                a.agent_name = Some("Master Chief".into());
+                a.page = Page::Github;
+                let _ = a.open_ai(Some(Sel::Pr(0)));
                 let _ = a.update(Message::AiSuggest(0));
                 let _ = a.update(Message::AiSubmit);
             }),
@@ -435,8 +522,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                 let _ = a.open_ai(None);
                 let _ = a.update(Message::AiSuggest(0));
                 let _ = a.update(Message::AiSubmit);
-                let seq = a.ai_seq;
-                let _ = a.update(Message::AiEvent(seq, AiEvent::Plan(plan())));
+                answer_ask(a, &plan());
             }),
         ),
         (
@@ -541,8 +627,7 @@ fn long_screens() -> Vec<(&'static str, App)> {
                 a.page = Page::Calendar;
                 let _ = a.open_ai(Some(Sel::Pr(0)));
                 let _ = a.update(Message::AiSubmit);
-                let seq = a.ai_seq;
-                let _ = a.update(Message::AiEvent(seq, AiEvent::Plan(plan())));
+                answer_ask(a, &plan());
             }),
         ),
         (

@@ -242,6 +242,10 @@ pub struct App {
     fixes: fix::Fixes,
     /// `agent_name` from the local agent config ("Your agent" when unset).
     agent_name: Option<String>,
+    /// No usable agent config: AI features show "Connect your agent".
+    agent_missing: bool,
+    /// Requests go to the real outbox (off in tests and snaps).
+    agent_live: bool,
     /// Requests for the agent outbox (dd-link drains this; tests read it).
     agent_out: Vec<fix::Outgoing>,
 
@@ -303,6 +307,8 @@ pub enum Message {
     FixFor(FixSubject),
     /// A proposal card interaction.
     Fix(fix::Msg),
+    /// "Act": open the prompt box for an item (tell the agent what to do).
+    ActFor(FixSubject),
 
     WeekShift(i32),
     WeekToday,
@@ -366,7 +372,11 @@ fn boot() -> (App, Task<Message>) {
     };
     // Spawns threads only; they idle until the first frame.
     let handles = runtime::start();
-    let app = App::new(snap, load_error, handles);
+    let mut app = App::new(snap, load_error, handles);
+    // Only the display name reaches the UI; the webhook URL never does.
+    app.agent_live = true;
+    app.agent_missing = !crate::agent::configured();
+    app.agent_name = Some(crate::agent::agent_name());
     startup::mark("boot done");
     (app, Task::none())
 }
@@ -412,6 +422,8 @@ impl App {
             gh_tab: github::Tab::default(),
             fixes: fix::Fixes::default(),
             agent_name: None,
+            agent_missing: false,
+            agent_live: false,
             agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),
@@ -611,9 +623,36 @@ impl App {
 
     fn open_ai(&mut self, s: Option<Sel>) -> Task<Message> {
         self.close_modal();
+        self.refresh_agent();
         let sheet = ai_sheet::Sheet::new(self, s);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// Re-read the agent config (agent.json may appear while Daily runs).
+    fn refresh_agent(&mut self) {
+        if self.agent_live {
+            self.agent_missing = !crate::agent::configured();
+            self.agent_name = Some(crate::agent::agent_name());
+        }
+    }
+
+    /// Hand a request to the agent outbox. Returns the outbox's request id
+    /// (the local one when the outbox is unavailable, e.g. in tests, where
+    /// requests stay in `agent_out`).
+    fn send(&mut self, out: fix::Outgoing) -> String {
+        let local = out.request_id().to_owned();
+        if self.agent_live {
+            match crate::agent::request(out.to_request()) {
+                Ok(id) => return id,
+                Err(e) => {
+                    log::warn!("agent outbox: {e}");
+                    self.notice = Some("Could not queue the request for your agent");
+                }
+            }
+        }
+        self.agent_out.push(out);
+        local
     }
 
     /// The wire target and a title for a Fix subject.
@@ -681,17 +720,37 @@ impl App {
             return Task::none();
         };
         if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
-            self.agent_out.push(out);
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
         }
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
             FixSubject::Arc(_) => None,
         };
         self.close_modal();
+        self.refresh_agent();
         let mut sheet = ai_sheet::Sheet::new(self, sel);
         sheet.fix = self.fixes.for_target(&target);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         Task::none()
+    }
+
+    /// Act button: open the AI panel with the prompt box for the item.
+    fn act_for(&mut self, subj: FixSubject) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(subj) else {
+            return Task::none();
+        };
+        let sel = match subj {
+            FixSubject::Item(s) => Some(s),
+            FixSubject::Arc(_) => None,
+        };
+        self.close_modal();
+        self.refresh_agent();
+        self.fixes.compose(target, title);
+        let sheet = ai_sheet::Sheet::new(self, sel);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        operation::focus(fix::ACT_INPUT_ID)
     }
 
     /// Close any modal; a running AI request is cancelled.
@@ -699,6 +758,7 @@ impl App {
         if let Some(Modal::Ai(sheet)) = &mut self.modal {
             sheet.cancel();
         }
+        self.fixes.compose = None;
         self.modal = None;
     }
 
@@ -888,10 +948,22 @@ impl App {
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
-                if let SyncEvent::AgentResult(r) = &e
-                    && r.kind == daily_core::AgentKind::Fix
-                {
-                    self.fixes.apply(fix::Update::from(r));
+                if let SyncEvent::AgentResult(r) = &e {
+                    match r.kind {
+                        // Fix and Act answers both carry a proposal for a card.
+                        daily_core::AgentKind::Fix => {
+                            self.fixes.apply(fix::Update::from(r));
+                        }
+                        daily_core::AgentKind::Ask => {
+                            if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                                sheet.on_agent(r);
+                            }
+                        }
+                        _ => {
+                            // Kinds added later (e.g. act) land on their card by id.
+                            self.fixes.apply(fix::Update::from(r));
+                        }
+                    }
                 }
                 self.snap.apply(e);
                 self.rebuild();
@@ -1053,9 +1125,20 @@ impl App {
             }
 
             Message::FixFor(subj) => return self.fix_for(subj),
+            Message::ActFor(subj) => return self.act_for(subj),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
-                    self.agent_out.push(out);
+                    let local = out.request_id().to_owned();
+                    let new_card =
+                        matches!(out, fix::Outgoing::Fix { .. } | fix::Outgoing::Act { .. });
+                    let id = self.send(out);
+                    if new_card {
+                        self.fixes.rekey(&local, &id);
+                        // The panel follows the card it just started.
+                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                            sheet.fix = self.fixes.list.len().checked_sub(1);
+                        }
+                    }
                 }
             }
             Message::ArcOpen(i) => {
@@ -1134,12 +1217,29 @@ impl App {
             Message::AiSubmit => {
                 self.ai_seq += 1;
                 let seq = self.ai_seq;
-                if let Some(Modal::Ai(sheet)) = &mut self.modal
-                    && let Some(req) = sheet.submit(seq, &self.snap)
-                {
-                    let (cancel, stream) = jobs::ai_stream(req);
-                    sheet.started(cancel);
-                    return Task::run(stream, move |e| Message::AiEvent(seq, e));
+                let Some(Modal::Ai(sheet)) = &mut self.modal else {
+                    return Task::none();
+                };
+                match sheet.submit(seq) {
+                    Some(ai_sheet::Submit::Local(req)) => {
+                        let (cancel, stream) = jobs::ai_stream(req);
+                        sheet.started(cancel);
+                        return Task::run(stream, move |e| Message::AiEvent(seq, e));
+                    }
+                    Some(ai_sheet::Submit::Ask { prompt }) => {
+                        let sel = sheet.sel;
+                        let item = sel.and_then(|s| self.fix_target(FixSubject::Item(s)));
+                        let local = self.fixes.next_id();
+                        let id = self.send(fix::Outgoing::Ask {
+                            request_id: local,
+                            prompt,
+                            item: item.map(|t| t.0),
+                        });
+                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                            sheet.asked(id, Instant::now());
+                        }
+                    }
+                    None => {}
                 }
             }
             Message::AiStop => {
@@ -1614,36 +1714,109 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::AiFor(Sel::Pr(0)));
         let _ = a.update(Message::AiSubmit);
-        let seq = a.ai_seq;
+        // The question went to the agent as `ask`, about this PR.
+        let Some(fix::Outgoing::Ask {
+            item: Some(item), ..
+        }) = a.agent_out.last()
+        else {
+            panic!("no ask queued: {:?}", a.agent_out)
+        };
+        assert_eq!(item.kind, daily_core::AgentItemType::Pr);
+        let page = a.page;
         let plan = daily_ai::ActionPlan {
             summary: "Review first.".into(),
             actions: vec![daily_ai::ProposedAction {
                 kind: daily_ai::ActionKind::Review,
                 title: "Review the PR".into(),
                 detail: None,
-                item: a.item_ref(Sel::Pr(0)),
-                draft: Some("LGTM".into()),
+                item: None,
+                draft: None,
             }],
         };
-        let page = a.page;
-        let _ = a.update(Message::AiEvent(seq, jobs::AiEvent::Plan(plan)));
+        snap_ui3::answer_ask(&mut a, &plan);
         // Nothing happened on its own: same page, sheet still open.
         assert_eq!(a.page, page);
         assert!(matches!(a.modal, Some(Modal::Ai(_))));
-        // A stale event from an older run is ignored.
-        let _ = a.update(Message::AiEvent(
-            seq - 1,
-            jobs::AiEvent::Failed("old".into()),
-        ));
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!()
         };
         assert_eq!(sheet.result_text(), Some("Review first."));
-        assert_eq!(sheet.action_draft(0), Some("LGTM"));
-        // The user picks "Show item": now it navigates.
-        let _ = a.update(Message::AiShow(0));
-        assert_eq!(a.page, Page::Github);
-        assert!(a.modal.is_none());
+        assert!(!sheet.is_working());
+    }
+
+    #[test]
+    fn ask_answer_for_another_request_is_ignored() {
+        let mut a = app();
+        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.update(Message::AiSubmit);
+        a.agent_out.clear();
+        a.agent_out.push(fix::Outgoing::Ask {
+            request_id: "someone-else".into(),
+            prompt: "x".into(),
+            item: None,
+        });
+        snap_ui3::answer_ask(
+            &mut a,
+            &daily_ai::ActionPlan {
+                summary: "no".into(),
+                actions: vec![],
+            },
+        );
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn act_sends_the_typed_instruction_with_the_item() {
+        let mut a = app();
+        let _ = a.update(Message::ActFor(FixSubject::Item(Sel::Pr(0))));
+        assert!(a.fixes.compose.is_some());
+        // Empty prompt: nothing is sent.
+        let _ = a.update(Message::Fix(fix::Msg::ComposeSend));
+        assert!(a.agent_out.is_empty());
+        for ch in "rebase it".chars() {
+            let _ = a.update(Message::Fix(fix::Msg::ComposeAction(
+                iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(
+                    ch,
+                )),
+            )));
+        }
+        let _ = a.update(Message::Fix(fix::Msg::ComposeSend));
+        let Some(fix::Outgoing::Act { prompt, target, .. }) = a.agent_out.last() else {
+            panic!("no act queued: {:?}", a.agent_out)
+        };
+        assert_eq!(prompt, "rebase it");
+        assert_eq!(target.kind, daily_core::AgentItemType::Pr);
+        assert!(a.fixes.compose.is_none());
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.fix, Some(0));
+        assert_eq!(a.fixes.list[0].prompt.as_deref(), Some("rebase it"));
+        // Closing the panel drops an open prompt box.
+        let _ = a.update(Message::ActFor(FixSubject::Item(Sel::Pr(0))));
+        a.close_modal();
+        assert!(a.fixes.compose.is_none());
+    }
+
+    #[test]
+    fn fix_button_queues_a_fix_and_shows_the_card() {
+        let mut a = app();
+        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::Fix { .. })
+        ));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.fix, Some(0));
+        // A second press reuses the live fix.
+        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        assert_eq!(a.agent_out.len(), 1);
+        assert!(a.clock.continuous || a.fixes.animating());
     }
 
     #[test]

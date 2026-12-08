@@ -159,8 +159,8 @@ struct Cols {
 const DUE_W: f32 = 84.0;
 const OWNER_W: f32 = 132.0;
 const PHASE_W: f32 = 150.0;
-/// The Fix button column.
-const FIX_W: f32 = 72.0;
+/// The Act + Fix buttons column.
+const FIX_W: f32 = 150.0;
 const ROW_PAD: f32 = 2.0 * space::MD + 2.0 * space::SM;
 
 impl Cols {
@@ -168,11 +168,14 @@ impl Cols {
         let wide = w >= 900.0;
         let owner = wide.then_some(OWNER_W);
         let gaps = space::LG * if wide { 5.0 } else { 4.0 };
-        let flex = (w - ROW_PAD - DUE_W - PHASE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(160.0);
+        let flex = (w - ROW_PAD - DUE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(240.0);
+        // Name and next step share the room; phase gets a fifth, capped.
+        let phase = (flex * 0.2).clamp(90.0, PHASE_W);
+        let rest = flex - phase;
         Self {
-            name: flex * 0.5,
-            phase: PHASE_W,
-            next: flex * 0.5,
+            name: rest * 0.5,
+            phase,
+            next: rest * 0.5,
             owner,
         }
     }
@@ -280,9 +283,13 @@ fn item_row(app: &App, i: u32, c: Cols, today: NaiveDate) -> Element<'_, Message
         ));
     }
     r = r.push(
-        container(super::fix::button(Message::FixFor(super::FixSubject::Arc(
-            i,
-        ))))
+        container(
+            row![
+                super::fix::act_button(Message::ActFor(super::FixSubject::Arc(i))),
+                super::fix::button(Message::FixFor(super::FixSubject::Arc(i))),
+            ]
+            .spacing(space::XS),
+        )
         .width(Length::Fixed(FIX_W))
         .align_x(iced::alignment::Horizontal::Right),
     );

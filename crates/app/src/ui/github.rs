@@ -639,6 +639,7 @@ fn detail(app: &App, w: f32) -> Option<Element<'_, Message>> {
         )
         .push(
             row![
+                super::fix::act_button(Message::ActFor(super::FixSubject::Item(s))),
                 super::fix::button(Message::FixFor(super::FixSubject::Item(s))),
                 ai_button(Message::AiFor(s)),
             ]

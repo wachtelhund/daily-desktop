@@ -87,9 +87,21 @@ pub struct Fix {
     pub target: Target,
     /// The item's title, for the card header.
     pub title: String,
+    /// For "Act": what the user asked the agent to do.
+    pub prompt: Option<String>,
     pub since: Instant,
     pub state: State,
 }
+
+/// The open "Act" prompt box: an item and what to tell the agent.
+#[derive(Debug)]
+pub struct Compose {
+    pub target: Target,
+    pub title: String,
+    pub content: text_editor::Content,
+}
+
+pub const ACT_INPUT_ID: &str = "act-prompt";
 
 /// A request the UI asks dd-link to send (the outbox owns retries).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +120,65 @@ pub enum Outgoing {
         request_id: String,
         action_id: Option<String>,
     },
+    /// "Act": the user's own instruction about an item; answered like a fix.
+    Act {
+        request_id: String,
+        target: Target,
+        prompt: String,
+    },
+    /// A free question from the AI panel, optionally about an item.
+    Ask {
+        request_id: String,
+        prompt: String,
+        item: Option<Target>,
+    },
+}
+
+impl Outgoing {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Outgoing::Fix { request_id, .. }
+            | Outgoing::Approve { request_id, .. }
+            | Outgoing::Dismiss { request_id, .. }
+            | Outgoing::Ask { request_id, .. }
+            | Outgoing::Act { request_id, .. } => request_id,
+        }
+    }
+
+    /// The request for dd-link's outbox (`agent::request` signs and
+    /// delivers it; approve/dismiss get their own id there).
+    pub fn to_request(&self) -> crate::agent::Request {
+        use crate::agent::Request;
+        match self.clone() {
+            Outgoing::Fix { target, prompt, .. } => Request::Fix {
+                item: target,
+                prompt,
+            },
+            Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
+            // Until dd-link's `act` kind lands, an Act is a fix with the
+            // user's prompt (same proposal flow on the agent side).
+            Outgoing::Act { target, prompt, .. } => Request::Fix {
+                item: target,
+                prompt: Some(prompt),
+            },
+            Outgoing::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            } => Request::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            },
+            Outgoing::Dismiss {
+                request_id,
+                action_id,
+            } => Request::Dismiss {
+                request_id,
+                action_id,
+            },
+        }
+    }
 }
 
 /// An agent result for a fix (mirrors one `ingest agent` item).
@@ -158,6 +229,9 @@ pub enum Msg {
     Retry(usize),
     Open(usize, usize),
     Close(usize),
+    ComposeAction(text_editor::Action),
+    ComposeSend,
+    ComposeCancel,
 }
 
 /// All fixes, newest last, plus the open editor.
@@ -168,6 +242,8 @@ pub struct Fixes {
     /// Edited text per (fix, action), sent with Approve.
     edited: Vec<((usize, usize), String)>,
     seq: u64,
+    /// The open Act prompt box.
+    pub compose: Option<Compose>,
 }
 
 impl Fixes {
@@ -179,13 +255,12 @@ impl Fixes {
             let _ = f;
             return None;
         }
-        self.seq += 1;
-        // dd-link assigns uuids; locally a monotonic id keeps tests stable.
-        let request_id = format!("fix-{}", self.seq);
+        let request_id = self.next_id();
         self.list.push(Fix {
             request_id: request_id.clone(),
             target: target.clone(),
             title,
+            prompt: None,
             since: now,
             state: State::Pending,
         });
@@ -194,6 +269,53 @@ impl Fixes {
             target,
             prompt: None,
         })
+    }
+
+    /// Open the Act prompt box for `target`.
+    pub fn compose(&mut self, target: Target, title: String) {
+        self.compose = Some(Compose {
+            target,
+            title,
+            content: text_editor::Content::new(),
+        });
+    }
+
+    /// Send the Act prompt: a new card (always new: each instruction is its
+    /// own request), pending until the agent answers.
+    fn act(&mut self, now: Instant) -> Option<Outgoing> {
+        let c = self.compose.as_ref()?;
+        let prompt = c.content.text().trim().to_owned();
+        if prompt.is_empty() {
+            return None;
+        }
+        let c = self.compose.take()?;
+        let request_id = self.next_id();
+        self.list.push(Fix {
+            request_id: request_id.clone(),
+            target: c.target.clone(),
+            title: c.title,
+            prompt: Some(prompt.clone()),
+            since: now,
+            state: State::Pending,
+        });
+        Some(Outgoing::Act {
+            request_id,
+            target: c.target,
+            prompt,
+        })
+    }
+
+    /// A local id until the outbox assigns the real one ([`Fixes::rekey`]).
+    pub fn next_id(&mut self) -> String {
+        self.seq += 1;
+        format!("local-{}", self.seq)
+    }
+
+    /// The outbox accepted fix `old` as `new` (results come back as `new`).
+    pub fn rekey(&mut self, old: &str, new: &str) {
+        if let Some(f) = self.list.iter_mut().find(|f| f.request_id == old) {
+            f.request_id = new.to_owned();
+        }
     }
 
     /// The newest fix for `target`, if any.
@@ -324,8 +446,28 @@ impl Fixes {
             }
             Msg::Retry(fi) => {
                 let f = self.list.get(fi)?;
-                let (target, title) = (f.target.clone(), f.title.clone());
-                self.start(target, title, now)
+                let (target, title, prompt) = (f.target.clone(), f.title.clone(), f.prompt.clone());
+                match prompt {
+                    Some(p) => {
+                        self.compose(target, title);
+                        if let Some(c) = &mut self.compose {
+                            c.content = text_editor::Content::with_text(&p);
+                        }
+                        self.act(now)
+                    }
+                    None => self.start(target, title, now),
+                }
+            }
+            Msg::ComposeAction(a) => {
+                if let Some(c) = &mut self.compose {
+                    c.content.perform(a);
+                }
+                None
+            }
+            Msg::ComposeSend => self.act(now),
+            Msg::ComposeCancel => {
+                self.compose = None;
+                None
             }
             Msg::Open(fi, ai) => {
                 let (_, a) = self.action(fi, ai)?;
@@ -443,18 +585,29 @@ fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
         .center_x(Length::Fixed(space::XL + space::SM))
         .center_y(Length::Fixed(space::XL + space::SM))
         .style(theme::empty_ring(color::MAGENTA)),
-        column![
-            text("FIX")
-                .size(size::CAPTION)
-                .font(theme::SANS_SEMIBOLD)
-                .color(color::TEXT_MUTED),
-            text(f.title.as_str())
-                .size(size::BODY)
-                .font(theme::SANS_SEMIBOLD)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(space::XXS)
-        .width(Length::Fill),
+        {
+            let mut c = column![
+                text(if f.prompt.is_some() { "ACT" } else { "FIX" })
+                    .size(size::CAPTION)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::TEXT_MUTED),
+                text(f.title.as_str())
+                    .size(size::BODY)
+                    .font(theme::SANS_SEMIBOLD)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(space::XXS)
+            .width(Length::Fill);
+            if let Some(p) = &f.prompt {
+                c = c.push(
+                    text(format!("“{p}”"))
+                        .size(size::SMALL)
+                        .color(color::VIOLET_LIGHT)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                );
+            }
+            c
+        },
         right,
     ]
     .spacing(space::MD)
@@ -493,16 +646,26 @@ fn action_card<'a>(
         top = top.push(chip(status_label(st), status_color(st)));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
+    let send = sends_mail(a);
     if !a.to.is_empty() {
+        // A mail that will be sent names every recipient exactly.
         let to =
             a.to.iter()
-                .map(|r| r.name.clone().unwrap_or_else(|| r.email.clone()))
+                .map(|r| match (&r.name, send) {
+                    (Some(n), true) => format!("{n} <{}>", r.email),
+                    (Some(n), false) => n.clone(),
+                    (None, _) => r.email.clone(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
         col = col.push(
             row![
-                text("To").size(size::SMALL).color(color::TEXT_FAINT),
-                text(to).size(size::SMALL).color(color::TEXT_MUTED)
+                container(text("To").size(size::SMALL).color(color::TEXT_FAINT))
+                    .width(Length::Fixed(space::XXL)),
+                text(to)
+                    .size(size::SMALL)
+                    .color(if send { color::TEXT } else { color::TEXT_MUTED })
+                    .wrapping(text::Wrapping::WordOrGlyph)
             ]
             .spacing(space::SM),
         );
@@ -573,7 +736,9 @@ fn action_card<'a>(
                 iced::widget::button(
                     row![
                         text("✓").size(size::SMALL),
-                        text("Approve").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+                        text(if send { "Approve & send" } else { "Approve" })
+                            .size(size::SMALL)
+                            .font(theme::SANS_SEMIBOLD)
                     ]
                     .spacing(space::XS)
                     .align_y(Alignment::Center)
@@ -638,6 +803,98 @@ fn action_card<'a>(
         .width(Length::Fill)
         .style(theme::action_card)
         .into()
+}
+
+/// Whether approving this action sends mail (reply, forward, new mail).
+pub fn sends_mail(a: &Action) -> bool {
+    matches!(a.kind, ActionType::ReplyMail | ActionType::ForwardMail)
+}
+
+/// The "Act" prompt box: tell the agent what to do with an item.
+pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Message>> {
+    let c = fixes.compose.as_ref()?;
+    let ready = !c.content.text().trim().is_empty();
+    let send = iced::widget::button(
+        row![
+            text("✦").size(size::SMALL),
+            text("Send to agent")
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XS + space::XXS, space::LG])
+    .style(theme::button_primary)
+    .on_press_maybe(ready.then_some(Message::Fix(Msg::ComposeSend)));
+    Some(
+        container(
+            column![
+                row![
+                    container(
+                        mono(glyph(c.target.kind))
+                            .size(size::SMALL)
+                            .color(color::MAGENTA)
+                    )
+                    .center_x(Length::Fixed(space::XL + space::SM))
+                    .center_y(Length::Fixed(space::XL + space::SM))
+                    .style(theme::empty_ring(color::MAGENTA)),
+                    column![
+                        text("ACT")
+                            .size(size::CAPTION)
+                            .font(theme::SANS_SEMIBOLD)
+                            .color(color::TEXT_MUTED),
+                        text(c.title.as_str())
+                            .size(size::BODY)
+                            .font(theme::SANS_SEMIBOLD)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(space::XXS)
+                    .width(Length::Fill),
+                ]
+                .spacing(space::MD)
+                .align_y(Alignment::Center),
+                text_editor(&c.content)
+                    .id(ACT_INPUT_ID)
+                    .placeholder(format!("Tell {agent} what to do…"))
+                    .on_action(|a| Message::Fix(Msg::ComposeAction(a)))
+                    .size(size::BODY)
+                    .height(Length::Fixed(theme::overlay::PROMPT_H))
+                    .padding(space::MD)
+                    .style(theme::editor),
+                row![
+                    muted("The item is attached. You approve every action.")
+                        .size(size::SMALL)
+                        .width(Length::Fill),
+                    super::widgets::ghost("Cancel", Some(Message::Fix(Msg::ComposeCancel))),
+                    send,
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(space::MD),
+        )
+        .padding(space::LG)
+        .width(Length::Fill)
+        .style(theme::fix_card(color::MAGENTA, true))
+        .into(),
+    )
+}
+
+/// The "Act" button for a row or a reader.
+pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
+    iced::widget::button(
+        row![
+            text("➤").size(size::CAPTION).color(color::CYAN),
+            text("Act").size(size::SMALL).font(theme::SANS_SEMIBOLD)
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center),
+    )
+    .padding([space::XXS + space::XXS, space::MD])
+    .style(theme::chip(false))
+    .on_press(on_press)
+    .into()
 }
 
 /// The card for fix `fi`. `agent` is the agent's display name.
@@ -724,7 +981,9 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             for (ai, a) in actions.iter().enumerate() {
                 col = col.push(action_card(fixes, fi, ai, a, f.since, now));
             }
-            let note = if open > 0 {
+            let note = if open > 0 && actions.iter().any(sends_mail) {
+                "Proposals only. Sends only when you approve."
+            } else if open > 0 {
                 "Proposals only. Your agent acts after you approve."
             } else if live {
                 "Approved actions are running."
@@ -756,7 +1015,10 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
 
 /// The agent's display name (agent.json `agent_name`, default "your agent").
 pub fn agent_name(app: &App) -> &str {
-    app.agent_name.as_deref().unwrap_or("Your agent")
+    match app.agent_name.as_deref() {
+        None | Some("your agent") => "Your agent",
+        Some(n) => n,
+    }
 }
 
 #[cfg(test)]
@@ -800,6 +1062,37 @@ mod tests {
             ],
         }));
         request_id
+    }
+
+    #[test]
+    fn requests_validate_against_the_v1_contract() {
+        let all = [
+            Outgoing::Fix {
+                request_id: "r1".into(),
+                target: target(),
+                prompt: None,
+            },
+            Outgoing::Ask {
+                request_id: "r2".into(),
+                prompt: "What can wait?".into(),
+                item: None,
+            },
+            Outgoing::Approve {
+                request_id: "r1".into(),
+                action_id: "a1".into(),
+                edited_text: Some("Hi".into()),
+            },
+            Outgoing::Dismiss {
+                request_id: "r1".into(),
+                action_id: None,
+            },
+        ];
+        for o in all {
+            // The outbox validates the v1 body before it accepts it.
+            let store = daily_store::Store::open_in_memory().unwrap();
+            crate::agent::request_in(&store, o.to_request(), chrono::Utc::now())
+                .expect("valid body");
+        }
     }
 
     #[test]
