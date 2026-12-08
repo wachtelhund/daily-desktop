@@ -11,9 +11,10 @@ use daily_core::{
     SourceState, SourceStatus, SyncEvent,
 };
 use daily_store::Store;
-use daily_updater::{UpdateSource, UpdateState};
+use daily_updater::UpdateState;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -241,6 +242,7 @@ pub fn start() -> Handles {
     let (sync_tx, sync_rx) = channel::<SyncRequest>();
     let (upd_tx, upd_rx) = channel::<UpdateAction>();
     let update_state = Arc::new(Mutex::new(UpdateState::Idle));
+    note_user_input();
 
     // Sync worker.
     {
@@ -267,7 +269,8 @@ pub fn start() -> Handles {
             });
     }
 
-    // Update checker: after the first frame, then every CHECK_INTERVAL.
+    // Update worker: after the first frame, then every CHECK_INTERVAL.
+    // Owns check → download → verify → stage, and swap + relaunch on request.
     {
         let bus = bus_tx.clone();
         let state = update_state.clone();
@@ -275,30 +278,31 @@ pub fn start() -> Handles {
             .name("daily-update".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
-                let _ = daily_updater::write_health_marker(
-                    &daily_store::data_dir(),
-                    &daily_updater::current_version(),
-                );
-                let source = daily_updater::GithubReleases::default();
+                let updater = daily_updater::Updater::from_env(daily_store::data_dir());
+                let (tx, rx) = channel::<daily_updater::Action>();
+                // Bridge control actions; `status` needs no work.
+                let _ = std::thread::Builder::new()
+                    .name("daily-update-ctl".into())
+                    .spawn(move || {
+                        for a in upd_rx {
+                            let a = match a {
+                                UpdateAction::Check => daily_updater::Action::Check,
+                                UpdateAction::Install => daily_updater::Action::Install,
+                                UpdateAction::Rollback => daily_updater::Action::Rollback,
+                                UpdateAction::Status => continue,
+                            };
+                            if tx.send(a).is_err() {
+                                return;
+                            }
+                        }
+                    });
                 let set = |s: UpdateState| {
                     if let Ok(mut g) = state.lock() {
                         *g = s.clone();
                     }
                     let _ = bus.send(Bus::Update(s));
                 };
-                loop {
-                    set(check_update(&source));
-                    match upd_rx.recv_timeout(daily_updater::CHECK_INTERVAL) {
-                        Ok(UpdateAction::Check | UpdateAction::Status)
-                        | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                        Ok(UpdateAction::Install | UpdateAction::Rollback) => {
-                            set(UpdateState::Failed {
-                                message: "install/rollback not implemented yet".into(),
-                            })
-                        }
-                        Err(_) => return,
-                    }
-                }
+                updater.run(&rx, &set, &user_idle, &|| std::process::exit(0));
             });
     }
 
@@ -319,8 +323,27 @@ pub fn start() -> Handles {
     handles
 }
 
-pub fn check_update(source: &dyn UpdateSource) -> UpdateState {
-    match daily_updater::check(source, &daily_updater::current_version()) {
+/// Seconds of no user input before a staged update may auto-restart.
+pub const IDLE_RESTART: Duration = Duration::from_secs(10 * 60);
+
+static LAST_INPUT: AtomicU64 = AtomicU64::new(0);
+
+fn mono_secs() -> u64 {
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_secs()
+}
+
+/// The UI calls this on every user-driven message.
+pub fn note_user_input() {
+    LAST_INPUT.store(mono_secs(), AtomicOrdering::Relaxed);
+}
+
+fn user_idle() -> bool {
+    mono_secs().saturating_sub(LAST_INPUT.load(AtomicOrdering::Relaxed)) >= IDLE_RESTART.as_secs()
+}
+
+pub fn check_update(updater: &daily_updater::Updater) -> UpdateState {
+    match updater.check() {
         Ok(Some(r)) => UpdateState::Available { version: r.version },
         Ok(None) => UpdateState::UpToDate {
             checked: Utc::now().to_rfc3339(),
@@ -381,7 +404,8 @@ impl Control {
             }
             Request::Update { action } => {
                 let _ = self.handles.update.send(action);
-                Ok(json!({ "update": update, "action": action }))
+                let details = daily_updater::Updater::from_env(daily_store::data_dir()).status();
+                Ok(json!({ "update": update, "action": action, "details": details }))
             }
         }
     }

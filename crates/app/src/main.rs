@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "daily", version, about = "Daily: your day, local and instant.")]
+#[command(name = "daily", version = daily_updater::CURRENT_VERSION, about = "Daily: your day, local and instant.")]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -42,6 +42,14 @@ enum Cmd {
     Update {
         #[arg(value_enum, default_value = "status")]
         action: UpdateCmd,
+    },
+    /// Internal: the post-update watchdog, run from the previous bundle.
+    #[command(name = "__update-watchdog", hide = true)]
+    UpdateWatchdog {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        parent: Option<u32>,
     },
     /// Development helpers.
     #[command(hide = true)]
@@ -77,6 +85,14 @@ enum DevCmd {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let Some(cmd) = cli.cmd else {
+        // Crash-loop guard for a freshly installed update (one small file).
+        let updater = daily_updater::Updater::from_env(daily_store::data_dir());
+        if let daily_updater::GuardOutcome::RolledBack { .. } =
+            daily_updater::startup_guard(&updater.cfg, &updater.current)
+        {
+            let _ = daily_updater::health::launch(&updater.cfg.install_path);
+            return ExitCode::FAILURE;
+        }
         return match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -165,15 +181,35 @@ fn run_cli(cmd: Cmd) -> daily_core::Result<serde_json::Value> {
                 UpdateCmd::Status => UpdateAction::Status,
                 UpdateCmd::Rollback => UpdateAction::Rollback,
             };
-            ask_app(&Request::Update { action }).unwrap_or_else(|| match action {
-                UpdateAction::Check | UpdateAction::Status => Ok(json!({
-                    "current": daily_updater::CURRENT_VERSION,
-                    "update": runtime::check_update(&daily_updater::GithubReleases::default()),
-                })),
-                UpdateAction::Install | UpdateAction::Rollback => Err(daily_core::Error::Command(
-                    "install/rollback: not implemented yet (milestone 1)".into(),
-                )),
+            ask_app(&Request::Update { action }).unwrap_or_else(|| {
+                // No app running: do the work here (no relaunch).
+                let u = daily_updater::Updater::from_env(daily_store::data_dir());
+                let mut out = json!({ "app_running": false, "details": u.status() });
+                match action {
+                    UpdateAction::Status => {}
+                    UpdateAction::Check => out["update"] = json!(runtime::check_update(&u)),
+                    UpdateAction::Install => {
+                        out["installed"] = json!(u.install_now()?);
+                        out["details"] = u.status();
+                    }
+                    UpdateAction::Rollback => {
+                        let (from, to) = u.rollback()?;
+                        out["rolled_back"] = json!({ "from": from, "to": to });
+                        out["details"] = u.status();
+                    }
+                }
+                Ok(out)
             })
+        }
+        Cmd::UpdateWatchdog { version, parent } => {
+            let u = daily_updater::Updater::from_env(daily_store::data_dir());
+            let out = daily_updater::health::watchdog(
+                &u.cfg,
+                &version.parse()?,
+                parent,
+                &daily_updater::health::launch,
+            )?;
+            Ok(json!(out))
         }
         Cmd::Dev {
             action: DevCmd::SeedFixtures,

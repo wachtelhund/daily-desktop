@@ -52,7 +52,7 @@ pub struct App {
     handshake: Option<Result<daily_agentlink::Handshake, String>>,
     update: UpdateState,
     load_error: Option<String>,
-    _handles: Handles,
+    handles: Handles,
 }
 
 #[derive(Debug, Clone)]
@@ -95,13 +95,16 @@ fn boot() -> (App, Task<Message>) {
             handshake: None,
             update: UpdateState::Idle,
             load_error,
-            _handles: handles,
+            handles,
         },
         Task::none(),
     )
 }
 
 fn update(app: &mut App, msg: Message) -> Task<Message> {
+    if !matches!(msg, Message::Bus(_) | Message::Handshake(_)) {
+        runtime::note_user_input();
+    }
     match msg {
         Message::ConnectAgent => {
             // Writes one small file and runs `pbcopy`: fast, but keep it off the UI thread anyway.
@@ -122,7 +125,11 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
         Message::Bus(Bus::Sync(e)) => app.snap.apply(e),
         Message::Bus(Bus::Update(s)) => app.update = s,
         Message::Restart => {
-            // Install + relaunch belongs to the updater (owner: daily-update).
+            // Swap + relaunch happen on the update worker; this never blocks.
+            let _ = app
+                .handles
+                .update
+                .send(daily_agentlink::UpdateAction::Install);
         }
     }
     Task::none()
