@@ -2186,4 +2186,82 @@ mod tests {
         assert_eq!(m.received.to_rfc3339(), "2026-12-08T09:00:00+00:00");
         assert!(b.bodies.is_empty());
     }
+
+    #[test]
+    fn matters_parse_and_validate() {
+        let b = parse_matters(&sample_matters()).unwrap();
+        assert_eq!(b.mode, Mode::Replace);
+        let m = &b.items[0];
+        assert_eq!(m.state, MatterState::Waiting);
+        assert_eq!(m.progress_permille, Some(400));
+        assert_eq!(m.progress(), Some(0.4));
+        assert!(m.due_all_day);
+        assert_eq!(m.next_steps.len(), 2);
+        assert!(m.next_steps[0].do_it && !m.next_steps[1].do_it);
+        assert_eq!(m.sources[0].kind, MatterSourceType::Thread);
+        assert!(m.do_it.is_some());
+
+        // Agent order: priority, then newest update.
+        let mut v = sample_matters();
+        let mut second = v["items"][0].clone();
+        second["id"] = json!("m-two");
+        second["priority"] = json!(1);
+        second["updated_at"] = json!("2026-12-08T09:30:00Z");
+        let mut third = v["items"][0].clone();
+        third["id"] = json!("m-three");
+        third["priority"] = json!(3);
+        v["items"].as_array_mut().unwrap().push(third);
+        v["items"].as_array_mut().unwrap().push(second);
+        let ids: Vec<String> = parse_matters(&v)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(ids, ["m-two", "m-example-grid", "m-three"]);
+
+        let errs = |f: &dyn Fn(&mut Value)| {
+            let mut v = sample_matters();
+            f(&mut v);
+            parse_matters(&v).unwrap_err().errors
+        };
+        let e = errs(&|v| v["items"][0]["secret_field"] = json!(1));
+        assert!(e[0].contains("unknown field"), "{e:?}");
+        let e = errs(&|v| v["generated"] = json!(1));
+        assert!(e[0].contains("unknown field"), "{e:?}");
+        let e = errs(&|v| v["items"][0]["progress"] = json!(1.5));
+        assert!(e.contains(&"items[0].progress: must be between 0.0 and 1.0".to_owned()));
+        let e = errs(&|v| v["items"][0]["sources"][0]["url"] = json!("http://x.example.invalid/"));
+        assert!(e.contains(&"items[0].sources[0].url: must be an https:// URL".to_owned()));
+        let e = errs(&|v| v["items"][0]["title"] = json!("x".repeat(201)));
+        assert!(e.contains(&"items[0].title: longer than 200 characters".to_owned()));
+        let e = errs(&|v| v["items"][0]["status"] = json!("   "));
+        assert!(e.contains(&"items[0].status: must not be empty".to_owned()));
+        let e = errs(&|v| v["items"][0]["next_steps"][1]["id"] = json!("s1"));
+        assert!(e[0].contains("duplicate id"), "{e:?}");
+        let e = errs(&|v| v["items"][0]["state"] = json!("paused"));
+        assert!(e[0].starts_with("items[0]"), "{e:?}");
+        let e = errs(&|v| {
+            v["items"][0]["next_steps"] = json!(
+                (0..21)
+                    .map(|i| json!({"id": format!("s{i}"), "text": "t"}))
+                    .collect::<Vec<_>>()
+            )
+        });
+        assert!(e.contains(&"items[0].next_steps: at most 20 steps".to_owned()));
+        let e = errs(&|v| v["items"][0]["updated_at"] = json!("yesterday"));
+        assert!(e[0].contains("RFC 3339"), "{e:?}");
+    }
+
+    #[test]
+    fn agent_results_carry_matter_and_needs_you() {
+        let v = json!({"schema": "v1", "items": [{
+            "request_id": "r1", "kind": "do_it", "status": "needs_you",
+            "matter_id": "m-example-grid", "summary": "Which date?"}]});
+        let b = parse_agent(&v).unwrap();
+        let r = merge_result(None, b.items[0].clone(), Utc::now()).unwrap();
+        assert_eq!(r.status, ResultStatus::NeedsYou);
+        assert!(!r.status.is_final());
+        assert_eq!(r.matter_id.as_deref(), Some("m-example-grid"));
+    }
 }
