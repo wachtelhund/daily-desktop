@@ -6,7 +6,7 @@
 use super::derived::Derived;
 use super::textfit;
 use super::widgets::{ai_button, ghost, mono, muted};
-use super::{App, Message, Sel};
+use super::{App, FixSubject, Message, Sel};
 use crate::theme::{self, color, layout, overlay, size, space};
 use daily_core::text::decode_entities as decode;
 use daily_core::{CiState, ItemRef, PrRole, PullRequest, SourceKind};
@@ -84,6 +84,34 @@ fn tab_items(app: &App, tab: Tab) -> Vec<Sel> {
 /// List order for `j` / `k`: the active tab only.
 pub fn order(app: &App) -> Vec<Sel> {
     tab_items(app, app.gh_tab)
+}
+
+/// "Fix" for a GitHub row: ui3's Fix flow on this PR/issue. The webhook
+/// item is `pr` / `issue` with the `<owner>/<repo>#<number>` id.
+pub fn fix_msg(s: Sel) -> Option<Message> {
+    matches!(s, Sel::Pr(_) | Sel::Issue(_)).then_some(Message::FixFor(FixSubject::Item(s)))
+}
+
+/// "Act" for a GitHub row: ui3's prompt box ("Tell <agent> what to do…")
+/// with this PR/issue attached as the item.
+pub fn act_msg(s: Sel) -> Option<Message> {
+    matches!(s, Sel::Pr(_) | Sel::Issue(_)).then_some(Message::ActFor(FixSubject::Item(s)))
+}
+
+/// The actions column at the end of a row: Act (general) and Fix, using
+/// ui3's shared buttons.
+fn actions_cell<'a>(s: Sel) -> Element<'a, Message> {
+    let mut r = row![].spacing(space::XS).align_y(Alignment::Center);
+    if let Some(m) = act_msg(s) {
+        r = r.push(super::fix::act_button(m));
+    }
+    if let Some(m) = fix_msg(s) {
+        r = r.push(super::fix::button(m));
+    }
+    container(r)
+        .width(Length::Fixed(ACTIONS_W))
+        .align_x(Alignment::End)
+        .into()
 }
 
 /// Review-state chip for a PR (derived from role and draft flag).
@@ -164,7 +192,12 @@ struct Geo {
     title_w: f32,
     /// Room for the "Checks passed" text column.
     ci_text: bool,
+    /// Room for Act + Fix on each row (the detail panel always has both).
+    fix: bool,
 }
+
+/// Narrower lists keep Act/Fix in the detail panel only, so titles stay readable.
+const FIX_MIN_LIST_W: f32 = 680.0;
 
 /// Fixed columns of a row: dot, number, gaps, padding.
 const ROW_FIXED: f32 = layout::DOT
@@ -174,6 +207,8 @@ const ROW_FIXED: f32 = layout::DOT
     + 2.0 * space::MD
     + 2.0 * space::SM
     + space::MD;
+/// The Act + Fix column.
+const ACTIONS_W: f32 = 156.0;
 /// The CI text column ("Checks running") and the draft chip.
 const CI_W: f32 = 116.0;
 const DRAFT_W: f32 = 56.0;
@@ -181,13 +216,18 @@ const DRAFT_W: f32 = 56.0;
 impl Geo {
     fn new(list_w: f32) -> Self {
         let ci_text = list_w >= 560.0;
+        let fix = list_w >= FIX_MIN_LIST_W;
         let mut title_w = list_w - ROW_FIXED;
         if ci_text {
             title_w -= CI_W + space::MD;
         }
+        if fix {
+            title_w -= ACTIONS_W + space::MD;
+        }
         Self {
             title_w: title_w.max(80.0),
             ci_text,
+            fix,
         }
     }
 }
@@ -259,6 +299,9 @@ fn pr_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
                 .align_x(iced::alignment::Horizontal::Right),
         );
     }
+    if g.fix {
+        body = body.push(actions_cell(Sel::Pr(i)));
+    }
     button(body)
         .width(Length::Fill)
         .padding([space::SM + space::XXS, space::MD])
@@ -325,6 +368,9 @@ fn issue_row(app: &App, i: u32, g: Geo) -> Element<'_, Message> {
                 .align_x(Alignment::End)
                 .clip(true),
         );
+    }
+    if g.fix {
+        body = body.push(actions_cell(Sel::Issue(i)));
     }
     button(body)
         .width(Length::Fill)
@@ -750,5 +796,69 @@ mod tests {
         p.draft = false;
         p.role = PrRole::Authored;
         assert_eq!(review_chip(&p).0, "Awaiting review");
+    }
+
+    #[test]
+    fn fix_targets_pr_and_issue_with_wire_ids() {
+        use super::super::fix::Kind;
+        let app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        let target = |sel: Sel| {
+            let Some(Message::FixFor(subj)) = fix_msg(sel) else {
+                panic!("no Fix for {sel:?}");
+            };
+            app.fix_target(subj).expect("target").0
+        };
+        let t = target(Sel::Pr(0));
+        assert_eq!(t.kind, Kind::Pr);
+        assert_eq!(t.id, app.snap.pull_requests[0].id);
+        let t = target(Sel::Issue(0));
+        assert_eq!(t.kind, Kind::Issue);
+        assert_eq!(t.id, app.snap.issues[0].id);
+        // `<owner>/<repo>#<number>`, as the agent side expects.
+        let p = &app.snap.pull_requests[0];
+        assert_eq!(p.id, format!("{}#{}", p.repo, p.number));
+        assert!(fix_msg(Sel::Mail(0)).is_none());
+    }
+
+    #[test]
+    fn act_opens_the_prompt_box_for_the_row() {
+        for sel in [Sel::Pr(0), Sel::Issue(0)] {
+            assert!(matches!(
+                act_msg(sel),
+                Some(Message::ActFor(FixSubject::Item(s))) if s == sel
+            ));
+        }
+        assert!(act_msg(Sel::Event(0)).is_none());
+        // Opening it on a PR attaches that PR (same target as Fix).
+        let mut app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        let _ = app.update(act_msg(Sel::Pr(0)).unwrap());
+        assert!(app.modal.is_some(), "the Act prompt box opened");
+        let (t, _) = app
+            .fix_target(FixSubject::Item(Sel::Pr(0)))
+            .expect("target");
+        assert_eq!(t.id, app.snap.pull_requests[0].id);
+    }
+
+    #[test]
+    fn row_fix_on_an_issue_starts_a_fix() {
+        let mut app = super::super::snap::demo_app(daily_core::fixtures::snapshot());
+        let id = app.snap.issues[0].id.clone();
+        let _ = app.update(fix_msg(Sel::Issue(0)).unwrap());
+        let (t, _) = app
+            .fix_target(FixSubject::Item(Sel::Issue(0)))
+            .expect("target");
+        assert!(app.fixes.for_target(&t).is_some(), "fix started for {id}");
+    }
+
+    #[test]
+    fn row_geometry_keeps_room_for_fix() {
+        // Narrowest list still leaves a usable title column next to Fix.
+        let narrow = Geo::new(640.0);
+        assert!(!narrow.fix, "narrow rows leave Fix to the detail panel");
+        assert!(narrow.title_w >= 300.0);
+        let wide = Geo::new(900.0);
+        assert!(wide.ci_text && wide.fix);
+        assert!(wide.title_w + ROW_FIXED + CI_W + ACTIONS_W + 2.0 * space::MD <= 900.5);
+        assert!(wide.title_w >= 300.0);
     }
 }

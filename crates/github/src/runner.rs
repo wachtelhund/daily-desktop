@@ -1,8 +1,7 @@
 //! How `gh` is invoked. [`GhRunner`] is the seam tests use to feed canned JSON;
 //! [`ProcessRunner`] is the real, bounded subprocess.
 
-use daily_core::{Error, Result, process};
-use std::process::Command;
+use daily_core::{Error, Result, process, tools};
 use std::time::Duration;
 
 /// Runs `gh <args>` and returns its stdout. Implementations must be bounded
@@ -27,9 +26,21 @@ impl Default for ProcessRunner {
     }
 }
 
+impl ProcessRunner {
+    /// Absolute path of `gh`: the inherited `PATH`, Homebrew and user bin
+    /// dirs, then the login shell's `PATH` (Finder/launchd start Daily.app
+    /// with a minimal `PATH`). See [`daily_core::tools`].
+    pub fn resolve(&self) -> Option<std::path::PathBuf> {
+        tools::resolve(&self.bin)
+    }
+}
+
 impl GhRunner for ProcessRunner {
     fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let mut c = Command::new(&self.bin);
+        let Some(bin) = self.resolve() else {
+            return Err(not_installed());
+        };
+        let mut c = tools::command(&bin);
         c.args(args)
             // Never prompt, never print update banners or colour codes.
             .env("GH_PROMPT_DISABLED", "1")
@@ -47,10 +58,7 @@ impl GhRunner for ProcessRunner {
 /// "... please run: gh auth login".
 pub fn classify(e: Error) -> Error {
     match e {
-        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => Error::SetupNeeded {
-            tool: "gh".into(),
-            hint: "gh is not installed: install the GitHub CLI (brew install gh)".into(),
-        },
+        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => not_installed(),
         Error::Command(msg) if is_auth_failure(&msg) => setup_needed(),
         other => other,
     }
@@ -61,6 +69,15 @@ fn is_auth_failure(msg: &str) -> bool {
         || msg.contains("gh auth login")
         || msg.contains("not logged in")
         || msg.contains("authentication required")
+}
+
+fn not_installed() -> Error {
+    Error::SetupNeeded {
+        tool: "gh".into(),
+        hint: "gh not found on PATH, /opt/homebrew/bin, /usr/local/bin, ~/.local/bin, ~/bin \
+               or the login shell PATH: install the GitHub CLI (brew install gh)"
+            .into(),
+    }
 }
 
 pub(crate) fn setup_needed() -> Error {

@@ -235,10 +235,9 @@ fn missing_gh_is_setup_needed() {
     let gh = GhCli::with_bin("/nonexistent/gh", Duration::from_secs(1));
     let e = gh.pull_requests().unwrap_err();
     assert!(matches!(e, Error::SetupNeeded { ref tool, .. } if tool == "gh"));
-    assert_eq!(
-        e.to_string(),
-        "setup needed: gh: gh is not installed: install the GitHub CLI (brew install gh)"
-    );
+    let msg = e.to_string();
+    assert!(msg.starts_with("setup needed: gh: gh not found"), "{msg}");
+    assert!(msg.contains("/opt/homebrew/bin") && msg.contains("brew install gh"));
 }
 
 #[test]
@@ -328,4 +327,33 @@ fn groups_core_fixtures() {
 fn fixture_source_works() {
     assert_eq!(FixtureGithub.pull_requests().unwrap().len(), 3);
     assert_eq!(FixtureGithub.issues().unwrap().len(), 1);
+}
+
+// --- ranking input ("Do next") -------------------------------------------------
+
+#[test]
+fn synced_review_requests_and_assigned_issues_reach_do_next() {
+    let o = graphql::parse(OVERVIEW.as_bytes()).unwrap();
+    let snap = daily_core::Snapshot {
+        pull_requests: o.pull_requests(),
+        issues: o.issues.clone(),
+        ..Default::default()
+    };
+    let now = "2026-12-08T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    let d = daily_core::rank::do_next(&snap, &now);
+    let has =
+        |kind: daily_core::rank::DoKind, id: &str| d.iter().any(|x| x.kind == kind && x.id == id);
+    use daily_core::rank::DoKind;
+    // Review requested (not draft) and assigned issues are candidates,
+    // with ids in the agent wire format.
+    assert!(has(DoKind::Pr, "example/daily#42"));
+    assert!(has(DoKind::Pr, "example/infra#7"));
+    assert!(has(DoKind::Issue, "example/daily#40"));
+    assert!(has(DoKind::Issue, "example/tools#3"));
+    // Own PR with failing CI too; own draft without CI is not.
+    assert!(has(DoKind::Pr, "example/daily#43"));
+    assert!(!has(DoKind::Pr, "example/tools#12"));
+    // The bug label ranks above the plain issue.
+    let pos = |id: &str| d.iter().position(|x| x.id == id).unwrap();
+    assert!(pos("example/daily#40") < pos("example/tools#3"));
 }

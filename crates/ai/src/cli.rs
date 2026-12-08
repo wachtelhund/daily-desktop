@@ -87,21 +87,6 @@ pub fn valid_model(m: &str) -> bool {
         })
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
-fn fallback_dirs() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(h) = home() {
-        v.push(h.join(".local/bin"));
-        v.push(h.join(".claude/local"));
-    }
-    v.push("/opt/homebrew/bin".into());
-    v.push("/usr/local/bin".into());
-    v
-}
-
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.metadata()
@@ -124,13 +109,9 @@ impl ClaudeCli {
     fn search_dirs(&self) -> Vec<PathBuf> {
         match &self.search_path {
             Some(p) => std::env::split_paths(p).collect(),
-            None => {
-                let mut v: Vec<PathBuf> = std::env::var_os("PATH")
-                    .map(|p| std::env::split_paths(&p).collect())
-                    .unwrap_or_default();
-                v.extend(fallback_dirs());
-                v
-            }
+            // Inherited PATH + Homebrew/user bin dirs + the login shell's PATH
+            // (Finder/launchd start Daily.app with a minimal PATH).
+            None => std::env::split_paths(daily_core::tools::search_path()).collect(),
         }
     }
 
