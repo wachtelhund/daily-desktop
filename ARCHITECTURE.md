@@ -83,7 +83,7 @@ daily-sync          owns a Store; sync scheduler: each SyncTask on its own inter
                     or on request; requests are coalesced
 daily-update        writes the health marker, checks + stages releases, then every 30 min /
                     on request; install = swap, start watchdog, exit
-daily-control-init  opens a Store, binds the unix socket (~/.daily/daily.sock); one short thread per connection
+daily-control-init  opens a Store, binds the unix socket (~/.nod/nod.sock); one short thread per connection
 daily-bus           bridges the std mpsc Bus channel into the iced subscription stream
 child processes     gh / claude / osascript / curl via core::process::run (hard timeout)
 ```
@@ -159,11 +159,11 @@ Code: `crates/agentlink/src/{state,setup}.rs`, wired in `app/src/ui.rs`.
 1. With no setup done (kv `setup_complete != 1`), the window shows exactly **one button**: "Connect your
    local agent". The UI tracks a small state machine (`agentlink::SetupPhase`):
    `FirstRun → PromptReady → AgentConnected → Complete`. Only `Complete` is persisted.
-2. Clicking it (off the UI thread) writes `~/.daily/SETUP.md` (step-by-step instructions for the agent) and
-   `~/.daily/setup.json` (the same, machine-readable: CLI, socket, steps, sources, permissions, methods),
+2. Clicking it (off the UI thread) writes `~/.nod/SETUP.md` (step-by-step instructions for the agent) and
+   `~/.nod/setup.json` (the same, machine-readable: CLI, socket, steps, sources, permissions, methods),
    both `0600` in a `0700` directory, with home paths written as `~`. It copies a short Swedish + English
    prompt to the clipboard with `pbcopy`. One line of feedback appears under the button, plus three quiet
-   open-agent actions: **Open Claude Code in Terminal** (writes `~/.daily/connect-claude.command` and runs
+   open-agent actions: **Open Claude Code in Terminal** (writes `~/.nod/connect-claude.command` and runs
    `open -a Terminal` on it, so no Automation permission is needed), **Copy for Codex**, **Copy for Grok Bot**.
 3. The user pastes the prompt into their agent. The agent runs:
    `daily setup` → `daily status` → `daily sources enable github|ai|calendar|mail` (+ `daily sources test X`,
@@ -181,7 +181,7 @@ The CLI talks to the running app over the socket. If the app is not running, it 
 Code: `crates/agentlink/src/{protocol,server,mcp}.rs`; handled in `app/src/runtime/control.rs` (`Control`), with
 the CLI fallback and shared helpers in `app/src/{cli,link}.rs`.
 
-- **Transport**: a unix domain socket at `~/.daily/daily.sock` (follows `DAILY_HOME`), file mode `0600`
+- **Transport**: a unix domain socket at `~/.nod/nod.sock` (follows `DAILY_HOME`), file mode `0600`
   (owner only) in a `0700` directory. No TCP and no network listener. A stale socket is removed only if
   nothing answers on it, and a second app instance refuses to start its server. Lines over 64 KiB are refused.
 - **Framing**: one JSON object per line in each direction. Two forms share the socket:
@@ -224,8 +224,8 @@ added, never renamed; agents should ignore unknown fields.
   "ready": false,                  // every source enabled and ok
   "progress": "2/4",               // green sources / all sources
   "fixtures": false,               // DAILY_FIXTURES=1 demo data
-  "data_dir": "~/Library/Application Support/Daily",
-  "socket": "~/.daily/daily.sock",
+  "data_dir": "~/Library/Application Support/Nod",
+  "socket": "~/.nod/nod.sock",
   "sources": [                     // core::SourceStatus, one per source, order mail, calendar, github, ai
     { "kind": "mail", "enabled": true, "item_count": 0, "last_sync": null,
       "state": { "state": "setup_needed", "tool": "mail",
@@ -234,7 +234,7 @@ added, never renamed; agents should ignore unknown fields.
   "checklist": [                   // the same, in plain words (what the first-run screen shows)
     { "source": "mail", "provider": "agent-bridge", "enabled": true, "green": false,
       "needs_action": true,
-      "text": "setup needed: waiting for the agent's first push: fetch mail with your own connection and run `daily ingest mail --json <file>` (see ~/.daily/SETUP.md)" }
+      "text": "setup needed: waiting for the agent's first push: fetch mail with your own connection and run `daily ingest mail --json <file>` (see ~/.nod/SETUP.md)" }
   ],
   "providers": {                   // mail/calendar only
     "mail": { "provider": "agent-bridge", "available": ["agent-bridge", "macos-local"],
@@ -275,7 +275,7 @@ validation), `app/src/{providers,ingest}.rs` (registry, freshness, writes).
   contacts Google. The sync scheduler only checks freshness (`providers::Routed`): never pushed →
   `setup_needed` ("waiting for the agent's first push"), no push for `STALE_AFTER_HOURS` (6, env
   `DAILY_STALE_HOURS`) → `setup_needed` ("stale: …").
-- **Schema `v1`** (full text and examples in the generated `~/.daily/SETUP.md`):
+- **Schema `v1`** (full text and examples in the generated `~/.nod/SETUP.md`):
   `{schema:"v1", source?, mode?: merge|replace, items:[…], deleted?:[id], window?:{from,to}}`.
   Mail item: `id, thread_id?, from{name?,email}, to?, subject, snippet?, body_text?, date, unread, starred,
   labels, needs_reply?` (default: `unread`, but `false` for automated senders such as `noreply@`,
@@ -312,10 +312,10 @@ Code: `agentlink/src/webhook.rs` (config, secret, signature, request bodies),
 Daily's AI features (reply drafts, Fix, ask) and read/unread sync go to the **user's own agent**; the
 local `claude -p` path only keeps priority/insight badges.
 
-- **Config** (local only, never in the repo or logs): `~/.daily/agent.json`
+- **Config** (local only, never in the repo or logs): `~/.nod/agent.json`
   `{"webhook_url": "https://...", "agent_name"?: "..."}` (strict; https, or http to loopback only).
   Missing = the views show "Connect your agent"; requests wait in the outbox (`not_configured`) and go
-  out as soon as the file appears. `~/.daily/agent-webhook-secret`: 32 random bytes as hex, created on
+  out as soon as the file appears. `~/.nod/agent-webhook-secret`: 32 random bytes as hex, created on
   first delivery, dir 700 / file 600; status says only "present".
 - **Request**: POST, `Content-Type: application/json`,
   `X-Daily-Signature: t=<unix>,v1=hex(HMAC-SHA256(<secret file text>, "<t>.<raw body>"))`.
@@ -423,6 +423,27 @@ accepted until it is set. The host is never in the repo (docs use `https://arc.e
 Stored as `Collection::Arc`, `Snapshot.arc` sorted by due then name, `SyncEvent::ArcUpserted{items, new}`
 and `Removed{feed: arc}`. Arc is optional: it joins setup progress and the checklist only once enabled;
 stale after 26 h.
+
+## Rename Daily -> Nod (v0.5.0): data, socket and CLI compatibility
+
+Code: `core/src/migrate.rs`, `agentlink::setup::{setup_dir, prefer_nod}`, `agentlink::server`
+(`SOCKET_NAME`, `LEGACY_SOCKET_NAME`), `store::data_dir`, `app/src/main.rs`.
+
+- **Migration** (first thing in `main`, app and CLI alike; idempotent and cheap): `~/.daily` -> `~/.nod`
+  and `~/Library/Application Support/Daily` -> `.../Nod`, each by one `rename` (atomic; the webhook
+  secret keeps 0600 and the directory 0700), then the old name becomes a relative symlink to the new one.
+  An old name that is already a symlink is left alone. If both directories exist, entries the new one
+  lacks are moved over one by one, nothing is overwritten, and leftovers stay in `<old>.pre-nod`: the
+  secret, `agent.json` and the outbox are never lost. Stale sockets are dropped. Explicit overrides
+  (`NOD_HOME` / `DAILY_HOME`, `NOD_DATA_DIR` / `DAILY_DATA_DIR`) are used as given and never migrated.
+  The database file keeps its name (`daily.sqlite`, with its WAL). SETUP.md / setup.json are rewritten
+  with the new names by the handshake on start.
+- **Socket**: `~/.nod/nod.sock`; the server links `daily.sock -> nod.sock` next to it, and clients fall
+  back to `daily.sock` when nothing answers on `nod.sock` (a pre-0.5 app still running).
+- **CLI**: the cargo binary is `nod`. In the bundle `Contents/MacOS/daily` links to `nod`; invoked under
+  that name it behaves identically (stdout untouched) and prints one note on stderr. SETUP.md and status
+  hints always name `nod` (`prefer_nod`). Unchanged on purpose: the webhook header
+  `X-Daily-Signature`, `DAILY_*` environment variables, and crate names.
 
 ## macOS permissions (TCC)
 
@@ -639,8 +660,8 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   (`example.com`).
 - Three layers: (1) a gitleaks pre-commit hook (`core.hooksPath`, never `--no-verify`); (2) `scripts/gate.sh`
   runs `gitleaks detect --redact` over the full history; (3) GitHub secret scanning with push protection.
-- Runtime data lives only in `~/Library/Application Support/Daily` (override: `DAILY_DATA_DIR`) and
-  `~/.daily/` (`SETUP.md`, `setup.json`, `daily.sock`; override: `DAILY_HOME`). Nothing is stored inside the repo.
+- Runtime data lives only in `~/Library/Application Support/Nod` (override: `DAILY_DATA_DIR`) and
+  `~/.nod/` (`SETUP.md`, `setup.json`, `daily.sock`; override: `DAILY_HOME`). Nothing is stored inside the repo.
 - Daily never reads `gh` or `claude` credentials; those CLIs handle their own authentication.
 
 ## Gate

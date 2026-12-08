@@ -1,4 +1,4 @@
-//! `daily mcp`: a minimal MCP server over stdio (newline-delimited JSON-RPC 2.0) exposing the
+//! `nod mcp`: a minimal MCP server over stdio (newline-delimited JSON-RPC 2.0) exposing the
 //! control methods as tools. Tool names are the method names with `.` replaced by `_`
 //! (`sources.configure` → `sources_configure`). No network; requests go to the same dispatcher
 //! as the CLI (the running app over the socket, or the store directly).
@@ -71,7 +71,7 @@ pub fn handle_message(msg: &Value, dispatch: &dyn Fn(Request) -> Response) -> Op
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": "daily", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "Local control of the Daily macOS app. Start with `status`; follow `next_steps`. macOS permission prompts must be clicked by the user.",
+                    "instructions": "Local control of the Nod macOS app. Start with `status`; follow `next_steps`. macOS permission prompts must be clicked by the user.",
                 }),
             )
         }

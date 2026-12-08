@@ -14,6 +14,7 @@ use std::time::Duration;
 
 pub mod fixtures;
 pub mod matters;
+pub mod migrate;
 pub mod process;
 pub mod rank;
 pub mod text;

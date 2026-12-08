@@ -47,7 +47,7 @@ struct Control {
 }
 
 impl Control {
-    /// `daily update check` with the app running: check right away on this
+    /// `nod update check` with the app running: check right away on this
     /// socket thread and answer with the result (not the last known state).
     /// The pill updates at once; when a newer release exists the update
     /// thread is asked to download and stage it.
