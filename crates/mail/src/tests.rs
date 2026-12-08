@@ -162,7 +162,7 @@ fn finds_newest_envelope_index() {
 }
 
 #[test]
-fn missing_store_is_not_configured() {
+fn missing_store_is_setup_needed() {
     let m = LocalMail {
         home: std::env::temp_dir().join("daily-mail-no-such-home"),
         envelope_index: None,
@@ -170,7 +170,7 @@ fn missing_store_is_not_configured() {
     };
     assert!(matches!(
         m.recent(10),
-        Err(Error::NotConfigured(SourceKind::Mail))
+        Err(Error::SetupNeeded { ref tool, .. }) if tool == "mail"
     ));
 }
 

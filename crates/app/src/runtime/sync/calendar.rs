@@ -8,7 +8,7 @@
 //!
 //! Permission: while Calendar access is undetermined the first run starts the
 //! system prompt in the background and returns `PermissionDenied` (status
-//! `NeedsPermission`); the grant fires a change, which triggers the next run.
+//! `PermissionNeeded`); the grant fires a change, which triggers the next run.
 
 use super::{Ctx, SyncTask};
 use chrono::Duration as Dur;
@@ -169,12 +169,13 @@ mod tests {
             &|_| {},
         )
         .unwrap();
-        assert_eq!(
+        assert!(matches!(
             calendar_state(&store),
-            SourceState::NeedsPermission {
-                permission: Permission::Calendar
+            SourceState::PermissionNeeded {
+                permission: Permission::Calendar,
+                ..
             }
-        );
+        ));
     }
 
     #[test]

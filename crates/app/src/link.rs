@@ -18,6 +18,7 @@ pub fn augment_status(v: &mut Value, sources: &[SourceStatus], setup_complete: b
     let cli = daily_agentlink::current_cli();
     if let Some(o) = v.as_object_mut() {
         o.insert("ready".into(), json!(green == total));
+        o.insert("checklist".into(), json!(checklist(sources)));
         o.insert("progress".into(), json!(format!("{green}/{total}")));
         o.insert(
             "next_steps".into(),
@@ -36,6 +37,28 @@ pub fn augment_status(v: &mut Value, sources: &[SourceStatus], setup_complete: b
             json!(daily_agentlink::tilde(&daily_agentlink::socket_path())),
         );
     }
+}
+
+/// One row per source for the agent and the first-run screen: plain English and Swedish.
+pub fn checklist(sources: &[SourceStatus]) -> Vec<Value> {
+    SourceKind::ALL
+        .iter()
+        .map(|k| {
+            let st = sources.iter().find(|s| s.kind == *k);
+            let enabled = st.is_some_and(|s| s.enabled);
+            let state = st
+                .filter(|s| s.enabled)
+                .map_or(daily_core::SourceState::Off, |s| s.state.clone());
+            json!({
+                "source": k,
+                "enabled": enabled,
+                "green": st.is_some_and(state::is_green),
+                "needs_action": state.needs_action(),
+                "en": if enabled { state.describe_en() } else { "not enabled yet".to_owned() },
+                "sv": if enabled { state.describe_sv() } else { "inte påslagen än".to_owned() },
+            })
+        })
+        .collect()
 }
 
 pub fn permissions_json(sources: &[SourceStatus], app_running: bool) -> Value {
@@ -115,6 +138,8 @@ mod tests {
         assert_eq!(v["progress"], "0/4");
         assert_eq!(v["next_steps"].as_array().unwrap().len(), 5);
         assert_eq!(v["permissions"].as_array().unwrap().len(), 3);
+        assert_eq!(v["checklist"].as_array().unwrap().len(), 4);
+        assert_eq!(v["checklist"][0]["en"], "not enabled yet");
         assert!(v["socket"].as_str().unwrap().ends_with("daily.sock"));
     }
 

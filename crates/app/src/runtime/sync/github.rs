@@ -2,7 +2,7 @@
 //!
 //! One `gh api graphql` call per run (PRs, review requests, assigned issues,
 //! CI state). Unchanged results are not re-written or re-emitted. A missing or
-//! signed-out `gh` fails with `Error::SetupNeeded { tool: "gh" }`, which the
+//! signed-out `gh` fails with `Error::SetupNeeded { tool: "gh", hint }`, which the
 //! scheduler stores as the source's status, so `daily status` shows it to the
 //! agent; the cached PRs and issues stay on screen.
 
@@ -93,7 +93,10 @@ mod tests {
     }
 
     fn signed_out() -> Result<Vec<u8>> {
-        Err(Error::SetupNeeded { tool: "gh".into() })
+        Err(Error::SetupNeeded {
+            tool: "gh".into(),
+            hint: "gh is not signed in: the user runs `gh auth login`".into(),
+        })
     }
 
     fn fake(reply: fn() -> Result<Vec<u8>>) -> (Vec<Box<dyn SyncTask>>, Arc<AtomicUsize>) {
@@ -170,8 +173,9 @@ mod tests {
         let (mut tasks, _) = fake(signed_out);
         run_pass(&mut store, &mut tasks, SyncRequest::All, &|_| {}).unwrap();
         match status(&store).state {
-            SourceState::Error { message } => {
-                assert!(message.contains("setup needed: gh"), "{message}")
+            SourceState::SetupNeeded { tool, hint } => {
+                assert_eq!(tool, "gh");
+                assert!(hint.contains("gh auth login"), "{hint}")
             }
             other => panic!("unexpected state {other:?}"),
         }

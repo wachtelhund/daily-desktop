@@ -47,7 +47,10 @@ impl GhRunner for ProcessRunner {
 /// "... please run: gh auth login".
 pub fn classify(e: Error) -> Error {
     match e {
-        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => setup_needed(),
+        Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound => Error::SetupNeeded {
+            tool: "gh".into(),
+            hint: "gh is not installed: install the GitHub CLI (brew install gh)".into(),
+        },
         Error::Command(msg) if is_auth_failure(&msg) => setup_needed(),
         other => other,
     }
@@ -61,7 +64,10 @@ fn is_auth_failure(msg: &str) -> bool {
 }
 
 pub(crate) fn setup_needed() -> Error {
-    Error::SetupNeeded { tool: "gh".into() }
+    Error::SetupNeeded {
+        tool: "gh".into(),
+        hint: "gh is not signed in: the user runs `gh auth login`".into(),
+    }
 }
 
 #[cfg(test)]
@@ -75,7 +81,7 @@ mod tests {
             timeout: Duration::from_secs(1),
         };
         let e = r.run(&["--version"]).unwrap_err();
-        assert!(matches!(e, Error::SetupNeeded { ref tool } if tool == "gh"));
+        assert!(matches!(e, Error::SetupNeeded { ref tool, .. } if tool == "gh"));
     }
 
     #[test]

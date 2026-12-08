@@ -10,7 +10,7 @@
 //!    incremental batches);
 //! 3. then `ctx.emit(SyncEvent::…)` so the UI patches its snapshot;
 //! 4. return the item count. Errors become the source's status
-//!    (`Error` / `NeedsPermission`); cached data stays on screen.
+//!    (`Error` / `PermissionNeeded` / `SetupNeeded`); cached data stays on screen.
 
 mod ai;
 mod calendar;
@@ -62,14 +62,14 @@ pub fn tasks(fixtures: bool, changes: Option<&Changes>) -> Vec<Box<dyn SyncTask>
 }
 
 fn state_for(e: &Error) -> SourceState {
-    match e {
-        Error::PermissionDenied { permission, .. } => SourceState::NeedsPermission {
-            permission: *permission,
-        },
-        other => SourceState::Error {
-            message: other.to_string(),
-        },
+    let mut s = SourceState::from_error(e);
+    // Stored and printed: never keep an absolute home path in it.
+    if let SourceState::PermissionNeeded { binary, .. } = &mut s
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        *binary = binary.replace(&*home.to_string_lossy(), "~");
     }
+    s
 }
 
 /// Run one task if its source is enabled; persist and emit its status.

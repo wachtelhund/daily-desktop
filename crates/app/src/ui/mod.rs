@@ -1,0 +1,1256 @@
+//! The window. State is a [`Snapshot`] loaded synchronously from the store in
+//! `boot` (so the first frame already shows cached data), then patched by
+//! [`Bus`] messages streamed from background threads. No spinners; no IO here:
+//! mail bodies, AI tasks and links run as one-shot jobs (`crate::jobs`).
+//!
+//! Per-frame work is kept small: everything a list shows is pre-formatted in
+//! [`derived::Derived`] when data changes, list messages carry `u32` indices
+//! (no string clones per row), and the mail list is virtualised.
+
+mod ai_sheet;
+mod bench;
+mod calendar;
+mod derived;
+mod first_run;
+mod github;
+mod keys;
+mod mail;
+mod overview;
+mod palette;
+mod widgets;
+
+use crate::jobs;
+use crate::runtime::{self, Bus, Handles, SyncRequest};
+use crate::startup;
+use crate::theme::{self, color, size, space};
+use crate::vlist;
+use chrono::{DateTime, Local, NaiveDate};
+use daily_agentlink::UpdateAction;
+use daily_core::{AiAction, ItemRef, Snapshot, SyncEvent};
+use daily_updater::UpdateState;
+use derived::{Derived, MailFilter, Target};
+use iced::widget::{Column, button, column, container, mouse_area, opaque, row, stack, text};
+use iced::widget::{operation, text_editor};
+use iced::{Alignment, Element, Length, Subscription, Task, keyboard};
+use std::time::{Duration, Instant};
+use widgets::{mono, muted};
+
+/// How often the clock ticks (now line, relative times, day change).
+const CLOCK_TICK: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Overview,
+    Mail,
+    Calendar,
+    Github,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Overview, Page::Mail, Page::Calendar, Page::Github];
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Overview => "Översikt",
+            Page::Mail => "Mejl",
+            Page::Calendar => "Kalender",
+            Page::Github => "GitHub",
+        }
+    }
+
+    fn shortcut(self) -> &'static str {
+        match self {
+            Page::Overview => "g o",
+            Page::Mail => "g m",
+            Page::Calendar => "g k",
+            Page::Github => "g p",
+        }
+    }
+}
+
+/// A lightweight, `Copy` reference to an item by its index in the snapshot.
+/// Messages carry these (never cloned ids), so rows allocate nothing per frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sel {
+    Mail(u32),
+    Event(u32),
+    Pr(u32),
+    Issue(u32),
+}
+
+#[derive(Debug)]
+enum Modal {
+    Palette,
+    Help,
+    Ai(Box<ai_sheet::Sheet>),
+}
+
+pub struct App {
+    snap: Snapshot,
+    derived: Derived,
+    now: DateTime<Local>,
+    page: Page,
+    /// First-run state (link agent's extension point).
+    first_run: first_run::State,
+    update: UpdateState,
+    load_error: Option<String>,
+    /// Set once the first frame has been drawn (stops the frame probe).
+    drawn: bool,
+    handles: Handles,
+    shortcuts: keys::Shortcuts,
+    modal: Option<Modal>,
+    /// One-line feedback in the rail ("Kopierat", "Synkar …").
+    notice: Option<&'static str>,
+
+    // Mail
+    mail_filter: MailFilter,
+    sel_mail: Option<String>,
+    mail_scroll: vlist::Scroll,
+    /// `--bench-scroll` state.
+    scroll_bench: Option<bench::ScrollBench>,
+    mail_body: Option<(String, Result<String, String>)>,
+    draft: text_editor::Content,
+    draft_for: Option<String>,
+
+    // Calendar
+    week_start: NaiveDate,
+    sel_event: Option<String>,
+
+    // GitHub
+    sel_gh: Option<ItemRef>,
+
+    // Palette
+    query: String,
+    results: Vec<u32>,
+    palette_sel: usize,
+
+    ai_seq: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    // First run (owned by agentlink; see first_run.rs).
+    ConnectAgent,
+    Handshake(first_run::HandshakeResult),
+    OpenAgent(daily_agentlink::AgentTarget),
+    AgentOpened(
+        daily_agentlink::AgentTarget,
+        Result<daily_agentlink::AgentOpened, String>,
+    ),
+
+    Navigate(Page),
+    Bus(Bus),
+    Tick,
+    Key(keys::Press),
+    Restart,
+    /// First redraw after boot (frame probe).
+    Drawn,
+
+    Select(Sel),
+    /// Go to the item's page and select it.
+    Show(Sel),
+    Open(Sel),
+    CopyLink(Sel),
+    BriefOpen(usize),
+
+    MailFilter(MailFilter),
+    MailScrolled(vlist::Scroll),
+    /// Full mail list for the Mail page, paged from the store off the UI thread.
+    MailLoaded(Result<Vec<daily_core::MailItem>, String>),
+    /// A frame was drawn while `--bench-scroll` runs.
+    BenchFrame(Instant),
+    MailBody(String, Result<String, String>),
+    DraftEdit(text_editor::Action),
+    CopyDraft,
+
+    WeekShift(i32),
+    WeekToday,
+    OpenVideo(u32),
+
+    PaletteOpen,
+    PaletteQuery(String),
+    PaletteRun(usize),
+    PaletteSubmit,
+    HelpOpen,
+    CloseModal,
+
+    AiFor(Sel),
+    AiPick(AiAction),
+    AiExtra(text_editor::Action),
+    AiSubmit,
+    AiDone(u64, Result<jobs::AiOutcome, String>),
+    AiCopy,
+}
+
+pub fn run() -> iced::Result {
+    startup::mark("ui::run");
+    // Fonts + snapshot load in parallel with window and GPU setup.
+    startup::prewarm();
+    let mut app = iced::application(boot, update, view)
+        .title("Daily")
+        .theme(|_: &App| theme::theme())
+        .subscription(subscription)
+        .default_font(theme::SANS)
+        .window_size((1280.0, 820.0))
+        // MSAA only affects canvas/mesh widgets (none used); skipping it saves a pipeline at startup.
+        .antialiasing(false);
+    for f in theme::FONT_FILES {
+        app = app.font(f);
+    }
+    startup::mark("iced run");
+    app.run()
+}
+
+fn boot() -> (App, Task<Message>) {
+    startup::mark("boot");
+    // The snapshot was read on a helper thread since `main`; join it so the
+    // first frame already shows cached data.
+    let (snap, load_error) = match startup::take_snapshot() {
+        Ok(s) => (s, None),
+        Err(e) => (Snapshot::default(), Some(e)),
+    };
+    // Spawns threads only; they idle until the first frame.
+    let handles = runtime::start();
+    let app = App::new(snap, load_error, handles);
+    startup::mark("boot done");
+    (app, Task::none())
+}
+
+impl App {
+    fn new(snap: Snapshot, load_error: Option<String>, handles: Handles) -> Self {
+        let now = Local::now();
+        let week_start = derived::monday_of(now.date_naive());
+        let derived = Derived::build(&snap, now, week_start);
+        let first_run = first_run::State::new(snap.setup_complete);
+        Self {
+            snap,
+            derived,
+            now,
+            page: Page::Overview,
+            first_run,
+            update: UpdateState::Idle,
+            load_error,
+            drawn: false,
+            handles,
+            shortcuts: keys::Shortcuts::default(),
+            modal: None,
+            notice: None,
+            mail_filter: MailFilter::default(),
+            sel_mail: None,
+            mail_scroll: vlist::Scroll::default(),
+            scroll_bench: None,
+            mail_body: None,
+            draft: text_editor::Content::new(),
+            draft_for: None,
+            week_start,
+            sel_event: None,
+            sel_gh: None,
+            query: String::new(),
+            results: Vec::new(),
+            palette_sel: 0,
+            ai_seq: 0,
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.derived = Derived::build(&self.snap, self.now, self.week_start);
+    }
+
+    fn item_ref(&self, s: Sel) -> Option<ItemRef> {
+        Some(match s {
+            Sel::Mail(i) => ItemRef::Mail(self.snap.mail.get(i as usize)?.id.clone()),
+            Sel::Event(i) => ItemRef::Event(self.snap.events.get(i as usize)?.id.clone()),
+            Sel::Pr(i) => ItemRef::PullRequest(self.snap.pull_requests.get(i as usize)?.id.clone()),
+            Sel::Issue(i) => ItemRef::Issue(self.snap.issues.get(i as usize)?.id.clone()),
+        })
+    }
+
+    fn resolve(&self, r: &ItemRef) -> Option<Sel> {
+        fn pos<T>(v: &[T], id: &str, key: impl Fn(&T) -> &str) -> Option<u32> {
+            v.iter().position(|x| key(x) == id).map(|i| i as u32)
+        }
+        let s = &self.snap;
+        Some(match r {
+            ItemRef::Mail(id) => Sel::Mail(pos(&s.mail, id, |x| &x.id)?),
+            ItemRef::Event(id) => Sel::Event(pos(&s.events, id, |x| &x.id)?),
+            ItemRef::PullRequest(id) => Sel::Pr(pos(&s.pull_requests, id, |x| &x.id)?),
+            ItemRef::Issue(id) => Sel::Issue(pos(&s.issues, id, |x| &x.id)?),
+        })
+    }
+
+    fn url(&self, s: Sel) -> Option<&str> {
+        match s {
+            Sel::Pr(i) => self
+                .snap
+                .pull_requests
+                .get(i as usize)
+                .map(|p| p.url.as_str()),
+            Sel::Issue(i) => self.snap.issues.get(i as usize).map(|p| p.url.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The selection on the current page, if any.
+    fn current_sel(&self) -> Option<Sel> {
+        match self.page {
+            Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
+            Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
+            Page::Github => self.resolve(self.sel_gh.as_ref()?),
+            Page::Overview => self
+                .derived
+                .mail_list(MailFilter::Important)
+                .first()
+                .map(|&i| Sel::Mail(i)),
+        }
+    }
+
+    fn select(&mut self, s: Sel) -> Task<Message> {
+        match s {
+            Sel::Mail(i) => {
+                let Some(m) = self.snap.mail.get(i as usize) else {
+                    return Task::none();
+                };
+                if self.sel_mail.as_deref() == Some(m.id.as_str()) {
+                    return Task::none();
+                }
+                let id = m.id.clone();
+                self.sel_mail = Some(id.clone());
+                // Draft editor: the AI draft for this mail, if any.
+                let draft = self.derived.mail[i as usize]
+                    .insight
+                    .and_then(|x| self.snap.insights[x as usize].draft.as_deref())
+                    .unwrap_or("");
+                self.draft = text_editor::Content::with_text(draft);
+                self.draft_for = Some(id.clone());
+                self.mail_body = None;
+                let scroll = self.mail_scroll_offset_to_show(i);
+                let fetch = Task::perform(jobs::mail_body(id.clone()), move |r| {
+                    Message::MailBody(id.clone(), r)
+                });
+                Task::batch([scroll, fetch])
+            }
+            Sel::Event(i) => {
+                if let Some(e) = self.snap.events.get(i as usize) {
+                    self.sel_event = Some(e.id.clone());
+                    let wk = derived::monday_of(e.start.with_timezone(&Local).date_naive());
+                    if wk != self.week_start {
+                        self.week_start = wk;
+                        self.rebuild();
+                    }
+                }
+                Task::none()
+            }
+            Sel::Pr(_) | Sel::Issue(_) => {
+                self.sel_gh = self.item_ref(s);
+                Task::none()
+            }
+        }
+    }
+
+    fn mail_scroll_offset_to_show(&self, idx: u32) -> Task<Message> {
+        let list = self.derived.mail_list(self.mail_filter);
+        match list.iter().position(|&i| i == idx) {
+            Some(pos) => match mail::offset_to_show(self.mail_scroll, pos) {
+                Some(y) => operation::scroll_to(
+                    mail::LIST_ID,
+                    operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(y),
+                    },
+                ),
+                None => Task::none(),
+            },
+            None => Task::none(),
+        }
+    }
+
+    /// `j` / `k` on the current page.
+    fn step(&mut self, delta: i32) -> Task<Message> {
+        let order: Vec<Sel> = match self.page {
+            Page::Mail | Page::Overview => self
+                .derived
+                .mail_list(self.mail_filter)
+                .iter()
+                .map(|&i| Sel::Mail(i))
+                .collect(),
+            Page::Calendar => calendar::order(&self.derived.week, &self.snap.events),
+            Page::Github => github::order(&self.derived),
+        };
+        if order.is_empty() {
+            return Task::none();
+        }
+        if self.page == Page::Overview {
+            self.page = Page::Mail;
+        }
+        let cur = self
+            .current_sel()
+            .filter(|_| self.page != Page::Overview)
+            .and_then(|c| order.iter().position(|&x| x == c));
+        let next = match cur {
+            None => 0,
+            Some(p) => (p as i64 + i64::from(delta)).clamp(0, order.len() as i64 - 1) as usize,
+        };
+        self.select(order[next])
+    }
+
+    fn open_palette(&mut self) -> Task<Message> {
+        self.modal = Some(Modal::Palette);
+        self.query.clear();
+        self.results = self.derived.search("");
+        self.palette_sel = 0;
+        operation::focus(palette::INPUT_ID)
+    }
+
+    fn open_ai(&mut self, s: Sel) -> Task<Message> {
+        match ai_sheet::Sheet::new(self, s) {
+            Some(sheet) => {
+                self.modal = Some(Modal::Ai(Box::new(sheet)));
+                operation::focus(ai_sheet::EXTRA_ID)
+            }
+            None => Task::none(),
+        }
+    }
+
+    fn run_target(&mut self, t: Target) -> Task<Message> {
+        self.modal = None;
+        match t {
+            Target::Page(p) => {
+                self.page = p;
+                Task::none()
+            }
+            Target::Refresh => self.refresh(),
+            Target::Help => {
+                self.modal = Some(Modal::Help);
+                Task::none()
+            }
+            Target::Mail(i) => {
+                self.page = Page::Mail;
+                if !self.derived.mail_list(self.mail_filter).contains(&i) {
+                    self.mail_filter = MailFilter::All;
+                }
+                self.select(Sel::Mail(i))
+            }
+            Target::Event(i) => {
+                self.page = Page::Calendar;
+                self.select(Sel::Event(i))
+            }
+            Target::Pr(i) => {
+                self.page = Page::Github;
+                self.select(Sel::Pr(i))
+            }
+            Target::Issue(i) => {
+                self.page = Page::Github;
+                self.select(Sel::Issue(i))
+            }
+        }
+    }
+
+    fn refresh(&mut self) -> Task<Message> {
+        let _ = self.handles.sync.send(SyncRequest::All);
+        self.notice = Some("Synkar källorna …");
+        Task::none()
+    }
+
+    fn copy(&mut self, s: String) -> Task<Message> {
+        self.notice = Some("Kopierat");
+        iced::clipboard::write(s)
+    }
+
+    fn on_key(&mut self, p: keys::Press) -> Task<Message> {
+        use keys::{Action as A, Go};
+        if self.first_run.is_first_run() {
+            return Task::none();
+        }
+        let Some(action) = self
+            .shortcuts
+            .handle(p, Instant::now(), self.modal.is_some())
+        else {
+            return Task::none();
+        };
+        let palette = matches!(self.modal, Some(Modal::Palette));
+        match action {
+            A::Go(g) => {
+                self.page = match g {
+                    Go::Overview => Page::Overview,
+                    Go::Mail => Page::Mail,
+                    Go::Calendar => Page::Calendar,
+                    Go::Github => Page::Github,
+                };
+                Task::none()
+            }
+            A::Palette if palette => {
+                self.modal = None;
+                Task::none()
+            }
+            A::Palette => self.open_palette(),
+            A::Help => {
+                self.modal = Some(Modal::Help);
+                Task::none()
+            }
+            A::Refresh => self.refresh(),
+            A::Close => {
+                self.modal = None;
+                Task::none()
+            }
+            A::Up | A::Down if palette => {
+                let n = self.results.len().min(theme::layout::PALETTE_ROWS);
+                if n > 0 {
+                    self.palette_sel = if action == A::Down {
+                        (self.palette_sel + 1) % n
+                    } else {
+                        (self.palette_sel + n - 1) % n
+                    };
+                }
+                Task::none()
+            }
+            A::Up | A::Down => Task::none(),
+            A::CommandEnter => match &self.modal {
+                Some(Modal::Palette) => {
+                    let t = self.palette_target(self.palette_sel);
+                    let sel = match t {
+                        Some(Target::Pr(i)) => Some(Sel::Pr(i)),
+                        Some(Target::Issue(i)) => Some(Sel::Issue(i)),
+                        _ => None,
+                    };
+                    match sel.and_then(|s| self.url(s)).map(str::to_owned) {
+                        Some(u) => {
+                            self.modal = None;
+                            self.copy(u)
+                        }
+                        None => Task::none(),
+                    }
+                }
+                Some(Modal::Ai(_)) => self.update(Message::AiSubmit),
+                _ => Task::none(),
+            },
+            A::Open => match self.current_sel() {
+                Some(s @ (Sel::Pr(_) | Sel::Issue(_))) if self.page == Page::Github => {
+                    self.update(Message::Open(s))
+                }
+                Some(s @ Sel::Mail(_)) if self.page == Page::Overview => {
+                    self.page = Page::Mail;
+                    self.select(s)
+                }
+                _ => Task::none(),
+            },
+            A::Next => self.step(1),
+            A::Prev => self.step(-1),
+            A::Ai => match self.current_sel() {
+                Some(s) => self.open_ai(s),
+                None => Task::none(),
+            },
+            A::PrevWeek | A::NextWeek if self.page == Page::Calendar => {
+                self.update(Message::WeekShift(if action == A::NextWeek {
+                    1
+                } else {
+                    -1
+                }))
+            }
+            A::PrevWeek | A::NextWeek => Task::none(),
+        }
+    }
+
+    fn palette_target(&self, pos: usize) -> Option<Target> {
+        let &i = self.results.get(pos)?;
+        Some(self.derived.palette.get(i as usize)?.target)
+    }
+
+    fn update(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            m @ (Message::ConnectAgent
+            | Message::Handshake(_)
+            | Message::OpenAgent(_)
+            | Message::AgentOpened(..)) => return self.first_run.update(m),
+            Message::Navigate(p) => self.page = p,
+            Message::Bus(Bus::Sync(e)) => {
+                if let SyncEvent::SetupChanged { complete } = e {
+                    self.first_run.on_setup_changed(complete);
+                }
+                let mail_changed = matches!(e, SyncEvent::Mail(_));
+                if matches!(e, SyncEvent::SourceStatus(_)) {
+                    self.notice = None;
+                }
+                self.snap.apply(e);
+                self.rebuild();
+                if mail_changed && self.page == Page::Mail {
+                    // The bus carries the bounded snapshot list; reload the full one.
+                    return load_mail();
+                }
+            }
+            Message::Bus(Bus::Update(s)) => self.update = s,
+            Message::Bus(Bus::AgentContact) => self.first_run.on_agent_contact(),
+            Message::Drawn => {
+                self.drawn = true;
+                startup::first_frame();
+                if startup::bench() {
+                    println!("{}", startup::bench_line());
+                    return iced::exit();
+                }
+                if startup::bench_scroll() {
+                    self.page = Page::Mail;
+                    return load_mail();
+                }
+            }
+            Message::Tick => {
+                let was_current = self.week_start == derived::monday_of(self.now.date_naive());
+                self.now = Local::now();
+                if was_current {
+                    self.week_start = derived::monday_of(self.now.date_naive());
+                }
+                self.notice = None;
+                self.rebuild();
+            }
+            Message::Key(p) => return self.on_key(p),
+            Message::Restart => {
+                // Install + relaunch is the updater's job (owner: daily-update).
+                let _ = self.handles.update.send(UpdateAction::Install);
+            }
+
+            Message::Select(s) => return self.select(s),
+            Message::Show(s) => {
+                return self.run_target(match s {
+                    Sel::Mail(i) => Target::Mail(i),
+                    Sel::Event(i) => Target::Event(i),
+                    Sel::Pr(i) => Target::Pr(i),
+                    Sel::Issue(i) => Target::Issue(i),
+                });
+            }
+            Message::Open(s) => {
+                if let Some(u) = self.url(s) {
+                    jobs::open_url(u);
+                }
+            }
+            Message::CopyLink(s) => {
+                if let Some(u) = self.url(s).map(str::to_owned) {
+                    return self.copy(u);
+                }
+            }
+            Message::BriefOpen(i) => {
+                let item = self
+                    .snap
+                    .brief
+                    .as_ref()
+                    .and_then(|b| b.priorities.get(i))
+                    .and_then(|p| p.item.clone());
+                if let Some(s) = item.and_then(|r| self.resolve(&r)) {
+                    return self.update(Message::Show(s));
+                }
+            }
+
+            Message::MailFilter(f) => {
+                self.mail_filter = f;
+                self.mail_scroll = vlist::Scroll {
+                    offset_y: 0.0,
+                    ..self.mail_scroll
+                };
+                return operation::scroll_to(
+                    mail::LIST_ID,
+                    operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(0.0),
+                    },
+                );
+            }
+            Message::MailScrolled(s) => self.mail_scroll = s,
+            Message::MailLoaded(Ok(v)) => {
+                // The full list replaces the snapshot's bounded one; derived is
+                // rebuilt once here, never per frame.
+                self.snap.mail = v;
+                self.rebuild();
+                if startup::bench_scroll() && self.scroll_bench.is_none() {
+                    self.scroll_bench = Some(bench::ScrollBench::default());
+                }
+            }
+            Message::MailLoaded(Err(e)) => self.load_error = Some(e),
+            Message::BenchFrame(t) => return bench::frame(self, t),
+            Message::MailBody(id, r) => {
+                if self.sel_mail.as_deref() == Some(id.as_str()) {
+                    self.mail_body = Some((id, r));
+                }
+            }
+            Message::DraftEdit(a) => self.draft.perform(a),
+            Message::CopyDraft => {
+                let t = self.draft.text();
+                if !t.trim().is_empty() {
+                    return self.copy(t);
+                }
+            }
+
+            Message::WeekShift(d) => {
+                self.week_start += chrono::Duration::weeks(i64::from(d));
+                self.rebuild();
+            }
+            Message::WeekToday => {
+                self.week_start = derived::monday_of(self.now.date_naive());
+                self.rebuild();
+            }
+            Message::OpenVideo(i) => {
+                if let Some(u) = self
+                    .snap
+                    .events
+                    .get(i as usize)
+                    .and_then(|e| e.video_url.as_deref())
+                {
+                    jobs::open_url(u);
+                }
+            }
+
+            Message::PaletteOpen => return self.open_palette(),
+            Message::PaletteQuery(q) => {
+                self.results = self.derived.search(&q);
+                self.query = q;
+                self.palette_sel = 0;
+            }
+            Message::PaletteRun(pos) => {
+                if let Some(t) = self.palette_target(pos) {
+                    return self.run_target(t);
+                }
+            }
+            Message::PaletteSubmit => return self.update(Message::PaletteRun(self.palette_sel)),
+            Message::HelpOpen => self.modal = Some(Modal::Help),
+            Message::CloseModal => self.modal = None,
+
+            Message::AiFor(s) => return self.open_ai(s),
+            Message::AiPick(a) => {
+                if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                    sheet.action = a;
+                }
+            }
+            Message::AiExtra(a) => {
+                if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                    sheet.extra.perform(a);
+                }
+            }
+            Message::AiSubmit => {
+                self.ai_seq += 1;
+                let seq = self.ai_seq;
+                if let Some(Modal::Ai(sheet)) = &mut self.modal
+                    && let Some(job) = sheet.submit(seq)
+                {
+                    return Task::perform(jobs::ai(job), move |r| Message::AiDone(seq, r));
+                }
+            }
+            Message::AiDone(seq, r) => {
+                if let Ok(out) = &r
+                    && let Some(ins) = &out.insight
+                {
+                    let ItemRef::Mail(id) = &ins.item else {
+                        unreachable!("drafts are saved on mail insights only")
+                    };
+                    if self.draft_for.as_deref() == Some(id.as_str()) {
+                        self.draft = text_editor::Content::with_text(&out.text);
+                    }
+                    self.snap.apply(SyncEvent::Insights(vec![ins.clone()]));
+                    self.rebuild();
+                }
+                if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                    sheet.finish(seq, r);
+                }
+            }
+            Message::AiCopy => {
+                if let Some(Modal::Ai(sheet)) = &self.modal
+                    && let Some(t) = sheet.result_text()
+                {
+                    let t = t.to_owned();
+                    return self.copy(t);
+                }
+            }
+        }
+        Task::none()
+    }
+}
+
+/// Most mail the Mail page holds in memory (paged from the store).
+const MAIL_PAGE_MAX: usize = 20_000;
+
+fn load_mail() -> Task<Message> {
+    Task::perform(
+        async {
+            daily_store::Store::open(&daily_store::default_path())
+                .and_then(|s| s.mail_page(None, MAIL_PAGE_MAX))
+                .map_err(|e| e.to_string())
+        },
+        Message::MailLoaded,
+    )
+}
+
+fn update(app: &mut App, msg: Message) -> Task<Message> {
+    // Idle tracking for the opt-in auto-restart into a staged update.
+    if !matches!(
+        msg,
+        Message::Bus(_)
+            | Message::Tick
+            | Message::Drawn
+            | Message::BenchFrame(_)
+            | Message::Handshake(_)
+            | Message::AgentOpened(..)
+            | Message::MailLoaded(_)
+            | Message::MailBody(..)
+    ) {
+        runtime::update::note_user_input();
+    }
+    let before = app.page;
+    let task = app.update(msg);
+    if app.page == Page::Mail && before != Page::Mail {
+        // Entering the Mail page (click, shortcut, palette): load every cached mail.
+        return Task::batch([task, load_mail()]);
+    }
+    task
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions: bus (live data), clock, keyboard
+// ---------------------------------------------------------------------------
+
+fn subscription(app: &App) -> Subscription<Message> {
+    let base = [
+        Subscription::run(bus_stream),
+        Subscription::run(clock_stream),
+        iced::event::listen_with(on_event),
+    ];
+    if app.scroll_bench.is_some() {
+        Subscription::batch(
+            base.into_iter()
+                .chain([iced::window::frames().map(Message::BenchFrame)]),
+        )
+    } else if app.drawn {
+        Subscription::batch(base)
+    } else {
+        // Probe for the first redraw; dropped right after so it costs nothing later.
+        Subscription::batch(
+            base.into_iter()
+                .chain([iced::window::frames().map(|_| Message::Drawn)]),
+        )
+    }
+}
+
+fn on_event(e: iced::Event, status: iced::event::Status, _: iced::window::Id) -> Option<Message> {
+    use keyboard::key::Named;
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        modified_key,
+        modifiers,
+        repeat,
+        ..
+    }) = e
+    else {
+        return None;
+    };
+    let key = match modified_key.as_ref() {
+        keyboard::Key::Named(Named::Escape) => keys::K::Escape,
+        keyboard::Key::Named(Named::ArrowUp) => keys::K::Up,
+        keyboard::Key::Named(Named::ArrowDown) => keys::K::Down,
+        keyboard::Key::Named(Named::Enter) => keys::K::Enter,
+        keyboard::Key::Character(c) => {
+            let mut it = c.chars();
+            match (it.next(), it.next()) {
+                (Some(ch), None) => keys::K::Char(ch.to_lowercase().next().unwrap_or(ch)),
+                _ => keys::K::Other,
+            }
+        }
+        _ => keys::K::Other,
+    };
+    if key == keys::K::Other {
+        return None;
+    }
+    Some(Message::Key(keys::Press {
+        key,
+        command: modifiers.command(),
+        other_modifier: modifiers.alt() || (modifiers.control() && !modifiers.command()),
+        captured: status == iced::event::Status::Captured,
+        repeat,
+    }))
+}
+
+fn bus_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(
+        256,
+        async |mut out: iced::futures::channel::mpsc::Sender<Message>| {
+            if let Some(rx) = runtime::take_bus() {
+                let (tx, mut arx) = iced::futures::channel::mpsc::unbounded::<Bus>();
+                // Bridge the std channel to async on a dedicated thread.
+                let _ = std::thread::Builder::new()
+                    .name("daily-bus".into())
+                    .spawn(move || {
+                        while let Ok(m) = rx.recv() {
+                            if tx.unbounded_send(m).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                use iced::futures::{SinkExt, StreamExt};
+                while let Some(m) = arx.next().await {
+                    if out.send(Message::Bus(m)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            std::future::pending::<()>().await;
+        },
+    )
+}
+
+fn clock_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(
+        4,
+        async |mut out: iced::futures::channel::mpsc::Sender<Message>| {
+            let (tx, mut rx) = iced::futures::channel::mpsc::unbounded::<()>();
+            let _ = std::thread::Builder::new()
+                .name("daily-clock".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(CLOCK_TICK);
+                        if tx.unbounded_send(()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            use iced::futures::{SinkExt, StreamExt};
+            while rx.next().await.is_some() {
+                if out.send(Message::Tick).await.is_err() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// View
+// ---------------------------------------------------------------------------
+
+fn view(app: &App) -> Element<'_, Message> {
+    if !app.drawn {
+        startup::mark("view");
+    }
+    let first = app.first_run.is_first_run();
+    let body = if first {
+        // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
+        first_run::view(&app.first_run, &app.snap)
+    } else {
+        shell(app)
+    };
+    let base = container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::app_bg);
+    let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
+        return base.into();
+    };
+    let (sheet, top) = match modal {
+        Modal::Palette => (palette::view(app), true),
+        Modal::Help => (palette::help(), false),
+        Modal::Ai(s) => (ai_sheet::view(s), false),
+    };
+    let placed = if top {
+        container(opaque(sheet))
+            .center_x(Length::Fill)
+            .padding(iced::Padding::ZERO.top(space::XXL * 3.0))
+    } else {
+        container(opaque(sheet)).center(Length::Fill)
+    };
+    stack![
+        base,
+        opaque(
+            mouse_area(
+                placed
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::backdrop)
+            )
+            .on_press(Message::CloseModal)
+        )
+    ]
+    .into()
+}
+
+fn shell(app: &App) -> Element<'_, Message> {
+    let mut nav = Column::new()
+        .spacing(space::XS)
+        .padding(space::MD)
+        .width(Length::Fixed(space::RAIL));
+    nav = nav.push(
+        container(
+            mono("DAILY")
+                .size(size::TITLE)
+                .font(theme::MONO_BOLD)
+                .color(color::CYAN),
+        )
+        .padding([space::SM, space::MD]),
+    );
+    for p in Page::ALL {
+        nav = nav.push(
+            button(
+                row![
+                    text(p.label()).size(size::BODY),
+                    iced::widget::space::horizontal(),
+                    mono(p.shortcut())
+                        .size(size::CAPTION)
+                        .color(color::TEXT_MUTED)
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([space::SM, space::MD])
+            .style(theme::nav_item(app.page == p))
+            .on_press(Message::Navigate(p)),
+        );
+    }
+    nav = nav.push(iced::widget::space().height(space::MD));
+    nav = nav.push(
+        button(
+            row![
+                text("Sök").size(size::SMALL),
+                iced::widget::space::horizontal(),
+                widgets::keys("⌘ K")
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([space::SM, space::MD])
+        .style(theme::button_ghost)
+        .on_press(Message::PaletteOpen),
+    );
+    nav = nav.push(
+        button(
+            row![
+                text("Kortkommandon").size(size::SMALL),
+                iced::widget::space::horizontal(),
+                widgets::keys("?")
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([space::SM, space::MD])
+        .style(theme::button_ghost)
+        .on_press(Message::HelpOpen),
+    );
+    nav = nav.push(iced::widget::space::vertical());
+    nav = nav.push(rail_footer(app));
+    let rail = container(nav).height(Length::Fill).style(theme::rail);
+
+    let content = match app.page {
+        Page::Overview => overview::view(app),
+        Page::Mail => mail::view(app),
+        Page::Calendar => calendar::view(app),
+        Page::Github => github::view(app),
+    };
+    row![
+        rail,
+        container(content).width(Length::Fill).height(Length::Fill)
+    ]
+    .into()
+}
+
+fn rail_footer(app: &App) -> Element<'_, Message> {
+    let mut col = Column::new().spacing(space::XS);
+    if let Some(n) = app.notice {
+        col = col.push(text(n).size(size::CAPTION).color(color::CYAN));
+    }
+    if let Some(e) = &app.load_error {
+        col = col.push(text(e).size(size::CAPTION).color(color::ORANGE));
+    }
+    for s in &app.snap.sources {
+        let (dot, c) = first_run::state_mark(&s.state);
+        col = col.push(
+            row![
+                mono(dot).size(size::CAPTION).color(c),
+                muted(s.kind.label_sv()),
+                iced::widget::space::horizontal(),
+                mono(s.item_count.to_string())
+                    .size(size::CAPTION)
+                    .color(color::TEXT_MUTED)
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+        );
+        if s.state.needs_action() {
+            col = col.push(
+                text(s.state.describe_sv())
+                    .size(size::CAPTION)
+                    .color(color::ORANGE),
+            );
+        }
+    }
+    if let Some(ind) = update_indicator(app) {
+        col = col.push(ind);
+    }
+    col = col.push(
+        mono(format!("v{}", daily_updater::CURRENT_VERSION))
+            .size(size::CAPTION)
+            .color(color::TEXT_MUTED),
+    );
+    col.into()
+}
+
+/// The small "update ready" indicator (key accent: soft cyan glow).
+fn update_indicator(app: &App) -> Option<Element<'_, Message>> {
+    let (label, version, ready) = match &app.update {
+        UpdateState::Available { version } => ("Ny version", version, false),
+        UpdateState::Downloading { version } => ("Laddar ner", version, false),
+        UpdateState::Ready { version } => ("Uppdatering redo", version, true),
+        _ => return None,
+    };
+    let mut c = column![
+        row![
+            text(label).size(size::CAPTION),
+            mono(format!("v{version}")).size(size::CAPTION)
+        ]
+        .spacing(space::XS)
+    ]
+    .spacing(space::XS);
+    if ready {
+        c = c.push(widgets::ghost("Starta om", Some(Message::Restart)));
+    }
+    Some(
+        container(c)
+            .padding([space::XS, space::MD])
+            .style(theme::indicator)
+            .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daily_core::fixtures;
+    use std::sync::mpsc::channel;
+
+    fn app() -> App {
+        let (sync, _) = channel();
+        let (update, _) = channel();
+        App::new(fixtures::snapshot(), None, Handles { sync, update })
+    }
+
+    #[test]
+    fn sync_event_reaches_snapshot_and_derived() {
+        let mut a = app();
+        let n = a.derived.mail.len();
+        let mut more = fixtures::mail();
+        more.push(daily_core::MailItem {
+            id: "fixture-mail-9".into(),
+            ..more[0].clone()
+        });
+        let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::Mail(more))));
+        assert_eq!(a.derived.mail.len(), n + 1);
+    }
+
+    #[test]
+    fn selecting_mail_loads_its_draft() {
+        let mut a = app();
+        let _ = a.update(Message::Select(Sel::Mail(0)));
+        assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-1"));
+        assert!(a.draft.text().starts_with("Hej Anna"));
+        let _ = a.update(Message::Select(Sel::Mail(1)));
+        assert!(a.draft.text().trim().is_empty());
+    }
+
+    #[test]
+    fn palette_runs_targets() {
+        let mut a = app();
+        let _ = a.update(Message::PaletteOpen);
+        assert!(matches!(a.modal, Some(Modal::Palette)));
+        let _ = a.update(Message::PaletteQuery("kalender".into()));
+        let _ = a.update(Message::PaletteSubmit);
+        assert!(a.modal.is_none());
+        assert_eq!(a.page, Page::Calendar);
+    }
+
+    #[test]
+    fn keyboard_navigation_and_j_k() {
+        let mut a = app();
+        let t = keys::Press {
+            key: keys::K::Char('g'),
+            command: false,
+            other_modifier: false,
+            captured: false,
+            repeat: false,
+        };
+        let _ = a.update(Message::Key(t));
+        let _ = a.update(Message::Key(keys::Press {
+            key: keys::K::Char('m'),
+            ..t
+        }));
+        assert_eq!(a.page, Page::Mail);
+        let _ = a.update(Message::Key(keys::Press {
+            key: keys::K::Char('j'),
+            ..t
+        }));
+        assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-1"));
+        let _ = a.update(Message::Key(keys::Press {
+            key: keys::K::Char('j'),
+            ..t
+        }));
+        assert_eq!(a.sel_mail.as_deref(), Some("fixture-mail-2"));
+        let _ = a.update(Message::Key(keys::Press {
+            key: keys::K::Char('a'),
+            ..t
+        }));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!("AI sheet should open")
+        };
+        assert_eq!(sheet.action, AiAction::DraftReply);
+    }
+
+    #[test]
+    fn ai_draft_result_lands_in_editor() {
+        let mut a = app();
+        let _ = a.update(Message::Select(Sel::Mail(0)));
+        let _ = a.update(Message::AiFor(Sel::Mail(0)));
+        let _ = a.update(Message::AiSubmit);
+        let mut ins = fixtures::insights()[0].clone();
+        ins.draft = Some("Nytt utkast".into());
+        let out = jobs::AiOutcome {
+            text: "Nytt utkast".into(),
+            insight: Some(ins),
+        };
+        let _ = a.update(Message::AiDone(a.ai_seq, Ok(out)));
+        assert_eq!(a.draft.text().trim(), "Nytt utkast");
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.result_text(), Some("Nytt utkast"));
+    }
+
+    #[test]
+    fn view_builds_for_every_page_and_modal() {
+        let mut a = app();
+        for p in Page::ALL {
+            a.page = p;
+            let _ = view(&a);
+        }
+        let _ = a.update(Message::PaletteOpen);
+        let _ = view(&a);
+        a.modal = Some(Modal::Help);
+        let _ = view(&a);
+        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = view(&a);
+        a.modal = None;
+        let _ = view(&a);
+    }
+
+    #[test]
+    fn first_run_is_the_only_screen_until_setup_completes() {
+        let (sync, _) = channel();
+        let (update, _) = channel();
+        let mut snap = fixtures::snapshot();
+        snap.setup_complete = false;
+        let mut a = App::new(snap, None, Handles { sync, update });
+        assert!(a.first_run.is_first_run());
+        // Shortcuts (⌘K, g m …) do nothing before setup.
+        let _ = a.update(Message::Key(keys::Press {
+            key: keys::K::Char('k'),
+            command: true,
+            other_modifier: false,
+            captured: false,
+            repeat: false,
+        }));
+        assert!(a.modal.is_none());
+        let _ = view(&a);
+        let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::SetupChanged {
+            complete: true,
+        })));
+        assert!(!a.first_run.is_first_run());
+        assert!(a.snap.setup_complete);
+    }
+}

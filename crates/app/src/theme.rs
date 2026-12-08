@@ -65,6 +65,37 @@ pub mod color {
     pub const VIOLET: Color = hex(0x8a2bff);
     /// Hot orange: warnings and urgent only.
     pub const ORANGE: Color = hex(0xff7a1a);
+
+    /// Dimmed backdrop behind modal sheets (palette, AI sheet, help).
+    pub const BACKDROP: Color = alpha(BG, 0.72);
+    /// Hour lines in the week grid.
+    pub const GRID: Color = alpha(BORDER, 0.55);
+}
+
+/// Fixed layout metrics (virtualised lists and the week grid rely on them).
+pub mod layout {
+    /// One mail row in the virtualised list (px). Rows are exactly this tall.
+    pub const MAIL_ROW: f32 = 68.0;
+    /// Width of the mail list column.
+    pub const MAIL_LIST: f32 = 380.0;
+    /// One hour in the week grid (px).
+    pub const HOUR: f32 = 48.0;
+    /// Width of the hour labels left of the week grid.
+    pub const HOUR_LABEL: f32 = 48.0;
+    /// Command palette / AI sheet / help widths.
+    pub const PALETTE_W: f32 = 620.0;
+    pub const SHEET_W: f32 = 460.0;
+    pub const HELP_W: f32 = 520.0;
+    /// Detail panel beside the week grid and the GitHub lists.
+    pub const DETAIL_W: f32 = 320.0;
+    /// Rows shown in the palette at most.
+    pub const PALETTE_ROWS: usize = 12;
+    /// Width of the leading time/number column in item rows.
+    pub const LEAD: f32 = 56.0;
+    /// Height of the reply-draft editor.
+    pub const EDITOR_H: f32 = 160.0;
+    /// Height of the AI sheet's "anything to add" editor.
+    pub const EXTRA_H: f32 = 96.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +121,10 @@ pub mod space {
     pub const XXL: f32 = 32.0;
     /// Width of the navigation rail.
     pub const RAIL: f32 = 200.0;
+    /// Width of the first-run setup checklist.
+    pub const CHECKLIST: f32 = 460.0;
+    /// Source-name column in that checklist.
+    pub const CHECKLIST_LABEL: f32 = 90.0;
 }
 
 #[allow(dead_code)]
@@ -322,6 +357,199 @@ pub fn nav_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
             shadow,
             snap: true,
         }
+    }
+}
+
+/// A clickable list row (mail, PRs, palette results). Selected = violet edge +
+/// soft glow (active element); hover = colour change only.
+pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, edge, shadow) = if selected {
+            (
+                color::SURFACE_ACTIVE,
+                color::VIOLET,
+                glow(color::VIOLET, glow::ALPHA),
+            )
+        } else if hovered {
+            (color::SURFACE_HOVER, color::BORDER_HOVER, Shadow::default())
+        } else {
+            (
+                alpha(color::SURFACE, 0.0),
+                alpha(color::BORDER, 0.0),
+                Shadow::default(),
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: color::TEXT,
+            border: border(edge, radius::MD),
+            shadow,
+            snap: true,
+        }
+    }
+}
+
+/// A calendar block in the week grid, tinted by its accent colour.
+pub fn event_block(c: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = if selected || hovered { 0.30 } else { 0.18 };
+        button::Style {
+            background: Some(Background::Color(alpha(c, fill))),
+            text_color: color::TEXT,
+            border: Border {
+                color: if selected { c } else { alpha(c, 0.7) },
+                width: glow::BORDER_WIDTH,
+                radius: radius::SM.into(),
+            },
+            shadow: if selected {
+                glow(c, glow::ALPHA)
+            } else {
+                Shadow::default()
+            },
+            snap: true,
+        }
+    }
+}
+
+/// Segmented filter / tab chip.
+pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, edge, text) = if selected {
+            (alpha(color::CYAN, 0.12), color::CYAN, color::CYAN)
+        } else if hovered {
+            (color::SURFACE_HOVER, color::BORDER_HOVER, color::TEXT)
+        } else {
+            (color::SURFACE, color::BORDER, color::TEXT_MUTED)
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text,
+            border: border(edge, radius::PILL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+/// Keyboard key cap ("⌘", "K", "g").
+pub fn kbd(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BG_RAISED)),
+        border: border(color::BORDER, radius::SM),
+        text_color: Some(color::TEXT_MUTED),
+        ..Default::default()
+    }
+}
+
+/// Dimmed full-window backdrop behind a modal.
+pub fn backdrop(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BACKDROP)),
+        ..Default::default()
+    }
+}
+
+/// A modal sheet (palette, AI sheet, help). Raised surface; the sheet itself is
+/// the active element, so its edge carries the soft magenta glow.
+pub fn sheet(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BG_RAISED)),
+        border: border(alpha(color::MAGENTA, 0.6), radius::LG),
+        shadow: glow(color::MAGENTA, glow::ALPHA),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// Inset panel inside a card (AI insight, reading pane).
+pub fn inset(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BG_RAISED)),
+        border: border(color::BORDER, radius::MD),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// The "now" line in the week grid.
+pub fn now_line(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::CYAN)),
+        shadow: glow(color::CYAN, glow::ALPHA),
+        ..Default::default()
+    }
+}
+
+/// A grid hour line.
+pub fn grid_line(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::GRID)),
+        ..Default::default()
+    }
+}
+
+/// Today's column in the week grid: a faint cyan wash.
+pub fn today_column(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::CYAN, 0.04))),
+        ..Default::default()
+    }
+}
+
+fn field_border(focused: bool, hovered: bool) -> (Border, Color) {
+    let edge = if focused {
+        color::CYAN
+    } else if hovered {
+        color::BORDER_HOVER
+    } else {
+        color::BORDER
+    };
+    (border(edge, radius::MD), alpha(color::VIOLET, 0.45))
+}
+
+/// The palette's search field: borderless, sits inside the sheet.
+pub fn input_bare(
+    _: &Theme,
+    _: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    iced::widget::text_input::Style {
+        background: Background::Color(alpha(color::BG, 0.0)),
+        border: border(alpha(color::BORDER, 0.0), radius::MD),
+        icon: color::TEXT_MUTED,
+        placeholder: color::TEXT_MUTED,
+        value: color::TEXT,
+        selection: alpha(color::VIOLET, 0.45),
+    }
+}
+
+/// Multi-line editors (reply draft, AI extra context).
+pub fn editor(
+    _: &Theme,
+    status: iced::widget::text_editor::Status,
+) -> iced::widget::text_editor::Style {
+    use iced::widget::text_editor::Status as S;
+    let (b, selection) = field_border(
+        matches!(status, S::Focused { .. }),
+        matches!(status, S::Hovered | S::Focused { is_hovered: true }),
+    );
+    iced::widget::text_editor::Style {
+        background: Background::Color(color::BG),
+        border: b,
+        placeholder: color::TEXT_MUTED,
+        value: color::TEXT,
+        selection,
+    }
+}
+
+/// Accent colour for a calendar event by attendance.
+pub fn attendance_color(a: &daily_core::Attendance) -> Color {
+    match a {
+        daily_core::Attendance::NeedsAction => color::MAGENTA,
+        daily_core::Attendance::Tentative | daily_core::Attendance::Declined => color::TEXT_MUTED,
+        daily_core::Attendance::Accepted | daily_core::Attendance::Organizer => color::CYAN,
     }
 }
 

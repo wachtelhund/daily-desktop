@@ -34,9 +34,10 @@ pub enum Error {
         binary: String,
     },
     /// A local tool the source relies on (e.g. `gh`) is missing or not
-    /// signed in. The user's agent has to install or authenticate it.
-    #[error("setup needed: {tool} is missing or not signed in")]
-    SetupNeeded { tool: String },
+    /// signed in, or Mail has no account. The user's agent has to fix it;
+    /// `hint` says how, in one short English sentence.
+    #[error("setup needed: {tool}: {hint}")]
+    SetupNeeded { tool: String, hint: String },
     #[error("timed out after {0:?}")]
     Timeout(Duration),
     #[error("external command failed: {0}")]
@@ -79,6 +80,16 @@ impl SourceKind {
             Self::Calendar => "calendar",
             Self::Github => "github",
             Self::Ai => "ai",
+        }
+    }
+
+    /// English label (first-run screen, CLI).
+    pub fn label_en(self) -> &'static str {
+        match self {
+            Self::Mail => "Mail",
+            Self::Calendar => "Calendar",
+            Self::Github => "GitHub",
+            Self::Ai => "AI",
         }
     }
 
@@ -140,10 +151,92 @@ pub enum SourceState {
     Ok,
     /// Currently syncing in the background.
     Syncing,
-    /// Blocked on a macOS permission.
-    NeedsPermission { permission: Permission },
+    /// Blocked on a macOS permission that `binary` (the app macOS holds
+    /// responsible: `Daily.app`, or the terminal running `daily`) must get.
+    /// Stored statuses from before the rename (`needs_permission`) still load.
+    #[serde(alias = "needs_permission")]
+    PermissionNeeded {
+        permission: Permission,
+        #[serde(default)]
+        binary: String,
+    },
+    /// A local tool or account is missing (`gh` not installed or signed out,
+    /// `claude` missing, Mail without an account). `hint` is the fix.
+    SetupNeeded { tool: String, hint: String },
     /// Last sync failed; cached data is still shown.
     Error { message: String },
+}
+
+impl SourceState {
+    /// The state a failed sync leaves behind.
+    pub fn from_error(e: &Error) -> Self {
+        match e {
+            Error::PermissionDenied { permission, binary } => Self::PermissionNeeded {
+                permission: *permission,
+                binary: binary.clone(),
+            },
+            Error::SetupNeeded { tool, hint } => Self::SetupNeeded {
+                tool: tool.clone(),
+                hint: hint.clone(),
+            },
+            other => Self::Error {
+                message: other.to_string(),
+            },
+        }
+    }
+
+    /// Needs something from the user or their agent (not just a retry).
+    pub fn needs_action(&self) -> bool {
+        matches!(
+            self,
+            Self::PermissionNeeded { .. } | Self::SetupNeeded { .. }
+        )
+    }
+
+    /// One plain English line (`daily status`, agents).
+    pub fn describe_en(&self) -> String {
+        match self {
+            Self::Off => "off".into(),
+            Self::Ok => "ok".into(),
+            Self::Syncing => "syncing".into(),
+            Self::PermissionNeeded { permission, binary } if binary.is_empty() => {
+                format!("needs {permission}")
+            }
+            Self::PermissionNeeded { permission, binary } => {
+                format!("needs {permission} for {binary}")
+            }
+            Self::SetupNeeded { hint, .. } => format!("setup needed: {hint}"),
+            Self::Error { message } => format!("error: {message}"),
+        }
+    }
+
+    /// One plain Swedish line (the UI).
+    pub fn describe_sv(&self) -> String {
+        match self {
+            Self::Off => "av".into(),
+            Self::Ok => "klar".into(),
+            Self::Syncing => "synkar".into(),
+            Self::PermissionNeeded { permission, binary } => {
+                let p = match permission {
+                    Permission::Calendar => "Kalender-åtkomst",
+                    Permission::FullDiskAccess => "Fullständig skivåtkomst",
+                    Permission::Automation => "Automatisering",
+                };
+                if binary.is_empty() {
+                    format!("behöver {p}")
+                } else {
+                    format!("behöver {p} för {binary}")
+                }
+            }
+            Self::SetupNeeded { tool, .. } => match tool.as_str() {
+                "gh" => "gh saknas eller är inte inloggat".into(),
+                "claude" => "claude saknas eller är inte inloggat".into(),
+                "mail" => "Mail har inget konto: öppna Mail och lägg till ett".into(),
+                other => format!("{other} behöver ställas in"),
+            },
+            Self::Error { message } => format!("fel: {message}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +503,47 @@ pub struct AiContext<'a> {
     pub now: Option<Timestamp>,
 }
 
+/// What the user asks for in the "Låt AI fixa" sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiAction {
+    /// "Fixa": take the next step for the item.
+    Fix,
+    /// "Utkast till svar": a reply draft (mail).
+    DraftReply,
+    /// "Sammanfatta".
+    Summarize,
+    /// "Granska": review (pull requests).
+    Review,
+}
+
+impl AiAction {
+    pub const ALL: [AiAction; 4] = [Self::Fix, Self::DraftReply, Self::Summarize, Self::Review];
+
+    /// Swedish label for the UI.
+    pub fn label_sv(self) -> &'static str {
+        match self {
+            Self::Fix => "Fixa",
+            Self::DraftReply => "Utkast till svar",
+            Self::Summarize => "Sammanfatta",
+            Self::Review => "Granska",
+        }
+    }
+}
+
+/// One "Låt AI fixa" request: the item, what to do, and the user's extra words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiTask {
+    pub item: ItemRef,
+    pub action: AiAction,
+    /// Item title (mail subject, event title, PR title).
+    pub title: String,
+    /// Plain-text context the UI already has (sender, snippet or body, repo, times).
+    pub context: String,
+    /// Optional instructions from the user ("ton, deadline …").
+    pub extra: String,
+}
+
 /// Implemented in `crates/ai` (`ClaudeCli`, `FixtureAi`). Every call must be
 /// bounded by a timeout and must never block the UI thread.
 pub trait AiEngine: Send + Sync {
@@ -419,6 +553,14 @@ pub trait AiEngine: Send + Sync {
     fn draft_reply(&self, mail: &MailItem, body: &str) -> Result<String>;
     /// The overview brief for today.
     fn brief(&self, ctx: &AiContext<'_>) -> Result<Brief>;
+    /// "Låt AI fixa": free-form help with one item; returns Swedish plain text.
+    /// Engines that do not support it yet keep this default.
+    fn assist(&self, task: &AiTask) -> Result<String> {
+        Err(Error::Command(format!(
+            "AI action not supported yet: {:?}",
+            task.action
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -451,6 +593,76 @@ mod tests {
         s.apply(SyncEvent::Insights(ins.clone()));
         assert_eq!(s.insights.len(), ins.len());
         assert!(s.insight_for(&ins[0].item).is_some());
+    }
+
+    #[test]
+    fn assist_defaults_to_unsupported() {
+        struct Bare;
+        impl AiEngine for Bare {
+            fn prioritize(&self, _: &[MailItem]) -> Result<Vec<Insight>> {
+                Ok(vec![])
+            }
+            fn draft_reply(&self, _: &MailItem, _: &str) -> Result<String> {
+                Ok(String::new())
+            }
+            fn brief(&self, _: &AiContext<'_>) -> Result<Brief> {
+                Ok(fixtures::brief())
+            }
+        }
+        let task = AiTask {
+            item: ItemRef::Mail("fixture-mail-1".into()),
+            action: AiAction::Summarize,
+            title: "t".into(),
+            context: String::new(),
+            extra: String::new(),
+        };
+        assert!(Bare.assist(&task).is_err());
+        assert_eq!(
+            serde_json::to_string(&AiAction::DraftReply).unwrap(),
+            r#""draft_reply""#
+        );
+        assert_eq!(AiAction::DraftReply.label_sv(), "Utkast till svar");
+    }
+
+    #[test]
+    fn source_state_from_errors_and_legacy_json() {
+        let s = SourceState::from_error(&Error::PermissionDenied {
+            permission: Permission::FullDiskAccess,
+            binary: "Daily.app".into(),
+        });
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"state":"permission_needed","permission":"full_disk_access","binary":"Daily.app"}"#
+        );
+        assert!(s.needs_action());
+        assert_eq!(s.describe_en(), "needs Full Disk Access for Daily.app");
+        assert!(s.describe_sv().contains("Fullständig skivåtkomst"));
+
+        let s = SourceState::from_error(&Error::SetupNeeded {
+            tool: "mail".into(),
+            hint: "open Mail and add an account".into(),
+        });
+        assert_eq!(
+            s.describe_en(),
+            "setup needed: open Mail and add an account"
+        );
+        assert!(s.describe_sv().contains("öppna Mail"));
+        assert!(matches!(
+            SourceState::from_error(&Error::Parse("x".into())),
+            SourceState::Error { .. }
+        ));
+
+        // Statuses stored before the rename still load.
+        let old: SourceState =
+            serde_json::from_str(r#"{"state":"needs_permission","permission":"calendar"}"#)
+                .unwrap();
+        assert_eq!(
+            old,
+            SourceState::PermissionNeeded {
+                permission: Permission::Calendar,
+                binary: String::new()
+            }
+        );
     }
 
     #[test]

@@ -142,7 +142,10 @@ pub fn start() -> Handles {
         update: upd_tx,
     };
 
-    {
+    // Benchmarks measure the UI alone: no source sync, no update checks
+    // (and so no real mailbox, calendar or network access).
+    let bench = crate::startup::bench() || crate::startup::bench_scroll();
+    if !bench {
         let bus = bus_tx.clone();
         let changes = changes.clone();
         spawn("daily-sync", move || {
@@ -156,7 +159,7 @@ pub fn start() -> Handles {
             sync::run_scheduler(&mut store, tasks, &sync_rx, &emit);
         });
     }
-    {
+    if !bench {
         let bus = bus_tx.clone();
         let state = update_state.clone();
         spawn("daily-update", move || update::run(upd_rx, &state, &bus));

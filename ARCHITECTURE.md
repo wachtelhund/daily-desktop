@@ -134,11 +134,23 @@ app is not running.
    therefore never loses what the UI showed.
 3. **UI**: the subscription turns `Bus::Sync(event)` into `Message::Bus`, and `update` calls
    `snapshot.apply(event)`, an in-place patch with no re-query.
-4. **Errors** never blank the UI. The source's status becomes `Error` or `NeedsPermission`,
-   and the cached data stays on screen.
+4. **Errors** never blank the UI. The source's status becomes `PermissionNeeded`, `SetupNeeded`
+   or `Error` (`SourceState::from_error`), and the cached data stays on screen.
 
-Each source's status is `Off`, `Syncing`, `Ok`, `NeedsPermission { permission }` or
-`Error { message }`. A source with `enabled = false` is never called.
+Each source's status (`core::SourceState`, JSON tag `state`) is one of:
+
+| State | Fields | Set when | Source emits |
+| --- | --- | --- | --- |
+| `off` | | not enabled yet | |
+| `syncing` | | a sync is running | |
+| `ok` | | last sync succeeded | |
+| `permission_needed` | `permission` (`calendar`, `full_disk_access`, `automation`), `binary` | macOS (TCC) blocks access; `binary` is the app that must hold the grant (`Daily.app`, or the terminal running `daily`; home paths shown as `~`) | `Error::PermissionDenied { permission, binary }` |
+| `setup_needed` | `tool` (`gh`, `claude`, `mail`), `hint` | a tool or account is missing: gh not installed / signed out, claude missing / signed out, Mail without an account | `Error::SetupNeeded { tool, hint }` |
+| `error` | `message` | anything else; retried on the next interval | any other `Error` |
+
+`describe_en()` / `describe_sv()` give one plain line for each state (CLI and UI). Statuses stored
+before the rename load as `permission_needed` (`needs_permission` is a serde alias). A source with
+`enabled = false` is never called.
 
 ## First run and the agent handshake
 
@@ -157,8 +169,9 @@ Code: `crates/agentlink/src/{state,setup}.rs`, wired in `app/src/ui.rs`.
    `daily setup` → `daily status` → `daily sources enable github|ai|calendar|mail` (+ `daily sources test X`,
    `daily permissions request X`) → `daily sync` → `daily status` until `ready` → `daily setup --complete`.
    `daily status` lists `next_steps`, so the agent always knows what is left.
-4. The first request on the socket moves the screen to `AgentConnected`, which shows live progress
-   ("Agent connected 2/4 sources ready"). `SetupComplete` flips the UI to the overview live; no restart.
+4. The first request on the socket moves the screen to `AgentConnected`. The button and actions go away
+   and only a live checklist remains: "Your agent is setting up Daily 2/4" and one row per source with
+   its state in plain words (`checklist[].en`). Nothing on it is clickable; no other setup UI exists. `SetupComplete` flips the UI to the overview live; no restart.
 
 The CLI talks to the running app over the socket. If the app is not running, it works directly on the store
 (and `daily sync` runs one sync pass inline). Output is text; `--json` gives JSON.
@@ -198,10 +211,52 @@ the CLI fallback and shared helpers in `app/src/{cli,link}.rs`.
 - **MCP**: `daily mcp` is a minimal MCP server over stdio (protocol `2025-06-18`, tools only). Tool names are the
   method names with `_` for `.` (`sources_configure`, …); calls go to the same dispatcher as the CLI.
 
+### `daily status --json`
+
+The same object the `status` method returns (socket, JSON-RPC, MCP `status` tool). Fields are only
+added, never renamed; agents should ignore unknown fields.
+
+```jsonc
+{
+  "version": "0.1.0",              // build version (semver)
+  "app_running": true,             // false: the CLI answered from the store directly
+  "setup_complete": false,         // first-run screen left?
+  "ready": false,                  // every source enabled and ok
+  "progress": "2/4",               // green sources / all sources
+  "fixtures": false,               // DAILY_FIXTURES=1 demo data
+  "data_dir": "~/Library/Application Support/Daily",
+  "socket": "~/.daily/daily.sock",
+  "sources": [                     // core::SourceStatus, one per source, order mail, calendar, github, ai
+    { "kind": "mail", "enabled": true, "item_count": 0, "last_sync": null,
+      "state": { "state": "setup_needed", "tool": "mail",
+                 "hint": "Mail has no account: open Mail and add an account" } }
+  ],
+  "checklist": [                   // the same, in plain words (what the first-run screen shows)
+    { "source": "mail", "enabled": true, "green": false, "needs_action": true,
+      "en": "setup needed: Mail has no account: open Mail and add an account",
+      "sv": "Mail har inget konto: öppna Mail och lägg till ett" }
+  ],
+  "permissions": [                 // agentlink::permissions::PermissionStatus
+    { "permission": "full_disk_access", "grant": "granted",   // granted | denied | unknown
+      "needed_by": ["mail"], "binary": "Daily.app",
+      "how": "The user adds Daily.app under System Settings > …",
+      "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" }
+  ],
+  "next_steps": [                  // ordered; empty when ready and setup is complete
+    "mail: Mail has no account: open Mail and add an account; then `daily sources test mail` and `daily sync mail`",
+    "daily setup --complete"
+  ],
+  "update": { "state": "up_to_date", "checked": "2026-12-08T10:00:00Z" }  // updater::UpdateState
+}
+```
+
+Exit code: `daily status` exits 0 whenever it could answer; check `ready`. `daily sources test X`
+exits 1 when the source cannot work.
+
 ## macOS permissions (TCC)
 
 Daily never tries to bypass TCC. When a permission is missing, the source reports
-`NeedsPermission { permission }` and the agent asks the user to grant it.
+`PermissionNeeded { permission, binary }` and the agent asks the user to grant it to that binary.
 
 | Permission | Needed by | Binary that must hold it | Why |
 | --- | --- | --- | --- |
@@ -221,27 +276,75 @@ is synced within seconds, and it re-syncs every 5 min regardless.
 
 ## Performance budget
 
-- **Cold start: under 150 ms to the first frame**, measured from process start to the first
-  redraw. Run `DAILY_TRACE_STARTUP=1 scripts/launch.sh` to print a timeline: snapshot loaded,
-  fonts ready, boot, view, first view.
-- Critical path: winit/NSApplication setup → `boot` (joins the snapshot thread, spawns
-  workers) → window and wgpu compositor → first view and redraw. Off the critical path: the
-  system font scan (cosmic-text `load_system_fonts`, 17–35 ms warm, much longer with a cold
-  disk cache) and the store read (1–6 ms). Both run on helper threads from `main`.
+### Cold start: under 150 ms to the first frame
+
+- **How to measure:**
+  - `daily --bench-startup` opens the window, prints
+    `first_frame_ms=… first_frame_unix_us=…` after the first redraw, and exits. The Unix
+    timestamp lets a launcher add the time before `main`; that measured about 4 ms (exec,
+    dyld, page-in).
+  - `DAILY_TRACE_STARTUP=1` prints our timeline. `DAILY_TRACE_STARTUP=2` also timestamps the
+    iced, wgpu and winit log lines.
+  - Bench modes start no sync or update workers, so they measure the UI alone and never touch
+    real data or the network.
+- **Where the time goes** (quiet machine, Apple M4, about 86–95 ms in total):
+
+| Phase | ms |
+| --- | --- |
+| `main` → `boot` (NSApplication event loop, executor) | ~20 |
+| `boot` → window created → Metal instance (NSWindow creation) | ~40 |
+| adapter + shader pipelines (wgpu) | ~4 |
+| first `view` + layout | ~15 |
+| text pipeline, glyph rasterisation, first present | ~15 |
+
+  The cache snapshot (1–6 ms) and the font database (system font scan plus bundled fonts,
+  7–35 ms warm, much longer on a cold disk) run on helper threads from `main`, off the
+  critical path. Prewarming text shaping on that thread made no measurable difference, so
+  it isn't done.
+- **Thread QoS.** The UI thread runs at `USER_INTERACTIVE` (what LaunchServices gives an
+  app's main thread; a terminal launch does not get it). First-frame helpers run at
+  `USER_INITIATED` and background workers at `UTILITY`. Under 12 busy loops on 10 cores,
+  this cut the median first frame from **170 ms to 93 ms** (p90 180 → 95). The earlier
+  400–900 ms outliers all came with every phase slowing down at once, including the font
+  scan on its own thread. That is CPU contention from parallel builds, not first-launch
+  work. `DAILY_NO_QOS=1` turns QoS off for A/B tests.
+- **GPU choice.** `WGPU_POWER_PREF` defaults to `low`: iced asks for `HighPerformance`,
+  which on Macs with a discrete GPU wakes it (slow first frame, battery) for a light UI. A
+  value the user sets still wins. Apple Silicon has only the integrated GPU, so there it
+  makes no difference.
 - MSAA is off (`antialiasing(false)`): only canvas/mesh widgets use it, and we have none.
-  This saves a pipeline at startup.
-- Measured on 2026-12-08 (release, fixtures, machine busy with parallel agent builds):
-  first frame median **108 ms** over 7 runs (range 96–116 ms). The first launch after a
-  rebuild was 403 ms once (the window/wgpu phase was 290 ms, likely Metal shader compilation
-  and page-in of the new binary), but this did not reproduce reliably. The 912 ms seen at
-  scaffold time came before the font scan was moved off the critical path.
+- **Measured 2026-12-08** (release, existing cache, fixtures, other agents compiling):
+  first-frame median 87–93 ms over 5–30 runs.
+
+### Lists
+
+- `vlist` virtualises long lists: fixed 56 px rows, and only the visible rows plus 6
+  overscan rows above and below are built. The Mail page loads up to 20,000 mails from the
+  store on a background task when opened, and shows the snapshot's mail until then.
+- `daily --bench-scroll` opens the Mail page, scrolls 37 px every frame for 300 frames, and
+  prints frame-interval and `view` build percentiles. Seed data with
+  `daily dev seed-fixtures --mail 5000`.
+- **Measured** with 5,004 rows (release, load average about 8): frame p50 8.2 ms, p95 9.6
+  ms, max 10.0 ms (120 Hz pacing); 0 frames over 17.5 ms; `view` build p95 ≤ 0.05 ms.
+
+### General
+
 - On the UI thread: no IO, no subprocesses, no JSON parsing of source data. Workers send
   already-parsed values.
-- Lists: the overview shows at most 6 rows per card. Full pages must become virtualised
-  (lazy rows) and use the store's paging APIs.
 - `release` profile: `opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`,
-  `strip="symbols"`. `dev` builds dependencies at `opt-level=2`, and `daily-store` too,
+  `strip="symbols"`. `dev` builds dependencies at `opt-level=2` with no debug info (for
+  disk), workspace crates with line tables only, and `daily-store` at `opt-level=2`
   because its timed test needs optimised JSON decoding.
+
+### Milestone-1 acceptance
+
+`scripts/m1-check.sh` builds the release binary and launches it against a throwaway data
+directory with fixture sources. It then checks:
+
+- the `daily status --json` contract, with the app stopped and running;
+- that the control socket is mode `0600`;
+- the agent flow: enable, sync, then `setup --complete`;
+- that the median first frame over 5 runs is under `M1_STARTUP_BUDGET_MS` (150).
 
 ## Theme: CYBERPUNK
 

@@ -1,0 +1,727 @@
+//! View data derived from the [`Snapshot`], rebuilt only when data (or the
+//! day) changes, never per frame. `view` borrows these pre-formatted strings
+//! and index lists, so list rendering does no formatting or sorting.
+
+use super::Page;
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike};
+use daily_core::{CalendarEvent, ItemRef, PrRole, Priority, Snapshot};
+use std::collections::HashMap;
+
+pub const WEEKDAYS_SHORT: [&str; 7] = ["mån", "tis", "ons", "tor", "fre", "lör", "sön"];
+pub const MONTHS_SHORT: [&str; 12] = [
+    "jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec",
+];
+
+// ---------------------------------------------------------------------------
+// Formatting (Swedish)
+// ---------------------------------------------------------------------------
+
+/// "14:02" today, "i går", "mån" within the week, else "6 dec".
+pub fn mail_time(t: DateTime<Local>, now: DateTime<Local>) -> String {
+    let (d, today) = (t.date_naive(), now.date_naive());
+    if d == today {
+        t.format("%H:%M").to_string()
+    } else if Some(d) == today.pred_opt() {
+        "i går".to_owned()
+    } else if d < today && (today - d).num_days() < 7 {
+        WEEKDAYS_SHORT[d.weekday().num_days_from_monday() as usize].to_owned()
+    } else {
+        format!("{} {}", d.day(), MONTHS_SHORT[d.month0() as usize])
+    }
+}
+
+/// "nyss", "12 min", "3 h", "i går", "5 d".
+pub fn ago(t: DateTime<Local>, now: DateTime<Local>) -> String {
+    let m = (now - t).num_minutes();
+    match m {
+        ..=0 => "nyss".to_owned(),
+        1..=59 => format!("{m} min"),
+        60..=1439 => format!("{} h", m / 60),
+        1440..=2879 => "i går".to_owned(),
+        _ => format!("{} d", m / 1440),
+    }
+}
+
+pub fn priority_label(p: Priority) -> &'static str {
+    match p {
+        Priority::Urgent => "Brådskande",
+        Priority::High => "Viktigt",
+        Priority::Normal => "Normal",
+        Priority::Low => "Låg",
+    }
+}
+
+fn priority_rank(p: Option<Priority>) -> u8 {
+    match p {
+        Some(Priority::Urgent) => 3,
+        Some(Priority::High) => 2,
+        Some(Priority::Normal) | None => 1,
+        Some(Priority::Low) => 0,
+    }
+}
+
+pub fn monday_of(d: NaiveDate) -> NaiveDate {
+    d - Duration::days(i64::from(d.weekday().num_days_from_monday()))
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MailFilter {
+    /// Needs a reply or AI says it matters; most important first.
+    #[default]
+    Important,
+    All,
+    Unread,
+}
+
+impl MailFilter {
+    pub const ALL: [MailFilter; 3] = [Self::Important, Self::All, Self::Unread];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Important => "Viktigast",
+            Self::All => "Alla",
+            Self::Unread => "Olästa",
+        }
+    }
+}
+
+pub struct MailRow {
+    pub time: String,
+    pub priority: Option<Priority>,
+    /// Index into `snapshot.insights`.
+    pub insight: Option<u32>,
+}
+
+pub struct EventRow {
+    /// "09:00" or "heldag".
+    pub start: String,
+    /// "09:00–10:00" or "Heldag".
+    pub span: String,
+    /// "tis 8 dec".
+    pub day: String,
+}
+
+pub struct GhRow {
+    pub number: String,
+    pub updated: String,
+}
+
+#[derive(Default)]
+pub struct Kpis {
+    pub meetings: usize,
+    pub to_answer: usize,
+    pub reviews: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Palette index
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    GoTo,
+    Actions,
+    Mail,
+    Calendar,
+    Github,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GoTo => "Gå till",
+            Self::Actions => "Åtgärder",
+            Self::Mail => "Mejl",
+            Self::Calendar => "Kalender",
+            Self::Github => "GitHub",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Page(Page),
+    Refresh,
+    Help,
+    Mail(u32),
+    Event(u32),
+    Pr(u32),
+    Issue(u32),
+}
+
+pub struct Entry {
+    pub target: Target,
+    pub group: Group,
+    pub title: String,
+    pub sub: String,
+    /// Shortcut hint shown right-aligned (mono).
+    pub keys: &'static str,
+    /// Lower-cased "title sub" for matching.
+    hay: String,
+}
+
+impl Entry {
+    fn new(target: Target, group: Group, title: String, sub: String, keys: &'static str) -> Self {
+        let hay = format!("{title} {sub}").to_lowercase();
+        Self {
+            target,
+            group,
+            title,
+            sub,
+            keys,
+            hay,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Week layout
+// ---------------------------------------------------------------------------
+
+/// A timed event placed in one day column, in minutes from local midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub idx: u32,
+    pub start_min: u32,
+    pub end_min: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct DayLayout {
+    pub date: Option<NaiveDate>,
+    /// "tis 8".
+    pub label: String,
+    pub all_day: Vec<u32>,
+    /// Non-overlapping columns; events within a lane are sorted by start.
+    pub lanes: Vec<Vec<Placed>>,
+}
+
+#[derive(Debug, Default)]
+pub struct Week {
+    /// "v.50 · 7–13 december".
+    pub title: String,
+    pub days: Vec<DayLayout>,
+    pub first_hour: u32,
+    pub last_hour: u32,
+    pub any_all_day: bool,
+}
+
+pub const MONTHS_LONG: [&str; 12] = [
+    "januari",
+    "februari",
+    "mars",
+    "april",
+    "maj",
+    "juni",
+    "juli",
+    "augusti",
+    "september",
+    "oktober",
+    "november",
+    "december",
+];
+
+/// Lay out the week starting at `start` (a Monday): all-day rows per day and
+/// timed events packed into non-overlapping lanes. Pure; tested below.
+pub fn week_layout(events: &[CalendarEvent], start: NaiveDate) -> Week {
+    let mut first_hour = 8u32;
+    let mut last_hour = 18u32;
+    let mut days: Vec<DayLayout> = (0..7)
+        .map(|i| {
+            let d = start + Duration::days(i);
+            DayLayout {
+                date: Some(d),
+                label: format!("{} {}", WEEKDAYS_SHORT[i as usize], d.day()),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let mut any_all_day = false;
+    for (day_i, day) in days.iter_mut().enumerate() {
+        let d = start + Duration::days(day_i as i64);
+        let mut placed: Vec<Placed> = Vec::new();
+        for (idx, e) in events.iter().enumerate() {
+            let s = e.start.with_timezone(&Local);
+            let en = e.end.with_timezone(&Local);
+            let (sd, ed) = (s.date_naive(), en.date_naive());
+            if e.all_day {
+                // All-day end is exclusive (midnight of the next day).
+                let last = if en.time() == chrono::NaiveTime::MIN && ed > sd {
+                    ed.pred_opt().unwrap_or(ed)
+                } else {
+                    ed
+                };
+                if sd <= d && d <= last {
+                    day.all_day.push(idx as u32);
+                    any_all_day = true;
+                }
+                continue;
+            }
+            if d < sd || d > ed || (d == ed && d != sd && en.time() == chrono::NaiveTime::MIN) {
+                continue;
+            }
+            let start_min = if sd == d {
+                s.hour() * 60 + s.minute()
+            } else {
+                0
+            };
+            let end_min = if ed == d {
+                en.hour() * 60 + en.minute()
+            } else {
+                24 * 60
+            };
+            let end_min = end_min.max(start_min + 15).min(24 * 60);
+            first_hour = first_hour.min(start_min / 60);
+            last_hour = last_hour.max(end_min.div_ceil(60));
+            placed.push(Placed {
+                idx: idx as u32,
+                start_min,
+                end_min,
+            });
+        }
+        placed.sort_by_key(|p| (p.start_min, std::cmp::Reverse(p.end_min)));
+        for p in placed {
+            match day
+                .lanes
+                .iter_mut()
+                .find(|l| l.last().is_none_or(|q| q.end_min <= p.start_min))
+            {
+                Some(lane) => lane.push(p),
+                None => day.lanes.push(vec![p]),
+            }
+        }
+    }
+    let end = start + Duration::days(6);
+    let range = if start.month() == end.month() {
+        format!(
+            "{}–{} {}",
+            start.day(),
+            end.day(),
+            MONTHS_LONG[end.month0() as usize]
+        )
+    } else {
+        format!(
+            "{} {} – {} {}",
+            start.day(),
+            MONTHS_SHORT[start.month0() as usize],
+            end.day(),
+            MONTHS_SHORT[end.month0() as usize]
+        )
+    };
+    Week {
+        title: format!("v.{} · {range}", start.iso_week().week()),
+        days,
+        first_hour: first_hour.min(23),
+        last_hour: last_hour.clamp(first_hour + 1, 24),
+        any_all_day,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Derived
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+pub struct Derived {
+    pub today: Option<NaiveDate>,
+    pub mail: Vec<MailRow>,
+    mail_important: Vec<u32>,
+    mail_all: Vec<u32>,
+    mail_unread: Vec<u32>,
+    pub events: Vec<EventRow>,
+    /// Today's events by start time.
+    pub today_events: Vec<u32>,
+    pub prs: Vec<GhRow>,
+    pub issues: Vec<GhRow>,
+    pub prs_review: Vec<u32>,
+    pub prs_authored: Vec<u32>,
+    pub kpi: Kpis,
+    pub palette: Vec<Entry>,
+    pub week: Week,
+}
+
+impl Derived {
+    pub fn build(snap: &Snapshot, now: DateTime<Local>, week_start: NaiveDate) -> Self {
+        let today = now.date_naive();
+        let mail_insight: HashMap<&str, u32> = snap
+            .insights
+            .iter()
+            .enumerate()
+            .filter_map(|(i, x)| match &x.item {
+                ItemRef::Mail(id) => Some((id.as_str(), i as u32)),
+                _ => None,
+            })
+            .collect();
+
+        let mail: Vec<MailRow> = snap
+            .mail
+            .iter()
+            .map(|m| {
+                let insight = mail_insight.get(m.id.as_str()).copied();
+                MailRow {
+                    time: mail_time(m.received.with_timezone(&Local), now),
+                    priority: insight.map(|i| snap.insights[i as usize].priority),
+                    insight,
+                }
+            })
+            .collect();
+        let mut mail_all: Vec<u32> = (0..snap.mail.len() as u32).collect();
+        mail_all.sort_by_key(|&i| std::cmp::Reverse(snap.mail[i as usize].received));
+        let mut mail_important: Vec<u32> = mail_all
+            .iter()
+            .copied()
+            .filter(|&i| {
+                snap.mail[i as usize].needs_reply || priority_rank(mail[i as usize].priority) >= 2
+            })
+            .collect();
+        // Stable: within a priority, newest first.
+        mail_important
+            .sort_by_key(|&i| std::cmp::Reverse(priority_rank(mail[i as usize].priority)));
+        let mail_unread = mail_all
+            .iter()
+            .copied()
+            .filter(|&i| snap.mail[i as usize].unread)
+            .collect();
+
+        let events: Vec<EventRow> = snap
+            .events
+            .iter()
+            .map(|e| {
+                let s = e.start.with_timezone(&Local);
+                let en = e.end.with_timezone(&Local);
+                let d = s.date_naive();
+                let day = format!(
+                    "{} {} {}",
+                    WEEKDAYS_SHORT[d.weekday().num_days_from_monday() as usize],
+                    d.day(),
+                    MONTHS_SHORT[d.month0() as usize]
+                );
+                if e.all_day {
+                    EventRow {
+                        start: "heldag".to_owned(),
+                        span: "Heldag".to_owned(),
+                        day,
+                    }
+                } else {
+                    EventRow {
+                        start: s.format("%H:%M").to_string(),
+                        span: format!("{}–{}", s.format("%H:%M"), en.format("%H:%M")),
+                        day,
+                    }
+                }
+            })
+            .collect();
+        let mut today_events: Vec<u32> = snap
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let (s, en) = (
+                    e.start.with_timezone(&Local).date_naive(),
+                    e.end.with_timezone(&Local).date_naive(),
+                );
+                s == today || (s < today && en > today)
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        today_events.sort_by_key(|&i| {
+            let e = &snap.events[i as usize];
+            (!e.all_day, e.start)
+        });
+
+        let gh_row = |n: u64, t: chrono::DateTime<chrono::Utc>| GhRow {
+            number: format!("#{n}"),
+            updated: ago(t.with_timezone(&Local), now),
+        };
+        let prs: Vec<GhRow> = snap
+            .pull_requests
+            .iter()
+            .map(|p| gh_row(p.number, p.updated))
+            .collect();
+        let issues = snap
+            .issues
+            .iter()
+            .map(|i| gh_row(i.number, i.updated))
+            .collect();
+        let by_role = |r: PrRole| -> Vec<u32> {
+            let mut v: Vec<u32> = snap
+                .pull_requests
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.role == r)
+                .map(|(i, _)| i as u32)
+                .collect();
+            v.sort_by_key(|&i| std::cmp::Reverse(snap.pull_requests[i as usize].updated));
+            v
+        };
+        let prs_review = by_role(PrRole::ReviewRequested);
+        let prs_authored = by_role(PrRole::Authored);
+
+        let kpi = Kpis {
+            meetings: today_events
+                .iter()
+                .filter(|&&i| !snap.events[i as usize].all_day)
+                .count(),
+            to_answer: snap.mail.iter().filter(|m| m.needs_reply).count(),
+            reviews: prs_review.len(),
+        };
+
+        let mut palette = Vec::with_capacity(
+            8 + snap.mail.len() + snap.events.len() + snap.pull_requests.len() + snap.issues.len(),
+        );
+        for p in Page::ALL {
+            palette.push(Entry::new(
+                Target::Page(p),
+                Group::GoTo,
+                p.label().to_owned(),
+                String::new(),
+                p.shortcut(),
+            ));
+        }
+        palette.push(Entry::new(
+            Target::Refresh,
+            Group::Actions,
+            "Uppdatera källor".to_owned(),
+            "synka mejl, kalender, github, ai".to_owned(),
+            "r",
+        ));
+        palette.push(Entry::new(
+            Target::Help,
+            Group::Actions,
+            "Visa kortkommandon".to_owned(),
+            String::new(),
+            "?",
+        ));
+        for &i in &mail_important {
+            let m = &snap.mail[i as usize];
+            palette.push(Entry::new(
+                Target::Mail(i),
+                Group::Mail,
+                m.subject.clone(),
+                m.from_name.clone(),
+                "",
+            ));
+        }
+        for &i in &mail_all {
+            if mail_important.contains(&i) {
+                continue;
+            }
+            let m = &snap.mail[i as usize];
+            palette.push(Entry::new(
+                Target::Mail(i),
+                Group::Mail,
+                m.subject.clone(),
+                m.from_name.clone(),
+                "",
+            ));
+        }
+        for (i, e) in snap.events.iter().enumerate() {
+            let r = &events[i];
+            palette.push(Entry::new(
+                Target::Event(i as u32),
+                Group::Calendar,
+                e.title.clone(),
+                format!("{} · {}", r.day, r.span),
+                "",
+            ));
+        }
+        for &i in prs_review.iter().chain(&prs_authored) {
+            let p = &snap.pull_requests[i as usize];
+            palette.push(Entry::new(
+                Target::Pr(i),
+                Group::Github,
+                p.title.clone(),
+                format!("{}#{}", p.repo, p.number),
+                "",
+            ));
+        }
+        for (i, x) in snap.issues.iter().enumerate() {
+            palette.push(Entry::new(
+                Target::Issue(i as u32),
+                Group::Github,
+                x.title.clone(),
+                format!("{}#{}", x.repo, x.number),
+                "",
+            ));
+        }
+
+        Self {
+            today: Some(today),
+            mail,
+            mail_important,
+            mail_all,
+            mail_unread,
+            events,
+            today_events,
+            prs,
+            issues,
+            prs_review,
+            prs_authored,
+            kpi,
+            palette,
+            week: week_layout(&snap.events, week_start),
+        }
+    }
+
+    pub fn mail_list(&self, f: MailFilter) -> &[u32] {
+        match f {
+            MailFilter::Important => &self.mail_important,
+            MailFilter::All => &self.mail_all,
+            MailFilter::Unread => &self.mail_unread,
+        }
+    }
+
+    /// Palette results for `query` (indices into `palette`). Empty query: the
+    /// navigation, actions and the most important items. Otherwise every
+    /// whitespace-separated term must match; title-prefix matches first.
+    pub fn search(&self, query: &str) -> Vec<u32> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            let mut per_group: HashMap<Group, usize> = HashMap::new();
+            return self
+                .palette
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    let n = per_group.entry(e.group).or_default();
+                    *n += 1;
+                    matches!(e.group, Group::GoTo | Group::Actions) || *n <= 3
+                })
+                .map(|(i, _)| i as u32)
+                .collect();
+        }
+        let terms: Vec<&str> = q.split_whitespace().collect();
+        let mut hits: Vec<(u32, bool)> = self
+            .palette
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| terms.iter().all(|t| e.hay.contains(t)))
+            .map(|(i, e)| (i as u32, !e.hay.starts_with(&q)))
+            .collect();
+        hits.sort_by_key(|&(i, not_prefix)| (not_prefix, self.palette[i as usize].group));
+        hits.truncate(50);
+        hits.into_iter().map(|(i, _)| i).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use daily_core::{Attendance, fixtures};
+
+    fn local(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
+        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
+    }
+
+    fn ev(id: &str, s: DateTime<Local>, mins: i64, all_day: bool) -> CalendarEvent {
+        CalendarEvent {
+            id: id.to_owned(),
+            calendar: "Arbete".to_owned(),
+            title: id.to_owned(),
+            start: s.with_timezone(&Utc),
+            end: (s + Duration::minutes(mins)).with_timezone(&Utc),
+            all_day,
+            location: None,
+            video_url: None,
+            attendance: Attendance::Accepted,
+        }
+    }
+
+    #[test]
+    fn swedish_relative_times() {
+        let now = local(2026, 12, 8, 12, 0);
+        assert_eq!(mail_time(local(2026, 12, 8, 9, 5), now), "09:05");
+        assert_eq!(mail_time(local(2026, 12, 7, 9, 5), now), "i går");
+        assert_eq!(mail_time(local(2026, 12, 4, 9, 5), now), "fre");
+        assert_eq!(mail_time(local(2026, 11, 20, 9, 5), now), "20 nov");
+        assert_eq!(ago(local(2026, 12, 8, 11, 48), now), "12 min");
+        assert_eq!(ago(local(2026, 12, 8, 9, 0), now), "3 h");
+        assert_eq!(ago(local(2026, 12, 3, 9, 0), now), "5 d");
+    }
+
+    #[test]
+    fn overlapping_events_get_separate_lanes() {
+        let mon = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let evs = vec![
+            ev("a", local(2026, 12, 8, 9, 0), 60, false),
+            ev("b", local(2026, 12, 8, 9, 30), 60, false),
+            ev("c", local(2026, 12, 8, 10, 30), 30, false),
+            ev("d", local(2026, 12, 9, 0, 0), 24 * 60, true),
+            ev("e", local(2026, 12, 20, 9, 0), 30, false), // next week
+        ];
+        let w = week_layout(&evs, mon);
+        assert_eq!(w.days.len(), 7);
+        let tue = &w.days[1];
+        assert_eq!(tue.label, "tis 8");
+        assert_eq!(tue.lanes.len(), 2);
+        // "c" starts when "a" ends, so it reuses lane 0.
+        assert_eq!(
+            tue.lanes[0].iter().map(|p| p.idx).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert_eq!(tue.lanes[1][0].start_min, 9 * 60 + 30);
+        assert_eq!(w.days[2].all_day, vec![3]);
+        assert!(w.days[3].all_day.is_empty(), "all-day end is exclusive");
+        assert!(w.any_all_day);
+        assert!(
+            w.days
+                .iter()
+                .all(|d| d.lanes.iter().flatten().all(|p| p.idx != 4))
+        );
+        assert_eq!((w.first_hour, w.last_hour), (8, 18));
+        assert_eq!(w.title, "v.50 · 7–13 december");
+    }
+
+    #[test]
+    fn early_and_overnight_events_widen_the_grid() {
+        let mon = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let evs = vec![ev("late", local(2026, 12, 7, 22, 0), 180, false)];
+        let w = week_layout(&evs, mon);
+        assert_eq!(w.days[0].lanes[0][0].end_min, 24 * 60);
+        assert_eq!(w.days[1].lanes[0][0].start_min, 0);
+        assert_eq!(w.days[1].lanes[0][0].end_min, 60);
+        assert_eq!((w.first_hour, w.last_hour), (0, 24));
+    }
+
+    #[test]
+    fn mail_views_and_kpis() {
+        let snap = fixtures::snapshot();
+        let now = fixtures::now().with_timezone(&Local);
+        let d = Derived::build(&snap, now, monday_of(now.date_naive()));
+        // Urgent insight first among the important ones.
+        let imp = d.mail_list(MailFilter::Important);
+        assert_eq!(snap.mail[imp[0] as usize].id, "fixture-mail-1");
+        assert_eq!(imp.len(), 3);
+        assert_eq!(d.mail_list(MailFilter::All).len(), snap.mail.len());
+        assert_eq!(d.kpi.to_answer, 3);
+        assert_eq!(d.kpi.reviews, 2);
+        assert_eq!(d.mail[0].priority, Some(Priority::Urgent));
+    }
+
+    #[test]
+    fn palette_search() {
+        let snap = fixtures::snapshot();
+        let now = fixtures::now().with_timezone(&Local);
+        let d = Derived::build(&snap, now, monday_of(now.date_naive()));
+        let empty = d.search("");
+        assert!(empty.len() >= Page::ALL.len() + 2);
+        let hits = d.search("avtal");
+        assert_eq!(d.palette[hits[0] as usize].target, Target::Mail(0));
+        let hits = d.search("kal");
+        assert_eq!(
+            d.palette[hits[0] as usize].target,
+            Target::Page(Page::Calendar),
+            "title-prefix match first"
+        );
+        assert!(
+            d.search("example/daily 42")
+                .iter()
+                .any(|&i| matches!(d.palette[i as usize].target, Target::Pr(_)))
+        );
+        assert!(d.search("zzzz").is_empty());
+    }
+}
