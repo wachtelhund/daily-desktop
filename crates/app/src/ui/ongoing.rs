@@ -428,7 +428,10 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
         .iter()
         .filter(|&&i| app.snap.matters[i as usize].state == MatterState::Blocked)
         .count();
-    let mut sub = format!("{} · {n} in motion", super::overview::date_title(app.now));
+    let mut sub = super::overview::date_title(app.now);
+    if n > 0 {
+        sub.push_str(&format!(" · {n} in motion"));
+    }
     if needs > 0 {
         sub.push_str(&format!(" · {needs} blocked"));
     }
