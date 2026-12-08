@@ -1073,6 +1073,9 @@ mod tests {
             status: st,
             link: None,
             error: None,
+            error_code: None,
+            exec: None,
+            wire: None,
         }
     }
 
