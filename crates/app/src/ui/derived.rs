@@ -683,8 +683,8 @@ impl Derived {
         palette.push(Entry::new(
             Target::Refresh,
             Group::Actions,
-            "Refresh sources".to_owned(),
-            "sync mail, calendar, GitHub and AI now".to_owned(),
+            "Sync now".to_owned(),
+            "sync every source and ask your agent for fresh matters".to_owned(),
             "r",
         ));
         palette.push(Entry::new(
