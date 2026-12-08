@@ -120,7 +120,7 @@ fn issues_skip_foreign_nodes_and_sort() {
     let o = graphql::parse(OVERVIEW.as_bytes()).unwrap();
     assert_eq!(o.issues.len(), 2, "the empty {{}} node is skipped");
     assert_eq!(o.issues[0].id, "example/tools#3", "newest first");
-    assert_eq!(o.issues[1].labels, ["bug", "kalender"]);
+    assert_eq!(o.issues[1].labels, ["bug", "calendar"]);
     assert!(o.issues[0].labels.is_empty());
 }
 

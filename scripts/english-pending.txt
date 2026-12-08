@@ -1,13 +1,8 @@
 # Files that still contain Swedish text and are owned by other branches (see scripts/check-english.sh).
 # Translate, then delete the line. This list must only shrink.
-COMMON.md
-crates/ai/tests/fake_claude.rs
 crates/app/src/ui/keys.rs
 crates/app/src/ui/mod.rs
 crates/app/src/ui/overview.rs
 crates/core/src/fixtures.rs
-crates/github/fixtures/overview.json
 # Swedish *input* on purpose (the AI must understand Swedish mail): the owner should add
 # `english-check: allow` to those lines and then delete these entries.
-crates/ai/examples/ping.rs
-crates/ai/src/language.rs
