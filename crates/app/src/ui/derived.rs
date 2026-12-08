@@ -147,6 +147,7 @@ pub enum Target {
     Page(Page),
     Refresh,
     Help,
+    ReduceMotion,
     Mail(u32),
     Event(u32),
     Pr(u32),
@@ -496,6 +497,13 @@ impl Derived {
             "Visa kortkommandon".to_owned(),
             String::new(),
             "?",
+        ));
+        palette.push(Entry::new(
+            Target::ReduceMotion,
+            Group::Actions,
+            "Toggle reduce motion".to_owned(),
+            "instant transitions, simple fades".to_owned(),
+            "",
         ));
         for &i in &mail_important {
             let m = &snap.mail[i as usize];

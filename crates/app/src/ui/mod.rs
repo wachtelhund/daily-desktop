@@ -9,6 +9,7 @@
 
 mod ai_page;
 mod ai_sheet;
+mod anim;
 mod bench;
 mod calendar;
 #[cfg(test)]
@@ -27,6 +28,7 @@ mod snap;
 mod widgets;
 
 use crate::jobs;
+use crate::motion;
 use crate::runtime::{self, Bus, Handles, SyncRequest};
 use crate::startup;
 use crate::theme::{self, space};
@@ -40,6 +42,9 @@ use iced::widget::{container, mouse_area, opaque, stack};
 use iced::widget::{operation, text_editor};
 use iced::{Element, Length, Subscription, Task, keyboard};
 use std::time::{Duration, Instant};
+
+/// Cards in the longest entrance cascade (keeps frames alive long enough).
+const CASCADE_MAX: usize = 8;
 
 /// How often the clock ticks (now line, relative times, day change).
 const CLOCK_TICK: Duration = Duration::from_secs(60);
@@ -122,6 +127,14 @@ pub struct App {
     load_error: Option<String>,
     /// Set once the first frame has been drawn (stops the frame probe).
     drawn: bool,
+    /// Frame clock for motion (advances only while something animates).
+    clock: motion::Clock,
+    /// When the current page was entered by navigation (view transition).
+    page_since: Instant,
+    /// Origin of the card entrance cascade (boot and page changes).
+    cards_since: Instant,
+    /// When the current modal opened.
+    modal_since: Instant,
     handles: Handles,
     shortcuts: keys::Shortcuts,
     modal: Option<Modal>,
@@ -134,6 +147,8 @@ pub struct App {
     mail_scroll: vlist::Scroll,
     /// `--bench-scroll` state.
     scroll_bench: Option<bench::ScrollBench>,
+    /// `--bench-anim` state.
+    anim_bench: Option<bench::AnimBench>,
     mail_body: Option<(String, Result<String, String>)>,
     draft: text_editor::Content,
     draft_for: Option<String>,
@@ -171,6 +186,10 @@ pub enum Message {
     Restart,
     /// First redraw after boot (frame probe).
     Drawn,
+    /// A frame while something animates (motion clock).
+    Frame(Instant),
+    /// Window focus changed (ambient motion pauses when unfocused).
+    Focus(bool),
 
     Select(Sel),
     /// Go to the item's page and select it.
@@ -212,6 +231,14 @@ pub fn run() -> iced::Result {
     startup::mark("ui::run");
     // Fonts + snapshot load in parallel with window and GPU setup.
     startup::prewarm();
+    // Reduce motion: DAILY_REDUCE_MOTION=1|0 wins, else macOS setting (read off-thread).
+    match std::env::var("DAILY_REDUCE_MOTION").as_deref() {
+        Ok("1") => motion::set_reduced(true),
+        Ok("0") => {}
+        _ => {
+            std::thread::spawn(|| motion::set_reduced(motion::system_reduce_motion()));
+        }
+    }
     let mut app = iced::application(boot, update, view)
         .title("Daily")
         .theme(|_: &App| theme::theme())
@@ -248,6 +275,7 @@ impl App {
         let week_start = derived::monday_of(now.date_naive());
         let derived = Derived::build(&snap, now, week_start);
         let first_run = first_run::State::new(snap.setup_complete);
+        let boot_t = Instant::now();
         Self {
             snap,
             derived,
@@ -257,6 +285,10 @@ impl App {
             update: UpdateState::Idle,
             load_error,
             drawn: false,
+            clock: motion::Clock::new(boot_t),
+            page_since: boot_t - Duration::from_secs(60),
+            cards_since: boot_t,
+            modal_since: boot_t,
             handles,
             shortcuts: keys::Shortcuts::default(),
             modal: None,
@@ -265,6 +297,7 @@ impl App {
             sel_mail: None,
             mail_scroll: vlist::Scroll::default(),
             scroll_bench: None,
+            anim_bench: None,
             mail_body: None,
             draft: text_editor::Content::new(),
             draft_for: None,
@@ -276,6 +309,36 @@ impl App {
             palette_sel: 0,
             ai_seq: 0,
         }
+    }
+
+    /// Start motion for what changed in this update.
+    fn after_update(&mut self, page_before: Page, modal_before: bool) {
+        if self.page != page_before && self.drawn {
+            let t = Instant::now();
+            self.page_since = t;
+            self.cards_since = t;
+            self.clock.keep_until(
+                (t + motion::Spring::VIEW.settle()).max(motion::stagger_end(t, CASCADE_MAX)),
+            );
+        }
+        if self.modal.is_some() && !modal_before {
+            let t = Instant::now();
+            self.modal_since = t;
+            self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
+        }
+        // Ambient motion (grid drift, breathing dots) only on the first-run screen.
+        self.clock.continuous = self.first_run.is_first_run();
+    }
+
+    /// Progress of the page's view transition.
+    fn view_progress(&self) -> f32 {
+        motion::Tween::spring(self.page_since, motion::Spring::VIEW).at(self.clock.now)
+    }
+
+    /// Progress of card `i`'s entrance on the current page.
+    #[allow(dead_code)] // used by pages as they adopt the cascade
+    fn card_progress(&self, i: usize) -> f32 {
+        motion::stagger(self.cards_since, i, self.clock.now)
     }
 
     fn rebuild(&mut self) {
@@ -445,6 +508,15 @@ impl App {
                 Task::none()
             }
             Target::Refresh => self.refresh(),
+            Target::ReduceMotion => {
+                motion::set_reduced(!motion::reduced());
+                self.notice = Some(if motion::reduced() {
+                    "Reduce motion on"
+                } else {
+                    "Reduce motion off"
+                });
+                Task::none()
+            }
             Target::Help => {
                 self.modal = Some(Modal::Help);
                 Task::none()
@@ -609,15 +681,34 @@ impl App {
             Message::Drawn => {
                 self.drawn = true;
                 startup::first_frame();
+                // Data is already on screen; the boot sweep and the first
+                // cascade play over it.
+                let t = Instant::now();
+                self.clock.start_boot(t);
+                self.cards_since = t;
+                self.clock.keep_until(motion::stagger_end(t, CASCADE_MAX));
                 if startup::bench() {
                     println!("{}", startup::bench_line());
                     return iced::exit();
+                }
+                if startup::bench_anim() {
+                    self.anim_bench = Some(bench::AnimBench::default());
+                    // Measure the shell, not the first-run screen.
+                    self.first_run.on_setup_changed(true);
+                    self.clock.keep_until(t + Duration::from_secs(1));
                 }
                 if startup::bench_scroll() {
                     self.page = Page::Mail;
                     return load_mail();
                 }
             }
+            Message::Frame(t) => {
+                self.clock.tick(t);
+                if self.anim_bench.is_some() {
+                    return bench::anim_frame(self, t);
+                }
+            }
+            Message::Focus(f) => self.clock.focused = f,
             Message::Tick => {
                 let was_current = self.week_start == derived::monday_of(self.now.date_naive());
                 self.now = Local::now();
@@ -808,6 +899,8 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
         Message::Bus(_)
             | Message::Tick
             | Message::Drawn
+            | Message::Frame(_)
+            | Message::Focus(_)
             | Message::BenchFrame(_)
             | Message::Handshake(_)
             | Message::AgentOpened(..)
@@ -817,7 +910,9 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
         runtime::update::note_user_input();
     }
     let before = app.page;
+    let modal_before = app.modal.is_some();
     let task = app.update(msg);
+    app.after_update(before, modal_before);
     if app.page == Page::Mail && before != Page::Mail {
         // Entering the Mail page (click, shortcut, palette): load every cached mail.
         return Task::batch([task, load_mail()]);
@@ -840,6 +935,11 @@ fn subscription(app: &App) -> Subscription<Message> {
             base.into_iter()
                 .chain([iced::window::frames().map(Message::BenchFrame)]),
         )
+    } else if app.drawn && app.clock.animating() {
+        Subscription::batch(
+            base.into_iter()
+                .chain([iced::window::frames().map(Message::Frame)]),
+        )
     } else if app.drawn {
         Subscription::batch(base)
     } else {
@@ -853,6 +953,11 @@ fn subscription(app: &App) -> Subscription<Message> {
 
 fn on_event(e: iced::Event, status: iced::event::Status, _: iced::window::Id) -> Option<Message> {
     use keyboard::key::Named;
+    match e {
+        iced::Event::Window(iced::window::Event::Focused) => return Some(Message::Focus(true)),
+        iced::Event::Window(iced::window::Event::Unfocused) => return Some(Message::Focus(false)),
+        _ => {}
+    }
     let iced::Event::Keyboard(keyboard::Event::KeyPressed {
         modified_key,
         modifiers,
@@ -950,6 +1055,18 @@ fn view(app: &App) -> Element<'_, Message> {
     if !app.drawn {
         startup::mark("view");
     }
+    if app.anim_bench.is_some() {
+        let t = Instant::now();
+        let v = view_inner(app);
+        if let Ok(mut m) = bench::ANIM_VIEW_MS.lock() {
+            m.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        return v;
+    }
+    view_inner(app)
+}
+
+fn view_inner(app: &App) -> Element<'_, Message> {
     let first = app.first_run.is_first_run();
     let body = if first {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
@@ -961,11 +1078,23 @@ fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::app_bg);
+    // Boot sweep plays over the (already correct) first frame.
+    let base: Element<'_, Message> = match anim::scanline(app.clock.boot_progress()) {
+        Some(line) => stack![base, line].into(),
+        None => base.into(),
+    };
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
-        return base.into();
+        return base;
     };
     let (sheet, top) = match modal {
-        Modal::Palette => (palette::view(app), true),
+        Modal::Palette => (
+            anim::scale_in(
+                palette::view(app),
+                motion::Tween::spring(app.modal_since, motion::Spring::SNAPPY).at(app.clock.now),
+                theme::color::BG_RAISED,
+            ),
+            true,
+        ),
         Modal::Help => (palette::help(), false),
         Modal::Ai(s) => (ai_sheet::view(s), false),
     };

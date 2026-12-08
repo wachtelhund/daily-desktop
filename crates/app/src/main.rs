@@ -6,6 +6,7 @@
 mod cli;
 mod jobs;
 mod link;
+mod motion;
 mod runtime;
 mod startup;
 mod theme;
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
         }
         startup::set_bench(args.bench_startup);
         startup::set_bench_scroll(args.bench_scroll);
+        startup::set_bench_anim(args.bench_anim);
         return match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
