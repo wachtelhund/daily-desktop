@@ -65,6 +65,7 @@ fn demo_activity(a: &mut App) {
         actions: Vec::new(),
         proposal: None,
         item: it,
+        matter_id: None,
         received_at: now,
     };
     let mail0 = a.snap.mail[0].id.clone();

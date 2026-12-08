@@ -260,5 +260,6 @@ pub fn snapshot() -> Snapshot {
         brief: Some(brief()),
         sources,
         arc: Vec::new(),
+        matters: Vec::new(),
     }
 }
