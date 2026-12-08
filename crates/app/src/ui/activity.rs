@@ -393,6 +393,7 @@ pub mod tests {
             item: None,
             matter_id: None,
             received_at: chrono::Utc::now(),
+            error_code: None,
         }
     }
 
@@ -415,6 +416,9 @@ pub mod tests {
             status,
             link: link.map(Into::into),
             error: None,
+            error_code: None,
+            exec: None,
+            wire: None,
         }
     }
 

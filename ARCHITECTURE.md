@@ -323,7 +323,9 @@ local `claude -p` path only keeps priority/insight badges.
   `mark_read`/`mark_unread` `mail_ids`; `draft_reply` `mail_id, thread_id?, instruction?`;
   `ask` `prompt, item?`; `fix` `item {type: mail|event|pr|issue|arc, id}, prompt?`;
   `act` `item, prompt` (what the user typed; answered with a proposal like `fix`);
-  `approve {request_id, action_id, edited_text?}`; `dismiss {request_id, action_id?}`.
+  `approve {request_id, action_id, edited_text?, action}` (`action` = the stored action object verbatim,
+  incl. `exec`, minus status/link/error; `null` if Daily no longer has it: each agent run is isolated and
+  must be able to execute from the body alone); `dismiss {request_id, action_id?}`.
 - **Outbox**: persistent (survives restart and offline). 2xx = delivered; otherwise retry after 5 s,
   doubling, capped at 5 min. Marks are coalesced per mail (last wins) and flushed at most every 5 s in
   batches of 500. Delivery uses the system curl; the URL and headers go in a curl config on stdin and the
@@ -333,10 +335,15 @@ local `claude -p` path only keeps priority/insight badges.
   `{schema: "v1", source?: "agent", items: [{request_id, kind, status: pending|running|done|failed|ok|error,
   summary?, draft?, error?, link?, actions?: [{title, detail, tag}], proposal?: {summary,
   actions: [{action_id, type: send_mail|reply_mail|forward_mail|start_agents|arc_note|calendar_reply|other,
-  title, preview, editable_text?, to?, cc?, subject?, target?, status: proposed|approved|running|sending|sent|
-  done|failed|dismissed, link?, error?}]}}]}`. Upsert by `request_id`, then `action_id` (absent fields keep
+  title, preview, editable_text?, to?, cc?, subject?, target?, exec? (opaque object <= 32 KiB, depth <= 8), status: proposed|approved|running|sending|sent|
+  done|failed|dismissed, link?, error?, error_code?}]}, error_code?, matter_id?}]}`. Each action is also kept
+  exactly as received (`ProposalAction.wire`, later updates merged key by key). Upsert by `request_id`, then `action_id` (absent fields keep
   their value; a new action needs type/title/preview, a new `send_mail` also `to` and `editable_text`; at
   most 3). Links https only. Unknown request ids: warning, ignored.
+- **Expired proposals**: a failed result or action with `error_code: "proposal_expired"` (or error text
+  "Proposal expired") marks the activity entry `expired`; `agent::retry(request_id)` re-sends the original
+  fix/act/do_it (same body, new request id, same title) and links them (`retried_as` / `retry_of`, kv
+  `agent.retry.<old id>`). An approve answered only through the proposal's action status takes that state.
 - **Mail sends only when the user approves**: mail actions (`ActionType::sends_mail`) show "Approve &
   send" with the exact recipients and text, editable; the agent reports `sending` -> `sent` (link) or
   `failed`.

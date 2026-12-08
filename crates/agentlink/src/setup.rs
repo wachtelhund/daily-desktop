@@ -283,9 +283,15 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
   actions; do **not** act yet.
 - `act`: `item` and `prompt` (what the user typed in the Act box, e.g. "ask
   the installer for a new date"). Answer exactly like `fix`: a proposal.
-- `approve`: `approve: {{request_id, action_id, edited_text?}}`. The user
-  approved that action of your proposal (with their edits): now do it, and
-  report its status `running`, then `done` (with a `link`) or `failed`.
+- `approve`: `approve: {{request_id, action_id, edited_text?, action}}`. The
+  user approved that action of your proposal (with their edits): now do it,
+  and report its status `running`, then `done` (with a `link`) or `failed`.
+  `action` is your own action object exactly as you proposed it (incl.
+  `exec`, without status/link/error), so a fresh run can execute it without
+  seeing the proposal; it is `null` only when Daily no longer has it. If you
+  cannot execute it, report `failed` with `"error_code": "proposal_expired"`:
+  Daily then offers "Run Fix again", which re-sends the original request
+  (same item and prompt, new `request_id`).
 - `dismiss`: `dismiss: {{request_id, action_id?}}`. Drop the proposal (or
   one action).
 - `do_it`: `matter: {{id, step_id?}}`, optional `prompt`. "Do it for me" on a
@@ -318,7 +324,12 @@ reporting. A result may name the matter it belongs to with `matter_id`. Results 
 keeps its value). Action types: `send_mail`, `reply_mail`, `forward_mail`,
 `start_agents`, `arc_note`, `calendar_reply`, `other`; each action has a
 `preview` saying exactly what will happen, and `editable_text` when the user
-may edit a text before approving. Links must be https. Results for request
+may edit a text before approving. Put everything you need to execute the
+action later (recipients, thread and message ids, the Arc entity and note
+text, repo/PR, calendar event and response, ...) in an optional `exec` object:
+Daily stores it verbatim and sends it back on `approve` (a JSON object, at most
+32 KiB, nested at most 8 levels). Results and actions may carry an
+`error_code` (short snake_case). Links must be https. Results for request
 ids Daily never sent are ignored.
 
 Mail goes out only when the user approves it. A `send_mail` / `reply_mail` /
