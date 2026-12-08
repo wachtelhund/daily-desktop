@@ -52,6 +52,16 @@ fn plan() -> ActionPlan {
     }
 }
 
+/// Type `t` into the open Act prompt box.
+fn type_into(a: &mut App, t: &str) {
+    use iced::widget::text_editor::{Action, Edit};
+    for ch in t.chars() {
+        let _ = a.update(Message::Fix(super::fix::Msg::ComposeAction(Action::Edit(
+            Edit::Insert(ch),
+        ))));
+    }
+}
+
 /// The agent's answer to the panel's last `ask`, as `ingest agent` delivers it.
 pub fn answer_ask(a: &mut App, p: &ActionPlan) {
     let Some(rid) = a.agent_out.iter().rev().find_map(|o| match o {
@@ -337,6 +347,31 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "fix-pending",
             "Fix: the agent is looking into it",
             fix_app(false, None),
+        ),
+        (
+            "act-compose",
+            "Act: the prompt box for a PR, instruction typed",
+            with(base(), |a| {
+                a.agent_name = Some("Master Chief".into());
+                a.page = Page::Github;
+                let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Pr(0))));
+                type_into(
+                    a,
+                    "Rebase on main, rerun the staging check and ping me if it is still red",
+                );
+            }),
+        ),
+        (
+            "act-pending",
+            "Act: the instruction went to the agent",
+            with(base(), |a| {
+                a.agent_name = Some("Master Chief".into());
+                a.page = Page::Github;
+                let _ = a.update(Message::ActFor(super::FixSubject::Item(Sel::Pr(0))));
+                type_into(a, "Rebase on main and rerun the staging check");
+                let _ = a.update(Message::Fix(super::fix::Msg::ComposeSend));
+                a.fixes.list[0].since -= std::time::Duration::from_secs(6);
+            }),
         ),
         (
             "ai-panel-no-agent",

@@ -324,10 +324,10 @@ pub enum Message {
     ArcOpen(u32),
     /// Ask the agent to fix an item (opens the AI panel with the proposal).
     FixFor(FixSubject),
-    /// "Act": tell the agent what to do with an item (prompt box, item attached).
-    ActFor(FixSubject),
     /// A proposal card interaction.
     Fix(fix::Msg),
+    /// "Act": open the prompt box for an item (tell the agent what to do).
+    ActFor(FixSubject),
 
     WeekShift(i32),
     WeekToday,
@@ -686,7 +686,10 @@ impl App {
     fn record_sent(&mut self, id: &str, out: &fix::Outgoing) {
         use daily_core::{AgentDelivery, AgentKind};
         let (kind, item) = match out {
-            fix::Outgoing::Fix { target, .. } => (AgentKind::Fix, Some(target.clone())),
+            // Act goes out as fix + prompt until dd-link has the `act` kind.
+            fix::Outgoing::Fix { target, .. } | fix::Outgoing::Act { target, .. } => {
+                (AgentKind::Fix, Some(target.clone()))
+            }
             fix::Outgoing::Ask { item, .. } => (AgentKind::Ask, item.clone()),
             fix::Outgoing::Approve { .. } => (AgentKind::Approve, None),
             fix::Outgoing::Dismiss { .. } => (AgentKind::Dismiss, None),
@@ -781,11 +784,29 @@ impl App {
         Task::none()
     }
 
+    /// Act button: open the AI panel with the prompt box for the item.
+    fn act_for(&mut self, subj: FixSubject) -> Task<Message> {
+        let Some((target, title)) = self.fix_target(subj) else {
+            return Task::none();
+        };
+        let sel = match subj {
+            FixSubject::Item(s) => Some(s),
+            FixSubject::Arc(_) => None,
+        };
+        self.close_modal();
+        self.refresh_agent();
+        self.fixes.compose(target, title);
+        let sheet = ai_sheet::Sheet::new(self, sel);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        operation::focus(fix::ACT_INPUT_ID)
+    }
+
     /// Close any modal; a running AI request is cancelled.
     fn close_modal(&mut self) {
         if let Some(Modal::Ai(sheet)) = &mut self.modal {
             sheet.cancel();
         }
+        self.fixes.compose = None;
         self.modal = None;
     }
 
@@ -977,6 +998,7 @@ impl App {
                 }
                 if let SyncEvent::AgentResult(r) = &e {
                     match r.kind {
+                        // Fix and Act answers both carry a proposal for a card.
                         daily_core::AgentKind::Fix => {
                             self.fixes.apply(fix::Update::from(r));
                         }
@@ -985,7 +1007,10 @@ impl App {
                                 sheet.on_agent(r);
                             }
                         }
-                        _ => {}
+                        _ => {
+                            // Kinds added later (e.g. act) land on their card by id.
+                            self.fixes.apply(fix::Update::from(r));
+                        }
                     }
                 }
                 match e {
@@ -1135,22 +1160,19 @@ impl App {
             }
 
             Message::FixFor(subj) => return self.fix_for(subj),
-            Message::ActFor(subj) => {
-                // The AI panel's prompt box, focused, with the item in context.
-                // (Arc items have no Sel; the panel opens without a focus item.)
-                let sel = match subj {
-                    FixSubject::Item(s) => Some(s),
-                    FixSubject::Arc(_) => None,
-                };
-                return self.open_ai(sel);
-            }
+            Message::ActFor(subj) => return self.act_for(subj),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
-                    let fix_retry = matches!(out, fix::Outgoing::Fix { .. });
+                    let new_card =
+                        matches!(out, fix::Outgoing::Fix { .. } | fix::Outgoing::Act { .. });
                     let id = self.send(out);
-                    if fix_retry {
+                    if new_card {
                         self.fixes.rekey(&local, &id);
+                        // The panel follows the card it just started.
+                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                            sheet.fix = self.fixes.list.len().checked_sub(1);
+                        }
                     }
                 }
             }
@@ -1322,6 +1344,9 @@ fn trace_bus(e: &SyncEvent) {
         SyncEvent::Mail(v) => ("mail", v.len(), 0),
         SyncEvent::Events(v) => ("events", v.len(), 0),
         SyncEvent::SourceStatus(_) => ("source_status", 1, 0),
+        SyncEvent::ArcUpserted { items, new } => ("arc_upserted", items.len(), new.len()),
+        SyncEvent::AgentResult(_) => ("agent_result", 1, 0),
+        SyncEvent::AgentRequest { .. } => ("agent_request", 1, 0),
         _ => ("other", 0, 0),
     };
     eprintln!(
@@ -1776,6 +1801,39 @@ mod tests {
             panic!()
         };
         assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn act_sends_the_typed_instruction_with_the_item() {
+        let mut a = app();
+        let _ = a.update(Message::ActFor(FixSubject::Item(Sel::Pr(0))));
+        assert!(a.fixes.compose.is_some());
+        // Empty prompt: nothing is sent.
+        let _ = a.update(Message::Fix(fix::Msg::ComposeSend));
+        assert!(a.agent_out.is_empty());
+        for ch in "rebase it".chars() {
+            let _ = a.update(Message::Fix(fix::Msg::ComposeAction(
+                iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(
+                    ch,
+                )),
+            )));
+        }
+        let _ = a.update(Message::Fix(fix::Msg::ComposeSend));
+        let Some(fix::Outgoing::Act { prompt, target, .. }) = a.agent_out.last() else {
+            panic!("no act queued: {:?}", a.agent_out)
+        };
+        assert_eq!(prompt, "rebase it");
+        assert_eq!(target.kind, daily_core::AgentItemType::Pr);
+        assert!(a.fixes.compose.is_none());
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.fix, Some(0));
+        assert_eq!(a.fixes.list[0].prompt.as_deref(), Some("rebase it"));
+        // Closing the panel drops an open prompt box.
+        let _ = a.update(Message::ActFor(FixSubject::Item(Sel::Pr(0))));
+        a.close_modal();
+        assert!(a.fixes.compose.is_none());
     }
 
     #[test]

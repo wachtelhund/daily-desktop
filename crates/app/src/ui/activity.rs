@@ -341,7 +341,7 @@ pub fn view<'a>(
         column![
             muted("No agent activity yet."),
             faint(
-                "Press Fix on anything in Do next. Your agent's proposals, approvals and runs show up here live."
+                "Press Act or Fix on anything in Do next. Your agent's proposals, approvals and runs show up here live."
             ),
         ]
         .spacing(space::SM)

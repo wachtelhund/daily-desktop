@@ -143,10 +143,14 @@ pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Resu
         });
     }
     let Some(s) = stats(store, kind) else {
+        let fetch = match kind {
+            SourceKind::Arc => "read the projects and sites from Arc",
+            _ => &format!("fetch {what} with your own connection"),
+        };
         return Err(Error::SetupNeeded {
             tool: ProviderId::AgentBridge.as_str().into(),
             hint: format!(
-                "waiting for the agent's first push: fetch {what} with your own connection and run `daily ingest {what} --json <file>` (see ~/.daily/SETUP.md)"
+                "waiting for the agent's first push: {fetch} and run `daily ingest {what} --json <file>` (see ~/.daily/SETUP.md)"
             ),
         });
     };

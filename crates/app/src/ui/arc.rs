@@ -159,8 +159,8 @@ struct Cols {
 const DUE_W: f32 = 84.0;
 const OWNER_W: f32 = 132.0;
 const PHASE_W: f32 = 150.0;
-/// The Fix button column.
-const FIX_W: f32 = 72.0;
+/// The Act + Fix buttons column.
+const FIX_W: f32 = 150.0;
 const ROW_PAD: f32 = 2.0 * space::MD + 2.0 * space::SM;
 
 impl Cols {
@@ -283,9 +283,13 @@ fn item_row(app: &App, i: u32, c: Cols, today: NaiveDate) -> Element<'_, Message
         ));
     }
     r = r.push(
-        container(super::fix::button(Message::FixFor(super::FixSubject::Arc(
-            i,
-        ))))
+        container(
+            row![
+                super::fix::act_button(Message::ActFor(super::FixSubject::Arc(i))),
+                super::fix::button(Message::FixFor(super::FixSubject::Arc(i))),
+            ]
+            .spacing(space::XS),
+        )
         .width(Length::Fixed(FIX_W))
         .align_x(iced::alignment::Horizontal::Right),
     );
