@@ -354,6 +354,7 @@ fn kind_glyph(k: AgentKind) -> &'static str {
         AgentKind::Dismiss => "×",
         AgentKind::MarkRead | AgentKind::MarkUnread => "✉",
         AgentKind::DoIt => "▶",
+        AgentKind::Sync => "↻",
         AgentKind::StepDone | AgentKind::StepUndone => "☑",
     }
 }
@@ -377,7 +378,7 @@ fn elapsed(e: &Entry, now: Instant) -> String {
 }
 
 /// The running glyph: a rotating quarter (static when motion is reduced).
-fn spinner(app: &App) -> &'static str {
+pub fn spinner(app: &App) -> &'static str {
     const F: [&str; 4] = ["◐", "◓", "◑", "◒"];
     let p = motion::cycle(app.page_since, motion::dur::BREATHE, app.clock.now);
     F[((p * 4.0) as usize).min(3)]
