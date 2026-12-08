@@ -116,9 +116,6 @@ pub enum Outgoing {
     },
 }
 
-// Drained into dd-link's outbox by its app API (`agent::request`); until
-// that lands the queue (`App::agent_out`) is read by tests.
-#[allow(dead_code)]
 impl Outgoing {
     pub fn request_id(&self) -> &str {
         match self {
@@ -129,56 +126,32 @@ impl Outgoing {
         }
     }
 
-    /// The v1 webhook body (dd-link signs and delivers it via the outbox).
-    /// Approve/dismiss get their own request id; the body names the fix.
-    pub fn body(&self, own_id: String) -> daily_agentlink::webhook::RequestBody {
-        use daily_agentlink::webhook::{Approve, Dismiss, RequestBody};
-        use daily_core::AgentKind;
-        match self {
-            Outgoing::Fix {
-                request_id,
-                target,
+    /// The request for dd-link's outbox (`agent::request` signs and
+    /// delivers it; approve/dismiss get their own id there).
+    pub fn to_request(&self) -> crate::agent::Request {
+        use crate::agent::Request;
+        match self.clone() {
+            Outgoing::Fix { target, prompt, .. } => Request::Fix {
+                item: target,
                 prompt,
-            } => {
-                let mut b = RequestBody::new(request_id.clone(), AgentKind::Fix);
-                b.item = Some(target.clone());
-                b.prompt = prompt.clone();
-                b
-            }
-            Outgoing::Ask {
-                request_id,
-                prompt,
-                item,
-            } => {
-                let mut b = RequestBody::new(request_id.clone(), AgentKind::Ask);
-                b.prompt = Some(prompt.clone());
-                b.item = item.clone();
-                b
-            }
+            },
+            Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
             Outgoing::Approve {
                 request_id,
                 action_id,
                 edited_text,
-            } => {
-                let mut b = RequestBody::new(own_id, AgentKind::Approve);
-                b.approve = Some(Approve {
-                    request_id: request_id.clone(),
-                    action_id: action_id.clone(),
-                    edited_text: edited_text.clone(),
-                });
-                b
-            }
+            } => Request::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            },
             Outgoing::Dismiss {
                 request_id,
                 action_id,
-            } => {
-                let mut b = RequestBody::new(own_id, AgentKind::Dismiss);
-                b.dismiss = Some(Dismiss {
-                    request_id: request_id.clone(),
-                    action_id: action_id.clone(),
-                });
-                b
-            }
+            } => Request::Dismiss {
+                request_id,
+                action_id,
+            },
         }
     }
 }
@@ -267,11 +240,17 @@ impl Fixes {
         })
     }
 
-    /// A fresh request id: a uuid v4 from dd-link, or a local sequence id
-    /// when no randomness is available (tests stay deterministic either way).
+    /// A local id until the outbox assigns the real one ([`Fixes::rekey`]).
     pub fn next_id(&mut self) -> String {
         self.seq += 1;
-        daily_agentlink::webhook::new_request_id().unwrap_or_else(|_| format!("local-{}", self.seq))
+        format!("local-{}", self.seq)
+    }
+
+    /// The outbox accepted fix `old` as `new` (results come back as `new`).
+    pub fn rekey(&mut self, old: &str, new: &str) {
+        if let Some(f) = self.list.iter_mut().find(|f| f.request_id == old) {
+            f.request_id = new.to_owned();
+        }
     }
 
     /// The newest fix for `target`, if any.
@@ -834,7 +813,10 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
 
 /// The agent's display name (agent.json `agent_name`, default "your agent").
 pub fn agent_name(app: &App) -> &str {
-    app.agent_name.as_deref().unwrap_or("Your agent")
+    match app.agent_name.as_deref() {
+        None | Some("your agent") => "Your agent",
+        Some(n) => n,
+    }
 }
 
 #[cfg(test)]
@@ -881,31 +863,33 @@ mod tests {
     }
 
     #[test]
-    fn bodies_validate_against_the_v1_contract() {
-        let fix = Outgoing::Fix {
-            request_id: "r1".into(),
-            target: target(),
-            prompt: None,
-        };
-        let ask = Outgoing::Ask {
-            request_id: "r2".into(),
-            prompt: "What can wait?".into(),
-            item: None,
-        };
-        let ok = Outgoing::Approve {
-            request_id: "r1".into(),
-            action_id: "a1".into(),
-            edited_text: Some("Hi".into()),
-        };
-        let no = Outgoing::Dismiss {
-            request_id: "r1".into(),
-            action_id: None,
-        };
-        for o in [fix, ask, ok, no] {
-            let b = o.body("own".into());
-            b.validate().expect("valid body");
-            let j = serde_json::to_value(&b).unwrap();
-            assert_eq!(j["schema"], "v1");
+    fn requests_validate_against_the_v1_contract() {
+        let all = [
+            Outgoing::Fix {
+                request_id: "r1".into(),
+                target: target(),
+                prompt: None,
+            },
+            Outgoing::Ask {
+                request_id: "r2".into(),
+                prompt: "What can wait?".into(),
+                item: None,
+            },
+            Outgoing::Approve {
+                request_id: "r1".into(),
+                action_id: "a1".into(),
+                edited_text: Some("Hi".into()),
+            },
+            Outgoing::Dismiss {
+                request_id: "r1".into(),
+                action_id: None,
+            },
+        ];
+        for o in all {
+            // The outbox validates the v1 body before it accepts it.
+            let store = daily_store::Store::open_in_memory().unwrap();
+            crate::agent::request_in(&store, o.to_request(), chrono::Utc::now())
+                .expect("valid body");
         }
     }
 

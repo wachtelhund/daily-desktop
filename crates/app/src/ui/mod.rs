@@ -236,6 +236,8 @@ pub struct App {
     agent_name: Option<String>,
     /// No usable agent config: AI features show "Connect your agent".
     agent_missing: bool,
+    /// Requests go to the real outbox (off in tests and snaps).
+    agent_live: bool,
     /// Requests for the agent outbox (dd-link drains this; tests read it).
     agent_out: Vec<fix::Outgoing>,
 
@@ -358,15 +360,10 @@ fn boot() -> (App, Task<Message>) {
     // Spawns threads only; they idle until the first frame.
     let handles = runtime::start();
     let mut app = App::new(snap, load_error, handles);
-    // Only the display name is kept; the webhook URL never reaches the UI.
-    let cfg = daily_agentlink::webhook::load_config(&daily_agentlink::setup::setup_dir())
-        .ok()
-        .flatten();
-    app.agent_missing = cfg.is_none();
-    app.agent_name = cfg
-        .and_then(|c| c.agent_name)
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty());
+    // Only the display name reaches the UI; the webhook URL never does.
+    app.agent_live = true;
+    app.agent_missing = !crate::agent::configured();
+    app.agent_name = Some(crate::agent::agent_name());
     startup::mark("boot done");
     (app, Task::none())
 }
@@ -413,6 +410,7 @@ impl App {
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
+            agent_live: false,
             agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),
@@ -612,9 +610,36 @@ impl App {
 
     fn open_ai(&mut self, s: Option<Sel>) -> Task<Message> {
         self.close_modal();
+        self.refresh_agent();
         let sheet = ai_sheet::Sheet::new(self, s);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// Re-read the agent config (agent.json may appear while Daily runs).
+    fn refresh_agent(&mut self) {
+        if self.agent_live {
+            self.agent_missing = !crate::agent::configured();
+            self.agent_name = Some(crate::agent::agent_name());
+        }
+    }
+
+    /// Hand a request to the agent outbox. Returns the outbox's request id
+    /// (the local one when the outbox is unavailable, e.g. in tests, where
+    /// requests stay in `agent_out`).
+    fn send(&mut self, out: fix::Outgoing) -> String {
+        let local = out.request_id().to_owned();
+        if self.agent_live {
+            match crate::agent::request(out.to_request()) {
+                Ok(id) => return id,
+                Err(e) => {
+                    log::warn!("agent outbox: {e}");
+                    self.notice = Some("Could not queue the request for your agent");
+                }
+            }
+        }
+        self.agent_out.push(out);
+        local
     }
 
     /// The wire target and a title for a Fix subject.
@@ -682,13 +707,16 @@ impl App {
             return Task::none();
         };
         if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
-            self.agent_out.push(out);
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
         }
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
             FixSubject::Arc(_) => None,
         };
         self.close_modal();
+        self.refresh_agent();
         let mut sheet = ai_sheet::Sheet::new(self, sel);
         sheet.fix = self.fixes.for_target(&target);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
@@ -1028,7 +1056,12 @@ impl App {
             Message::FixFor(subj) => return self.fix_for(subj),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
-                    self.agent_out.push(out);
+                    let local = out.request_id().to_owned();
+                    let fix_retry = matches!(out, fix::Outgoing::Fix { .. });
+                    let id = self.send(out);
+                    if fix_retry {
+                        self.fixes.rekey(&local, &id);
+                    }
                 }
             }
             Message::ArcOpen(i) => {
@@ -1119,15 +1152,15 @@ impl App {
                     Some(ai_sheet::Submit::Ask { prompt }) => {
                         let sel = sheet.sel;
                         let item = sel.and_then(|s| self.fix_target(FixSubject::Item(s)));
-                        let request_id = self.fixes.next_id();
-                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
-                            sheet.asked(request_id.clone(), Instant::now());
-                        }
-                        self.agent_out.push(fix::Outgoing::Ask {
-                            request_id,
+                        let local = self.fixes.next_id();
+                        let id = self.send(fix::Outgoing::Ask {
+                            request_id: local,
                             prompt,
                             item: item.map(|t| t.0),
                         });
+                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                            sheet.asked(id, Instant::now());
+                        }
                     }
                     None => {}
                 }
