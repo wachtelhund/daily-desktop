@@ -88,7 +88,8 @@ pub struct App {
     derived: Derived,
     now: DateTime<Local>,
     page: Page,
-    handshake: Option<Result<daily_agentlink::Handshake, String>>,
+    /// First-run state (link agent's extension point).
+    first_run: first_run::State,
     update: UpdateState,
     load_error: Option<String>,
     /// Set once the first frame has been drawn (stops the frame probe).
@@ -126,7 +127,12 @@ pub struct App {
 pub enum Message {
     // First run (owned by agentlink; see first_run.rs).
     ConnectAgent,
-    Handshake(Result<daily_agentlink::Handshake, String>),
+    Handshake(first_run::HandshakeResult),
+    OpenAgent(daily_agentlink::AgentTarget),
+    AgentOpened(
+        daily_agentlink::AgentTarget,
+        Result<daily_agentlink::AgentOpened, String>,
+    ),
 
     Navigate(Page),
     Bus(Bus),
@@ -169,6 +175,7 @@ pub enum Message {
 }
 
 pub fn run() -> iced::Result {
+    startup::mark("ui::run");
     // Fonts + snapshot load in parallel with window and GPU setup.
     startup::prewarm();
     let mut app = iced::application(boot, update, view)
@@ -182,6 +189,7 @@ pub fn run() -> iced::Result {
     for f in theme::FONT_FILES {
         app = app.font(f);
     }
+    startup::mark("iced run");
     app.run()
 }
 
@@ -205,12 +213,13 @@ impl App {
         let now = Local::now();
         let week_start = derived::monday_of(now.date_naive());
         let derived = Derived::build(&snap, now, week_start);
+        let first_run = first_run::State::new(snap.setup_complete);
         Self {
             snap,
             derived,
             now,
             page: Page::Overview,
-            handshake: None,
+            first_run,
             update: UpdateState::Idle,
             load_error,
             drawn: false,
@@ -440,7 +449,7 @@ impl App {
 
     fn on_key(&mut self, p: keys::Press) -> Task<Message> {
         use keys::{Action as A, Go};
-        if !self.snap.setup_complete {
+        if self.first_run.is_first_run() {
             return Task::none();
         }
         let Some(action) = self
@@ -539,13 +548,15 @@ impl App {
 
     fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
-            Message::ConnectAgent => {
-                // Writes one small file and runs `pbcopy`: fast, but keep it off the UI thread anyway.
-                return Task::perform(first_run::connect(), Message::Handshake);
-            }
-            Message::Handshake(r) => self.handshake = Some(r),
+            m @ (Message::ConnectAgent
+            | Message::Handshake(_)
+            | Message::OpenAgent(_)
+            | Message::AgentOpened(..)) => return self.first_run.update(m),
             Message::Navigate(p) => self.page = p,
             Message::Bus(Bus::Sync(e)) => {
+                if let SyncEvent::SetupChanged { complete } = e {
+                    self.first_run.on_setup_changed(complete);
+                }
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
@@ -553,9 +564,14 @@ impl App {
                 self.rebuild();
             }
             Message::Bus(Bus::Update(s)) => self.update = s,
+            Message::Bus(Bus::AgentContact) => self.first_run.on_agent_contact(),
             Message::Drawn => {
                 self.drawn = true;
                 startup::first_frame();
+                if startup::bench() {
+                    println!("{}", startup::bench_line());
+                    return iced::exit();
+                }
             }
             Message::Tick => {
                 let was_current = self.week_start == derived::monday_of(self.now.date_naive());
@@ -841,17 +857,18 @@ fn view(app: &App) -> Element<'_, Message> {
     if !app.drawn {
         startup::mark("view");
     }
-    let body = if app.snap.setup_complete {
-        shell(app)
+    let first = app.first_run.is_first_run();
+    let body = if first {
+        // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
+        first_run::view(&app.first_run, &app.snap)
     } else {
-        // Extension point: the first-run screen and handshake live in first_run.rs.
-        first_run::view(app.handshake.as_ref())
+        shell(app)
     };
     let base = container(body)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::app_bg);
-    let Some(modal) = &app.modal else {
+    let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
         return base.into();
     };
     let (sheet, top) = match modal {
@@ -1147,8 +1164,32 @@ mod tests {
         let _ = view(&a);
         let _ = a.update(Message::AiFor(Sel::Pr(0)));
         let _ = view(&a);
-        a.snap.setup_complete = false;
         a.modal = None;
         let _ = view(&a);
+    }
+
+    #[test]
+    fn first_run_is_the_only_screen_until_setup_completes() {
+        let (sync, _) = channel();
+        let (update, _) = channel();
+        let mut snap = fixtures::snapshot();
+        snap.setup_complete = false;
+        let mut a = App::new(snap, None, Handles { sync, update });
+        assert!(a.first_run.is_first_run());
+        // Shortcuts (⌘K, g m …) do nothing before setup.
+        let _ = a.update(Message::Key(keys::Press {
+            key: keys::K::Char('k'),
+            command: true,
+            other_modifier: false,
+            captured: false,
+            repeat: false,
+        }));
+        assert!(a.modal.is_none());
+        let _ = view(&a);
+        let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::SetupChanged {
+            complete: true,
+        })));
+        assert!(!a.first_run.is_first_run());
+        assert!(a.snap.setup_complete);
     }
 }
