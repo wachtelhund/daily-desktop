@@ -9,15 +9,16 @@
 
 mod ai_sheet;
 mod bench;
-mod calendar;
 mod derived;
 mod first_run;
 mod github;
 mod keys;
-mod mail;
 mod overview;
+mod pages;
 mod palette;
 mod widgets;
+
+use pages::{calendar, mail};
 
 use crate::jobs;
 use crate::runtime::{self, Bus, Handles, SyncRequest};
@@ -115,6 +116,8 @@ pub struct App {
     // Calendar
     week_start: NaiveDate,
     sel_event: Option<String>,
+    /// The day shown in the calendar's agenda and mini month.
+    cal_day: NaiveDate,
 
     // GitHub
     sel_gh: Option<ItemRef>,
@@ -165,6 +168,8 @@ pub enum Message {
 
     WeekShift(i32),
     WeekToday,
+    /// Show this day in the agenda (and its week in the grid).
+    CalDay(NaiveDate),
     OpenVideo(u32),
 
     PaletteOpen,
@@ -244,6 +249,7 @@ impl App {
             draft_for: None,
             week_start,
             sel_event: None,
+            cal_day: now.date_naive(),
             sel_gh: None,
             query: String::new(),
             results: Vec::new(),
@@ -332,7 +338,8 @@ impl App {
             Sel::Event(i) => {
                 if let Some(e) = self.snap.events.get(i as usize) {
                     self.sel_event = Some(e.id.clone());
-                    let wk = derived::monday_of(e.start.with_timezone(&Local).date_naive());
+                    self.cal_day = e.start.with_timezone(&Local).date_naive();
+                    let wk = derived::monday_of(self.cal_day);
                     if wk != self.week_start {
                         self.week_start = wk;
                         self.rebuild();
@@ -593,9 +600,13 @@ impl App {
             }
             Message::Tick => {
                 let was_current = self.week_start == derived::monday_of(self.now.date_naive());
+                let was_today = self.cal_day == self.now.date_naive();
                 self.now = Local::now();
                 if was_current {
                     self.week_start = derived::monday_of(self.now.date_naive());
+                }
+                if was_today {
+                    self.cal_day = self.now.date_naive();
                 }
                 self.notice = None;
                 self.rebuild();
@@ -678,11 +689,21 @@ impl App {
 
             Message::WeekShift(d) => {
                 self.week_start += chrono::Duration::weeks(i64::from(d));
+                self.cal_day += chrono::Duration::weeks(i64::from(d));
                 self.rebuild();
             }
             Message::WeekToday => {
-                self.week_start = derived::monday_of(self.now.date_naive());
+                self.cal_day = self.now.date_naive();
+                self.week_start = derived::monday_of(self.cal_day);
                 self.rebuild();
+            }
+            Message::CalDay(d) => {
+                self.cal_day = d;
+                let wk = derived::monday_of(d);
+                if wk != self.week_start {
+                    self.week_start = wk;
+                    self.rebuild();
+                }
             }
             Message::OpenVideo(i) => {
                 if let Some(u) = self

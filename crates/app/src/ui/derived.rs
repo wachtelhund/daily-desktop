@@ -7,22 +7,22 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike};
 use daily_core::{CalendarEvent, ItemRef, PrRole, Priority, Snapshot};
 use std::collections::HashMap;
 
-pub const WEEKDAYS_SHORT: [&str; 7] = ["mån", "tis", "ons", "tor", "fre", "lör", "sön"];
+pub const WEEKDAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 pub const MONTHS_SHORT: [&str; 12] = [
-    "jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec",
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 // ---------------------------------------------------------------------------
-// Formatting (Swedish)
+// Formatting (English)
 // ---------------------------------------------------------------------------
 
-/// "14:02" today, "i går", "mån" within the week, else "6 dec".
+/// "14:02" today, "Yesterday", "Mon" within the week, else "6 Dec".
 pub fn mail_time(t: DateTime<Local>, now: DateTime<Local>) -> String {
     let (d, today) = (t.date_naive(), now.date_naive());
     if d == today {
         t.format("%H:%M").to_string()
     } else if Some(d) == today.pred_opt() {
-        "i går".to_owned()
+        "Yesterday".to_owned()
     } else if d < today && (today - d).num_days() < 7 {
         WEEKDAYS_SHORT[d.weekday().num_days_from_monday() as usize].to_owned()
     } else {
@@ -30,24 +30,24 @@ pub fn mail_time(t: DateTime<Local>, now: DateTime<Local>) -> String {
     }
 }
 
-/// "nyss", "12 min", "3 h", "i går", "5 d".
+/// "now", "12 min", "3 h", "yesterday", "5 d".
 pub fn ago(t: DateTime<Local>, now: DateTime<Local>) -> String {
     let m = (now - t).num_minutes();
     match m {
-        ..=0 => "nyss".to_owned(),
+        ..=0 => "now".to_owned(),
         1..=59 => format!("{m} min"),
         60..=1439 => format!("{} h", m / 60),
-        1440..=2879 => "i går".to_owned(),
+        1440..=2879 => "yesterday".to_owned(),
         _ => format!("{} d", m / 1440),
     }
 }
 
 pub fn priority_label(p: Priority) -> &'static str {
     match p {
-        Priority::Urgent => "Brådskande",
-        Priority::High => "Viktigt",
+        Priority::Urgent => "Urgent",
+        Priority::High => "High",
         Priority::Normal => "Normal",
-        Priority::Low => "Låg",
+        Priority::Low => "Low",
     }
 }
 
@@ -75,15 +75,18 @@ pub enum MailFilter {
     Important,
     All,
     Unread,
+    /// Starred (flagged) mail.
+    Starred,
 }
 
 impl MailFilter {
-    pub const ALL: [MailFilter; 3] = [Self::Important, Self::All, Self::Unread];
+    pub const ALL: [MailFilter; 4] = [Self::Important, Self::All, Self::Unread, Self::Starred];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Important => "Viktigast",
-            Self::All => "Alla",
-            Self::Unread => "Olästa",
+            Self::Important => "Important",
+            Self::All => "All",
+            Self::Unread => "Unread",
+            Self::Starred => "Starred",
         }
     }
 }
@@ -96,12 +99,16 @@ pub struct MailRow {
 }
 
 pub struct EventRow {
-    /// "09:00" or "heldag".
+    /// "09:00" or "all day".
     pub start: String,
-    /// "09:00–10:00" or "Heldag".
+    /// "09:00–10:00" or "All day".
     pub span: String,
-    /// "tis 8 dec".
+    /// "Tue 8 Dec".
     pub day: String,
+    /// "45 min", "1 h 30", "" for all-day.
+    pub length: String,
+    /// Per-calendar accent (stable hash of the calendar name).
+    pub accent: iced::Color,
 }
 
 pub struct GhRow {
@@ -192,8 +199,12 @@ pub struct Placed {
 #[derive(Debug, Default)]
 pub struct DayLayout {
     pub date: Option<NaiveDate>,
-    /// "tis 8".
+    /// "Tue 8".
     pub label: String,
+    /// "TUE".
+    pub dow: &'static str,
+    /// "8".
+    pub num: String,
     pub all_day: Vec<u32>,
     /// Non-overlapping columns; events within a lane are sorted by start.
     pub lanes: Vec<Vec<Placed>>,
@@ -201,7 +212,7 @@ pub struct DayLayout {
 
 #[derive(Debug, Default)]
 pub struct Week {
-    /// "v.50 · 7–13 december".
+    /// "Week 50 · 7–13 December".
     pub title: String,
     pub days: Vec<DayLayout>,
     pub first_hour: u32,
@@ -210,19 +221,30 @@ pub struct Week {
 }
 
 pub const MONTHS_LONG: [&str; 12] = [
-    "januari",
-    "februari",
-    "mars",
-    "april",
-    "maj",
-    "juni",
-    "juli",
-    "augusti",
-    "september",
-    "oktober",
-    "november",
-    "december",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
+
+const WEEKDAYS_CAPS: [&str; 7] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+
+/// "45 min", "1 h", "1 h 30".
+pub fn duration_label(mins: i64) -> String {
+    match (mins / 60, mins % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m:02}"),
+    }
+}
 
 /// Lay out the week starting at `start` (a Monday): all-day rows per day and
 /// timed events packed into non-overlapping lanes. Pure; tested below.
@@ -235,6 +257,8 @@ pub fn week_layout(events: &[CalendarEvent], start: NaiveDate) -> Week {
             DayLayout {
                 date: Some(d),
                 label: format!("{} {}", WEEKDAYS_SHORT[i as usize], d.day()),
+                dow: WEEKDAYS_CAPS[i as usize],
+                num: d.day().to_string(),
                 ..Default::default()
             }
         })
@@ -312,7 +336,7 @@ pub fn week_layout(events: &[CalendarEvent], start: NaiveDate) -> Week {
         )
     };
     Week {
-        title: format!("v.{} · {range}", start.iso_week().week()),
+        title: format!("Week {} · {range}", start.iso_week().week()),
         days,
         first_hour: first_hour.min(23),
         last_hour: last_hour.clamp(first_hour + 1, 24),
@@ -331,6 +355,7 @@ pub struct Derived {
     mail_important: Vec<u32>,
     mail_all: Vec<u32>,
     mail_unread: Vec<u32>,
+    mail_starred: Vec<u32>,
     pub events: Vec<EventRow>,
     /// Today's events by start time.
     pub today_events: Vec<u32>,
@@ -385,6 +410,11 @@ impl Derived {
             .copied()
             .filter(|&i| snap.mail[i as usize].unread)
             .collect();
+        let mail_starred = mail_all
+            .iter()
+            .copied()
+            .filter(|&i| snap.mail[i as usize].flagged)
+            .collect();
 
         let events: Vec<EventRow> = snap
             .events
@@ -399,17 +429,22 @@ impl Derived {
                     d.day(),
                     MONTHS_SHORT[d.month0() as usize]
                 );
+                let accent = crate::theme::accent_for(&e.calendar);
                 if e.all_day {
                     EventRow {
-                        start: "heldag".to_owned(),
-                        span: "Heldag".to_owned(),
+                        start: "all day".to_owned(),
+                        span: "All day".to_owned(),
                         day,
+                        length: String::new(),
+                        accent,
                     }
                 } else {
                     EventRow {
                         start: s.format("%H:%M").to_string(),
                         span: format!("{}–{}", s.format("%H:%M"), en.format("%H:%M")),
                         day,
+                        length: duration_label((en - s).num_minutes()),
+                        accent,
                     }
                 }
             })
@@ -554,6 +589,7 @@ impl Derived {
             mail_important,
             mail_all,
             mail_unread,
+            mail_starred,
             events,
             today_events,
             prs,
@@ -571,6 +607,7 @@ impl Derived {
             MailFilter::Important => &self.mail_important,
             MailFilter::All => &self.mail_all,
             MailFilter::Unread => &self.mail_unread,
+            MailFilter::Starred => &self.mail_starred,
         }
     }
 
@@ -632,12 +669,15 @@ mod tests {
     }
 
     #[test]
-    fn swedish_relative_times() {
+    fn english_relative_times() {
         let now = local(2026, 12, 8, 12, 0);
         assert_eq!(mail_time(local(2026, 12, 8, 9, 5), now), "09:05");
-        assert_eq!(mail_time(local(2026, 12, 7, 9, 5), now), "i går");
-        assert_eq!(mail_time(local(2026, 12, 4, 9, 5), now), "fre");
-        assert_eq!(mail_time(local(2026, 11, 20, 9, 5), now), "20 nov");
+        assert_eq!(mail_time(local(2026, 12, 7, 9, 5), now), "Yesterday");
+        assert_eq!(mail_time(local(2026, 12, 4, 9, 5), now), "Fri");
+        assert_eq!(mail_time(local(2026, 11, 20, 9, 5), now), "20 Nov");
+        assert_eq!(duration_label(45), "45 min");
+        assert_eq!(duration_label(60), "1 h");
+        assert_eq!(duration_label(90), "1 h 30");
         assert_eq!(ago(local(2026, 12, 8, 11, 48), now), "12 min");
         assert_eq!(ago(local(2026, 12, 8, 9, 0), now), "3 h");
         assert_eq!(ago(local(2026, 12, 3, 9, 0), now), "5 d");
@@ -656,7 +696,8 @@ mod tests {
         let w = week_layout(&evs, mon);
         assert_eq!(w.days.len(), 7);
         let tue = &w.days[1];
-        assert_eq!(tue.label, "tis 8");
+        assert_eq!(tue.label, "Tue 8");
+        assert_eq!((tue.dow, tue.num.as_str()), ("TUE", "8"));
         assert_eq!(tue.lanes.len(), 2);
         // "c" starts when "a" ends, so it reuses lane 0.
         assert_eq!(
@@ -673,7 +714,7 @@ mod tests {
                 .all(|d| d.lanes.iter().flatten().all(|p| p.idx != 4))
         );
         assert_eq!((w.first_hour, w.last_hour), (8, 18));
-        assert_eq!(w.title, "v.50 · 7–13 december");
+        assert_eq!(w.title, "Week 50 · 7–13 December");
     }
 
     #[test]

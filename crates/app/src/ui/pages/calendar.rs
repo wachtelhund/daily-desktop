@@ -2,9 +2,9 @@
 //! `derived::week_layout` (lanes for overlaps), so the view only stacks spacers
 //! and blocks. Today's column has a faint wash and a cyan "now" line.
 
-use super::derived::{Placed, Week};
-use super::widgets::{ai_button, ghost, line, mono, muted, page_title, pill};
-use super::{App, Message, Sel};
+use crate::ui::derived::{Placed, Week};
+use crate::ui::widgets::{ai_button, ghost, line, mono, muted, page_title, pill};
+use crate::ui::{App, Message, Sel};
 use crate::jobs;
 use crate::theme::{self, color, layout, size, space};
 use chrono::{Local, Timelike};

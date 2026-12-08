@@ -2,9 +2,9 @@
 //! pane with the AI priority/insight, the body and a reply-draft editor.
 //! Daily never sends mail; the draft is copied into the user's mail client.
 
-use super::derived::{MailFilter, priority_label};
-use super::widgets::{ai_button, ghost, line, mono, muted, pill};
-use super::{App, Message, Sel};
+use crate::ui::derived::{MailFilter, priority_label};
+use crate::ui::widgets::{ai_button, ghost, line, mono, muted, pill};
+use crate::ui::{App, Message, Sel};
 use crate::theme::{self, color, layout, size, space};
 use crate::vlist;
 use iced::widget::{button, column, container, row, scrollable, text, text_editor};
@@ -227,7 +227,7 @@ fn detail(app: &App) -> Element<'_, Message> {
 pub fn view(app: &App) -> Element<'_, Message> {
     let t = app.scroll_bench.is_some().then(std::time::Instant::now);
     let page = page(app);
-    if let (Some(t), Ok(mut v)) = (t, super::bench::VIEW_MS.lock()) {
+    if let (Some(t), Ok(mut v)) = (t, crate::ui::bench::VIEW_MS.lock()) {
         v.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     page

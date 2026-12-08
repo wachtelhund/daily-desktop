@@ -70,18 +70,44 @@ pub mod color {
     pub const BACKDROP: Color = alpha(BG, 0.72);
     /// Hour lines in the week grid.
     pub const GRID: Color = alpha(BORDER, 0.55);
+    /// Half-hour lines in the week grid (fainter).
+    pub const GRID_HALF: Color = alpha(BORDER, 0.22);
+
+    /// Per-calendar / per-sender accents (event blocks, avatars). Picked by a
+    /// stable hash of the calendar or sender name; orange is never used here
+    /// (reserved for urgent).
+    pub const ACCENTS: [Color; 5] = [CYAN, MAGENTA, VIOLET_LIGHT, SKY, ROSE];
+    /// Lighter violet that reads as text on dark surfaces.
+    pub const VIOLET_LIGHT: Color = hex(0xb48cff);
+    pub const SKY: Color = hex(0x5ea8ff);
+    pub const ROSE: Color = hex(0xff7eb6);
 }
 
 /// Fixed layout metrics (virtualised lists and the week grid rely on them).
 pub mod layout {
     /// One mail row in the virtualised list (px). Rows are exactly this tall.
-    pub const MAIL_ROW: f32 = 68.0;
+    pub const MAIL_ROW: f32 = 84.0;
     /// Width of the mail list column.
-    pub const MAIL_LIST: f32 = 380.0;
+    pub const MAIL_LIST: f32 = 384.0;
+    /// Width of the AI insight panel (mail page, right).
+    pub const INSIGHT_W: f32 = 340.0;
+    /// Readable measure for the mail body.
+    pub const READ_W: f32 = 720.0;
+    /// Avatar circle (initials) in mail rows / thread header.
+    pub const AVATAR: f32 = 32.0;
+    pub const AVATAR_LG: f32 = 40.0;
     /// One hour in the week grid (px).
-    pub const HOUR: f32 = 48.0;
+    pub const HOUR: f32 = 56.0;
     /// Width of the hour labels left of the week grid.
-    pub const HOUR_LABEL: f32 = 48.0;
+    pub const HOUR_LABEL: f32 = 52.0;
+    /// Right column of the calendar page (mini month, agenda, detail).
+    pub const CAL_SIDE: f32 = 304.0;
+    /// One day cell in the mini month.
+    pub const MINI_CELL: f32 = 34.0;
+    /// Height of the "now" line in the week grid.
+    pub const NOW_LINE: f32 = 2.0;
+    /// Width of the accent bar on event blocks / unread rows.
+    pub const ACCENT_BAR: f32 = 3.0;
     /// Command palette / AI sheet / help widths.
     pub const PALETTE_W: f32 = 620.0;
     pub const SHEET_W: f32 = 460.0;
@@ -137,6 +163,14 @@ pub mod size {
     pub const DISPLAY: f32 = 34.0;
     /// KPI numbers (mono).
     pub const KPI: f32 = 30.0;
+}
+
+#[allow(dead_code)]
+pub mod size_extra {
+    /// Small-caps section labels ("WHY IT MATTERS").
+    pub const LABEL: f32 = 11.0;
+    /// Big mono day number in the week header.
+    pub const DAY_NUM: f32 = 22.0;
 }
 
 pub mod glow {
@@ -563,6 +597,287 @@ pub fn priority_color(p: daily_core::Priority) -> Color {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Mail & Calendar pages
+// ---------------------------------------------------------------------------
+
+/// Stable accent for a name (sender, calendar): same name, same colour.
+pub fn accent_for(name: &str) -> Color {
+    // FNV-1a: tiny, stable across runs and platforms.
+    let mut h: u32 = 0x811c_9dc5;
+    for b in name.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    color::ACCENTS[(h as usize) % color::ACCENTS.len()]
+}
+
+/// Initials avatar: tinted disc with an accent hairline.
+pub fn avatar(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, 0.16))),
+        border: border(alpha(c, 0.55), radius::PILL),
+        text_color: Some(c),
+        ..Default::default()
+    }
+}
+
+/// A mail list row. Unread rows get a faint lift in surface colour; the
+/// selected one is the active element (violet edge + soft glow).
+pub fn mail_row(selected: bool, unread: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |t, status| {
+        let mut s = row_item(selected)(t, status);
+        if !selected
+            && unread
+            && !matches!(status, button::Status::Hovered | button::Status::Pressed)
+        {
+            s.background = Some(Background::Color(alpha(color::SURFACE, 0.55)));
+        }
+        s
+    }
+}
+
+/// Thin vertical accent bar (unread marker, event edge).
+pub fn bar(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        border: Border {
+            radius: radius::PILL.into(),
+            ..Default::default()
+        },
+        shadow: glow(c, glow::ALPHA),
+        ..Default::default()
+    }
+}
+
+/// Small glowing status dot (key accent).
+pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        border: border(c, radius::PILL),
+        shadow: glow(c, glow::ALPHA_STRONG),
+        ..Default::default()
+    }
+}
+
+/// AI priority badge. Urgent/high are key accents and carry the glow.
+pub fn priority_badge(p: daily_core::Priority) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let c = priority_color(p);
+        let loud = p >= daily_core::Priority::High;
+        container::Style {
+            background: Some(Background::Color(alpha(c, if loud { 0.16 } else { 0.10 }))),
+            border: border(alpha(c, if loud { 0.9 } else { 0.5 }), radius::PILL),
+            shadow: if loud {
+                glow(c, glow::ALPHA)
+            } else {
+                Shadow::default()
+            },
+            text_color: Some(c),
+            ..Default::default()
+        }
+    }
+}
+
+/// Side panel (AI insight, calendar side column): raised, hairline left edge.
+pub fn side_panel(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BG_RAISED)),
+        border: Border {
+            color: color::BORDER,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// The AI insight card: inset surface with a magenta hairline (key accent).
+pub fn insight_card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::SURFACE)),
+        border: border(alpha(color::MAGENTA, 0.45), radius::LG),
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// Collapsed earlier message in a thread.
+pub fn thread_stub(_: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if hovered {
+            color::SURFACE_HOVER
+        } else {
+            alpha(color::SURFACE, 0.6)
+        })),
+        text_color: color::TEXT,
+        border: border(
+            if hovered {
+                color::BORDER_HOVER
+            } else {
+                color::BORDER
+            },
+            radius::MD,
+        ),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Inline code chip (`daily ingest mail`).
+pub fn code(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BG)),
+        border: border(alpha(color::CYAN, 0.35), radius::SM),
+        text_color: Some(color::CYAN),
+        ..Default::default()
+    }
+}
+
+/// Empty-state emblem: a ringed glyph with a soft glow (key accent).
+pub fn emblem(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, 0.08))),
+        border: border(alpha(c, 0.7), radius::PILL),
+        shadow: glow(c, glow::ALPHA),
+        text_color: Some(c),
+        ..Default::default()
+    }
+}
+
+/// A timed event block: tinted fill, accent edge; selected glows. Declined /
+/// tentative events are drawn quieter.
+pub fn event_card(
+    c: Color,
+    selected: bool,
+    quiet: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = match (selected, hovered, quiet) {
+            (true, _, _) => 0.30,
+            (_, true, _) => 0.24,
+            (_, _, true) => 0.07,
+            _ => 0.16,
+        };
+        let edge = if selected {
+            c
+        } else if quiet {
+            alpha(c, 0.35)
+        } else {
+            alpha(c, 0.55)
+        };
+        button::Style {
+            background: Some(Background::Color(alpha(c, fill))),
+            text_color: color::TEXT,
+            border: Border {
+                color: edge,
+                width: glow::BORDER_WIDTH,
+                radius: radius::SM.into(),
+            },
+            shadow: if selected {
+                glow(c, glow::ALPHA)
+            } else {
+                Shadow::default()
+            },
+            snap: true,
+        }
+    }
+}
+
+/// The today marker behind the day number in the week header.
+pub fn today_badge(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::CYAN, 0.14))),
+        border: border(color::CYAN, radius::MD),
+        shadow: glow(color::CYAN, glow::ALPHA),
+        text_color: Some(color::CYAN),
+        ..Default::default()
+    }
+}
+
+/// The "now" time label in the hour gutter.
+pub fn now_tag(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::CYAN)),
+        border: border(color::CYAN, radius::SM),
+        shadow: glow(color::CYAN, glow::ALPHA),
+        text_color: Some(color::TEXT_ON_ACCENT),
+        ..Default::default()
+    }
+}
+
+/// Half-hour grid line.
+pub fn grid_line_half(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::GRID_HALF)),
+        ..Default::default()
+    }
+}
+
+/// A day in the mini month. Today = cyan ring with glow; the agenda day =
+/// violet fill; days outside the month are dimmed.
+pub fn mini_day(
+    today: bool,
+    selected: bool,
+    in_month: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, edge, text, shadow) = if selected {
+            (
+                alpha(color::VIOLET, 0.35),
+                color::VIOLET,
+                color::TEXT,
+                glow(color::VIOLET, glow::ALPHA),
+            )
+        } else if today {
+            (
+                alpha(color::CYAN, 0.10),
+                color::CYAN,
+                color::CYAN,
+                glow(color::CYAN, glow::ALPHA),
+            )
+        } else if hovered {
+            (
+                color::SURFACE_HOVER,
+                color::BORDER_HOVER,
+                color::TEXT,
+                Shadow::default(),
+            )
+        } else {
+            (
+                alpha(color::SURFACE, 0.0),
+                alpha(color::BORDER, 0.0),
+                if in_month {
+                    color::TEXT
+                } else {
+                    alpha(color::TEXT_MUTED, 0.55)
+                },
+                Shadow::default(),
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: text,
+            border: border(edge, radius::SM),
+            shadow,
+            snap: true,
+        }
+    }
+}
+
+/// Hairline divider.
+pub fn divider(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::BORDER)),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +922,15 @@ mod tests {
             }
         }
         assert!(contrast(color::TEXT_ON_ACCENT, color::MAGENTA) >= 4.5);
+    }
+
+    #[test]
+    fn accents_are_readable_and_stable() {
+        for c in color::ACCENTS {
+            assert!(contrast(c, color::BG_RAISED) >= 4.5, "{c:?}");
+            assert_ne!(c, color::ORANGE, "orange is reserved for urgent");
+        }
+        assert_eq!(accent_for("Work"), accent_for("Work"));
     }
 
     #[test]
