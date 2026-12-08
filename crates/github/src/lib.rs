@@ -376,5 +376,14 @@ impl GithubSource for FixtureGithub {
     }
 }
 
+/// Canned, fabricated `gh` responses for tests in this and other crates
+/// (feed them through a fake [`GhRunner`]).
+#[doc(hidden)]
+pub mod testdata {
+    /// A `gh api graphql` response for [`crate::graphql::QUERY`]:
+    /// 4 PRs (after de-duplication) and 2 issues in 3 repositories.
+    pub const OVERVIEW: &str = include_str!("../fixtures/overview.json");
+}
+
 #[cfg(test)]
 mod tests;

@@ -20,6 +20,9 @@ pub struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Open the window, print the time to first frame, and exit.
+    #[arg(long)]
+    pub bench_startup: bool,
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
 }

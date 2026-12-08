@@ -121,6 +121,7 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
+            crate::startup::set_qos(crate::startup::Qos::Utility);
             crate::startup::wait_first_frame(FIRST_FRAME_MAX_WAIT);
             f()
         });
