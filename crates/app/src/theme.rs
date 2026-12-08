@@ -76,7 +76,7 @@ pub mod color {
     /// Per-calendar / per-sender accents (event blocks, avatars). Picked by a
     /// stable hash of the calendar or sender name; orange is never used here
     /// (reserved for urgent).
-    pub const ACCENTS: [Color; 5] = [CYAN, MAGENTA, VIOLET_LIGHT, SKY, ROSE];
+    pub const ACCENTS: [Color; 5] = [VIOLET_LIGHT, MAGENTA, ROSE, SKY, CYAN];
     /// Lighter violet that reads as text on dark surfaces.
     pub const VIOLET_LIGHT: Color = hex(0xb48cff);
     pub const SKY: Color = hex(0x5ea8ff);
@@ -426,29 +426,6 @@ pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// A calendar block in the week grid, tinted by its accent colour.
-pub fn event_block(c: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let fill = if selected || hovered { 0.30 } else { 0.18 };
-        button::Style {
-            background: Some(Background::Color(alpha(c, fill))),
-            text_color: color::TEXT,
-            border: Border {
-                color: if selected { c } else { alpha(c, 0.7) },
-                width: glow::BORDER_WIDTH,
-                radius: radius::SM.into(),
-            },
-            shadow: if selected {
-                glow(c, glow::ALPHA)
-            } else {
-                Shadow::default()
-            },
-            snap: true,
-        }
-    }
-}
-
 /// Segmented filter / tab chip.
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
@@ -629,10 +606,14 @@ pub fn priority_color(p: daily_core::Priority) -> Color {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Mail & Calendar pages
 // ---------------------------------------------------------------------------
+
+/// A token colour at another alpha (fades of accents in views).
+pub fn alpha_of(c: Color, a: f32) -> Color {
+    alpha(c, a)
+}
 
 /// Stable accent for a name (sender, calendar): same name, same colour.
 pub fn accent_for(name: &str) -> Color {

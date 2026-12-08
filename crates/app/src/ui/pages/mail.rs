@@ -1,16 +1,26 @@
-//! Mejl: a virtualised list (only the rows in view are built), and a reading
-//! pane with the AI priority/insight, the body and a reply-draft editor.
+//! Mail: three panes.
+//!
+//! - List: virtualised (only rows in view are built), fixed-height rows with
+//!   avatar, unread dot, star, AI priority badge.
+//! - Thread: subject, earlier messages in the thread (collapsed), the message.
+//! - AI insight: priority badge, why it matters, the reply-draft editor.
+//!
 //! Daily never sends mail; the draft is copied into the user's mail client.
 
-use crate::ui::derived::{MailFilter, priority_label};
-use crate::ui::widgets::{ai_button, ghost, line, mono, muted, pill};
-use crate::ui::{App, Message, Sel};
+use super::{avatar, dot, empty_state, hline, label, priority_badge};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::derived::MailFilter;
+use crate::ui::widgets::{ai_button, ghost, keys, line, mono, muted};
+use crate::ui::{App, Message, Sel};
 use crate::vlist;
-use iced::widget::{button, column, container, row, scrollable, text, text_editor};
-use iced::{Alignment, Element, Length};
+use chrono::{Datelike, Local};
+use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
+use iced::{Alignment, Element, Length, Padding};
 
 pub const LIST_ID: &str = "mail-list";
+
+/// Earlier messages of a thread shown above the open one, at most.
+const THREAD_MAX: usize = 6;
 
 /// The offset that brings row `pos` fully into view, if it is not.
 pub fn offset_to_show(s: vlist::Scroll, pos: usize) -> Option<f32> {
@@ -30,63 +40,169 @@ pub fn offset_to_show(s: vlist::Scroll, pos: usize) -> Option<f32> {
     }
 }
 
-fn filters(app: &App) -> Element<'_, Message> {
-    let mut r = row![].spacing(space::SM);
+pub fn view(app: &App) -> Element<'_, Message> {
+    let t = app.scroll_bench.is_some().then(std::time::Instant::now);
+    let page = page(app);
+    if let (Some(t), Ok(mut v)) = (t, crate::ui::bench::VIEW_MS.lock()) {
+        v.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    page
+}
+
+fn page(app: &App) -> Element<'_, Message> {
+    if app.snap.mail.is_empty() {
+        return empty_state(
+            "✉",
+            color::CYAN,
+            "No mail yet",
+            "Your agent pushes mail into Daily with daily ingest. It shows up here the moment it lands.",
+            Some("daily ingest mail --json <file>"),
+        );
+    }
+    row![list_pane(app), thread_pane(app), insight_pane(app)]
+        .height(Length::Fill)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------
+
+fn header(app: &App) -> Element<'_, Message> {
+    let unread = app.derived.mail_list(MailFilter::Unread).len();
+    let reply = app.derived.kpi.to_answer;
+    let mut filters = row![].spacing(space::XS);
     for f in MailFilter::ALL {
         let n = app.derived.mail_list(f).len();
-        r = r.push(
+        let on = app.mail_filter == f;
+        filters = filters.push(
             button(
                 row![
                     text(f.label()).size(size::SMALL),
-                    mono(n.to_string()).size(size::CAPTION)
+                    mono(n.to_string()).size(size::CAPTION).color(if on {
+                        color::CYAN
+                    } else {
+                        color::TEXT_MUTED
+                    })
                 ]
-                .spacing(space::XS)
+                .spacing(space::XS + 2.0)
                 .align_y(Alignment::Center),
             )
-            .padding([space::XS, space::MD])
-            .style(theme::chip(app.mail_filter == f))
+            .padding([space::XS + 1.0, space::MD - 2.0])
+            .style(theme::chip(on))
             .on_press(Message::MailFilter(f)),
         );
     }
-    r.into()
+    column![
+        row![
+            text("Inbox").size(size::HEADLINE).font(theme::SANS_BOLD),
+            iced::widget::space::horizontal(),
+            column![
+                row![
+                    mono(unread.to_string())
+                        .size(size::SMALL)
+                        .font(theme::MONO_BOLD)
+                        .color(color::CYAN),
+                    muted("unread"),
+                ]
+                .spacing(space::XS)
+                .align_y(Alignment::Center),
+                row![
+                    mono(reply.to_string())
+                        .size(size::SMALL)
+                        .font(theme::MONO_BOLD)
+                        .color(color::MAGENTA),
+                    muted("need reply"),
+                ]
+                .spacing(space::XS)
+                .align_y(Alignment::Center),
+            ]
+            .align_x(Alignment::End),
+        ]
+        .align_y(Alignment::Center),
+        filters,
+    ]
+    .spacing(space::LG)
+    .padding(Padding::from([space::XL, space::LG]).bottom(space::MD))
+    .into()
 }
 
 fn mail_row(app: &App, i: u32) -> Element<'_, Message> {
     let m = &app.snap.mail[i as usize];
     let r = &app.derived.mail[i as usize];
     let selected = app.sel_mail.as_deref() == Some(m.id.as_str());
-    let from = line(&m.from_name).size(size::BODY).font(if m.unread {
-        theme::SANS_SEMIBOLD
+
+    let unread_mark: Element<'_, Message> = if m.unread {
+        dot(color::CYAN, 6.0)
     } else {
-        theme::SANS
-    });
+        iced::widget::space().width(6.0).into()
+    };
     let mut top = row![
-        mono(if m.unread { "●" } else { " " })
-            .size(size::CAPTION)
-            .color(color::CYAN),
-        container(from).width(Length::Fill).clip(true),
+        unread_mark,
+        container(
+            line(&m.from_name)
+                .size(size::BODY)
+                .font(if m.unread {
+                    theme::SANS_SEMIBOLD
+                } else {
+                    theme::SANS
+                })
+                .color(if m.unread {
+                    color::TEXT
+                } else {
+                    color::TEXT_MUTED
+                })
+        )
+        .width(Length::Fill)
+        .clip(true),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
+    if m.flagged {
+        top = top.push(text("★").size(size::SMALL).color(color::MAGENTA));
+    }
+    top = top.push(mono(&r.time).size(size::CAPTION).color(if m.unread {
+        color::CYAN
+    } else {
+        color::TEXT_MUTED
+    }));
+
+    let mut subject = row![
+        container(line(&m.subject).size(size::SMALL).color(if m.unread {
+            color::TEXT
+        } else {
+            color::TEXT_MUTED
+        }))
+        .width(Length::Fill)
+        .clip(true)
     ]
     .spacing(space::SM)
     .align_y(Alignment::Center);
     if let Some(p) = r.priority.filter(|p| *p >= daily_core::Priority::High) {
-        top = top.push(pill(priority_label(p), theme::priority_color(p)));
+        subject = subject.push(priority_badge(p));
     }
-    top = top.push(mono(&r.time).size(size::CAPTION).color(color::TEXT_MUTED));
+
     button(
-        column![
-            top,
-            line(&m.subject).size(size::SMALL),
-            line(&m.snippet)
-                .size(size::CAPTION)
-                .color(color::TEXT_MUTED),
+        row![
+            avatar(&m.from_name, layout::AVATAR),
+            column![
+                top,
+                subject,
+                line(&m.snippet)
+                    .size(size::CAPTION)
+                    .color(color::TEXT_MUTED),
+            ]
+            .spacing(space::XXS + 1.0)
+            .width(Length::Fill)
+            .clip(true),
         ]
-        .spacing(space::XXS)
-        .clip(true),
+        .spacing(space::MD)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(layout::MAIL_ROW))
+    .height(Length::Fixed(layout::MAIL_ROW - space::XS))
     .padding([space::SM, space::MD])
-    .style(theme::row_item(selected))
+    .style(theme::mail_row(selected, m.unread))
     .on_press(Message::Select(Sel::Mail(i)))
     .into()
 }
@@ -94,12 +210,25 @@ fn mail_row(app: &App, i: u32) -> Element<'_, Message> {
 fn list(app: &App) -> Element<'_, Message> {
     let ids = app.derived.mail_list(app.mail_filter);
     if ids.is_empty() {
-        return container(muted(match app.mail_filter {
-            MailFilter::Important => "Inget viktigt väntar. Skönt.",
-            MailFilter::All => "Inga mejl i cachen än.",
-            MailFilter::Unread => "Inga olästa mejl.",
-        }))
-        .padding(space::LG)
+        let (title, body) = match app.mail_filter {
+            MailFilter::Important => (
+                "Nothing urgent",
+                "No mail needs a reply or was flagged by the AI. Enjoy it.",
+            ),
+            MailFilter::Unread => ("Inbox zero", "Every message has been read."),
+            MailFilter::Starred => ("No starred mail", "Star mail in your mail client."),
+            MailFilter::All => ("No mail", "Your agent pushes mail via daily ingest."),
+        };
+        return container(
+            column![
+                text(title).size(size::BODY).font(theme::SANS_SEMIBOLD),
+                muted(body).align_x(Alignment::Center),
+            ]
+            .spacing(space::XS)
+            .align_x(Alignment::Center),
+        )
+        .padding(space::XL)
+        .center_x(Length::Fill)
         .into();
     }
     container(vlist::view(
@@ -115,141 +244,295 @@ fn list(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn detail(app: &App) -> Element<'_, Message> {
-    let sel = app
-        .sel_mail
-        .as_deref()
-        .and_then(|id| app.snap.mail.iter().position(|m| m.id == id));
-    let Some(i) = sel else {
+fn list_pane(app: &App) -> Element<'_, Message> {
+    container(column![header(app), list(app)].height(Length::Fill))
+        .width(Length::Fixed(layout::MAIL_LIST))
+        .height(Length::Fill)
+        .style(theme::rail)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Thread
+// ---------------------------------------------------------------------------
+
+fn selected(app: &App) -> Option<usize> {
+    let id = app.sel_mail.as_deref()?;
+    app.snap.mail.iter().position(|m| m.id == id)
+}
+
+/// "Tue 8 Dec 2026".
+fn long_date(t: chrono::DateTime<Local>) -> String {
+    use crate::ui::derived::{MONTHS_SHORT, WEEKDAYS_SHORT};
+    format!(
+        "{} {} {} {}",
+        WEEKDAYS_SHORT[t.weekday().num_days_from_monday() as usize],
+        t.day(),
+        MONTHS_SHORT[t.month0() as usize],
+        t.year()
+    )
+}
+
+/// Earlier messages in the same thread (oldest first), excluding `i`.
+fn thread_of(app: &App, i: usize) -> Vec<usize> {
+    let m = &app.snap.mail[i];
+    let Some(tid) = m.thread_id.as_deref() else {
+        return Vec::new();
+    };
+    let mut v: Vec<usize> = app
+        .snap
+        .mail
+        .iter()
+        .enumerate()
+        .filter(|(j, x)| *j != i && x.thread_id.as_deref() == Some(tid) && x.received <= m.received)
+        .map(|(j, _)| j)
+        .collect();
+    v.sort_by_key(|&j| app.snap.mail[j].received);
+    let skip = v.len().saturating_sub(THREAD_MAX);
+    v.split_off(skip)
+}
+
+fn thread_stub(app: &App, j: usize) -> Element<'_, Message> {
+    let m = &app.snap.mail[j];
+    button(
+        row![
+            avatar(&m.from_name, 24.0),
+            line(&m.from_name)
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD),
+            container(line(&m.snippet).size(size::SMALL).color(color::TEXT_MUTED))
+                .width(Length::Fill)
+                .clip(true),
+            mono(&app.derived.mail[j].time)
+                .size(size::CAPTION)
+                .color(color::TEXT_MUTED),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([space::SM, space::MD])
+    .style(theme::thread_stub)
+    .on_press(Message::Select(Sel::Mail(j as u32)))
+    .into()
+}
+
+fn thread_pane(app: &App) -> Element<'_, Message> {
+    let Some(i) = selected(app) else {
         return container(
             column![
-                text("Välj ett mejl").size(size::TITLE),
-                muted("j / k bläddrar · a låter AI skriva ett svarsutkast"),
+                text("Pick a message")
+                    .size(size::TITLE)
+                    .font(theme::SANS_SEMIBOLD),
+                row![
+                    keys("j"),
+                    keys("k"),
+                    muted("to move"),
+                    iced::widget::space().width(space::SM),
+                    keys("a"),
+                    muted("to let AI draft a reply"),
+                ]
+                .spacing(space::XS)
+                .align_y(Alignment::Center),
             ]
-            .spacing(space::SM)
+            .spacing(space::MD)
             .align_x(Alignment::Center),
         )
         .center(Length::Fill)
         .into();
     };
     let m = &app.snap.mail[i];
-    let r = &app.derived.mail[i];
+    let received = m.received.with_timezone(&Local);
 
-    let mut head = row![
-        text(&m.from_name)
-            .size(size::BODY)
-            .font(theme::SANS_SEMIBOLD),
-        mono(&r.time).size(size::SMALL).color(color::TEXT_MUTED),
-    ]
-    .spacing(space::SM)
-    .align_y(Alignment::Center);
+    let mut tags = row![].spacing(space::SM).align_y(Alignment::Center);
+    tags = tags.push(crate::ui::widgets::pill(&m.mailbox, color::TEXT_MUTED));
     if m.needs_reply {
-        head = head.push(pill("Behöver svar", color::MAGENTA));
+        tags = tags.push(crate::ui::widgets::pill("Needs reply", color::MAGENTA));
     }
-    let mut c = column![
-        text(&m.subject).size(size::HEADLINE).font(theme::SANS_BOLD),
-        head
-    ]
-    .spacing(space::MD);
+    if m.flagged {
+        tags = tags.push(crate::ui::widgets::pill("★ Starred", color::MAGENTA));
+    }
+    if m.unread {
+        tags = tags.push(crate::ui::widgets::pill("Unread", color::CYAN));
+    }
 
-    if let Some(ins) = r.insight.map(|x| &app.snap.insights[x as usize]) {
-        c = c.push(
-            container(
-                column![
-                    row![
-                        text("✦ AI").size(size::SMALL).color(color::MAGENTA),
-                        pill(
-                            priority_label(ins.priority),
-                            theme::priority_color(ins.priority)
-                        ),
-                    ]
-                    .spacing(space::SM)
-                    .align_y(Alignment::Center),
-                    text(&ins.why).size(size::BODY),
-                ]
-                .spacing(space::SM),
-            )
-            .padding(space::MD)
-            .width(Length::Fill)
-            .style(theme::inset),
-        );
+    let mut c = Column::new().spacing(space::LG).max_width(layout::READ_W);
+    c = c.push(tags);
+    c = c.push(
+        text(&m.subject)
+            .size(size::HEADLINE)
+            .font(theme::SANS_BOLD)
+            .line_height(1.25),
+    );
+
+    let earlier = thread_of(app, i);
+    if !earlier.is_empty() {
+        let mut t = Column::new().spacing(space::XS);
+        t = t.push(label(if earlier.len() == 1 {
+            "1 EARLIER MESSAGE"
+        } else {
+            "EARLIER MESSAGES"
+        }));
+        for j in earlier {
+            t = t.push(thread_stub(app, j));
+        }
+        c = c.push(t);
     }
 
     let body: Element<'_, Message> = match &app.mail_body {
-        Some((id, Ok(b))) if *id == m.id => text(b).size(size::BODY).into(),
+        Some((id, Ok(b))) if *id == m.id => text(b).size(size::BODY).line_height(1.6).into(),
         Some((id, Err(_))) if *id == m.id => column![
-            text(&m.snippet).size(size::BODY),
-            muted("Visar förhandsvisningen; hela mejlet kunde inte läsas."),
+            text(&m.snippet).size(size::BODY).line_height(1.6),
+            muted("Showing the preview; the full message could not be read."),
         ]
         .spacing(space::SM)
         .into(),
         // Body still loading: the snippet stands in (no spinner).
-        _ => text(&m.snippet).size(size::BODY).into(),
+        _ => text(&m.snippet).size(size::BODY).line_height(1.6).into(),
     };
+
+    let head = row![
+        avatar(&m.from_name, layout::AVATAR_LG),
+        column![
+            text(&m.from_name)
+                .size(size::BODY)
+                .font(theme::SANS_SEMIBOLD),
+            mono(&m.from_addr)
+                .size(size::CAPTION)
+                .color(color::TEXT_MUTED),
+        ]
+        .spacing(space::XXS)
+        .width(Length::Fill),
+        column![
+            mono(long_date(received))
+                .size(size::CAPTION)
+                .color(color::TEXT_MUTED),
+            mono(received.format("%H:%M").to_string())
+                .size(size::SMALL)
+                .color(color::CYAN),
+        ]
+        .spacing(space::XXS)
+        .align_x(Alignment::End),
+    ]
+    .spacing(space::MD)
+    .align_y(Alignment::Center);
+
     c = c.push(
-        container(body)
-            .padding(space::MD)
+        container(column![head, hline(), body].spacing(space::LG))
+            .padding(space::XL)
             .width(Length::Fill)
-            .style(theme::inset),
+            .style(theme::card),
     );
 
-    c = c.push(
-        column![
-            row![
-                text("Svarsutkast")
-                    .size(size::TITLE)
-                    .font(theme::SANS_SEMIBOLD),
-                iced::widget::space::horizontal(),
-                ghost(
-                    "Kopiera",
-                    (!app.draft.is_empty()).then_some(Message::CopyDraft)
-                ),
-                ai_button(Message::AiFor(Sel::Mail(i as u32))),
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center),
-            text_editor(&app.draft)
-                .placeholder("Skriv ett svar, eller låt AI skriva ett utkast …")
-                .on_action(Message::DraftEdit)
-                .height(Length::Fixed(layout::EDITOR_H))
-                .padding(space::MD)
-                .style(theme::editor),
-            muted("Daily skickar inget själv: kopiera utkastet till ditt mejlprogram."),
-        ]
-        .spacing(space::SM),
-    );
-
-    scrollable(c.padding(space::XXL).spacing(space::LG))
-        .height(Length::Fill)
-        .into()
-}
-
-pub fn view(app: &App) -> Element<'_, Message> {
-    let t = app.scroll_bench.is_some().then(std::time::Instant::now);
-    let page = page(app);
-    if let (Some(t), Ok(mut v)) = (t, crate::ui::bench::VIEW_MS.lock()) {
-        v.push(t.elapsed().as_secs_f64() * 1000.0);
-    }
-    page
-}
-
-fn page(app: &App) -> Element<'_, Message> {
-    let left = container(
-        column![
-            column![
-                text("Mejl").size(size::HEADLINE).font(theme::SANS_BOLD),
-                filters(app)
-            ]
-            .spacing(space::MD)
-            .padding(iced::Padding::from([space::XL, space::LG]).bottom(space::MD)),
-            list(app),
-        ]
-        .height(Length::Fill),
+    scrollable(
+        container(c)
+            .padding([space::XL, space::XXL])
+            .center_x(Length::Fill),
     )
-    .width(Length::Fixed(layout::MAIL_LIST))
     .height(Length::Fill)
-    .style(theme::rail);
-    row![left, detail(app)].height(Length::Fill).into()
+    .width(Length::Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// AI insight
+// ---------------------------------------------------------------------------
+
+fn insight_pane(app: &App) -> Element<'_, Message> {
+    let head = row![
+        text("✦").size(size::TITLE).color(color::MAGENTA),
+        text("AI insight")
+            .size(size::TITLE)
+            .font(theme::SANS_SEMIBOLD),
+        iced::widget::space::horizontal(),
+        keys("a"),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
+
+    let mut c = Column::new().spacing(space::LG).push(head);
+
+    match selected(app) {
+        None => {
+            c = c.push(muted(
+                "Select a message to see why it matters and a suggested reply.",
+            ));
+        }
+        Some(i) => {
+            let r = &app.derived.mail[i];
+            let ins = r.insight.map(|x| &app.snap.insights[x as usize]);
+            match ins {
+                Some(ins) => {
+                    c = c.push(
+                        container(
+                            column![
+                                row![
+                                    label("PRIORITY"),
+                                    iced::widget::space::horizontal(),
+                                    priority_badge(ins.priority),
+                                ]
+                                .align_y(Alignment::Center),
+                                hline(),
+                                label("WHY IT MATTERS"),
+                                text(&ins.why).size(size::BODY).line_height(1.5),
+                            ]
+                            .spacing(space::MD),
+                        )
+                        .padding(space::LG)
+                        .width(Length::Fill)
+                        .style(theme::insight_card),
+                    );
+                }
+                None => {
+                    c = c.push(
+                        container(
+                            column![
+                                label("NOT ANALYSED YET"),
+                                muted(
+                                    "Daily asks the AI in the background. Run it now for a priority and a draft."
+                                ),
+                            ]
+                            .spacing(space::SM),
+                        )
+                        .padding(space::LG)
+                        .width(Length::Fill)
+                        .style(theme::inset),
+                    );
+                }
+            }
+
+            c = c.push(
+                column![
+                    label("REPLY DRAFT"),
+                    text_editor(&app.draft)
+                        .placeholder("Write a reply, or let the AI draft one …")
+                        .on_action(Message::DraftEdit)
+                        .height(Length::Fixed(layout::EDITOR_H * 1.5))
+                        .padding(space::MD)
+                        .size(size::SMALL)
+                        .style(theme::editor),
+                    row![
+                        ghost(
+                            "Copy draft",
+                            (!app.draft.is_empty()).then_some(Message::CopyDraft)
+                        ),
+                        iced::widget::space::horizontal(),
+                        ai_button(Message::AiFor(Sel::Mail(i as u32))),
+                    ]
+                    .align_y(Alignment::Center),
+                    muted("Daily never sends mail. Copy the draft into your mail client.")
+                        .size(size::CAPTION),
+                ]
+                .spacing(space::SM),
+            );
+        }
+    }
+
+    container(scrollable(c.padding(space::LG)).height(Length::Fill))
+        .width(Length::Fixed(layout::INSIGHT_W))
+        .height(Length::Fill)
+        .style(theme::side_panel)
+        .into()
 }
 
 #[cfg(test)]

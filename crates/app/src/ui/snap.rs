@@ -87,6 +87,47 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "mail-filter-empty",
+            "Mail, Starred filter with nothing starred",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                for m in &mut a.snap.mail {
+                    m.flagged = false;
+                }
+                a.rebuild();
+                a.mail_filter = derived::MailFilter::Starred;
+            }),
+        ),
+        (
+            "mail-empty",
+            "Mail before the agent has pushed any",
+            with(
+                demo_app(Snapshot {
+                    setup_complete: true,
+                    sources: demo::sources(|_| SourceState::Ok),
+                    ..Snapshot::default()
+                }),
+                |a| a.page = Page::Mail,
+            ),
+        ),
+        (
+            "calendar-today",
+            "Week calendar, today's agenda, nothing selected",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Calendar),
+        ),
+        (
+            "calendar-empty",
+            "Calendar before the agent has pushed any events",
+            with(
+                demo_app(Snapshot {
+                    setup_complete: true,
+                    sources: demo::sources(|_| SourceState::Ok),
+                    ..Snapshot::default()
+                }),
+                |a| a.page = Page::Calendar,
+            ),
+        ),
+        (
             "github",
             "GitHub with a PR selected",
             with(demo_app(demo::snapshot()), |a| {

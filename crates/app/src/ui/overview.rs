@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn swedish_date_title() {
         let d = Local.with_ymd_and_hms(2026, 12, 8, 9, 0, 0).unwrap();
-        assert_eq!(date_title(d), "Tisdag 8 december");
+        assert_eq!(date_title(d), "Tisdag 8 December");
         assert_eq!(greeting(d), "God morgon");
     }
 }

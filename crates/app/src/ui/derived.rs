@@ -199,8 +199,6 @@ pub struct Placed {
 #[derive(Debug, Default)]
 pub struct DayLayout {
     pub date: Option<NaiveDate>,
-    /// "Tue 8".
-    pub label: String,
     /// "TUE".
     pub dow: &'static str,
     /// "8".
@@ -256,7 +254,6 @@ pub fn week_layout(events: &[CalendarEvent], start: NaiveDate) -> Week {
             let d = start + Duration::days(i);
             DayLayout {
                 date: Some(d),
-                label: format!("{} {}", WEEKDAYS_SHORT[i as usize], d.day()),
                 dow: WEEKDAYS_CAPS[i as usize],
                 num: d.day().to_string(),
                 ..Default::default()
@@ -359,6 +356,8 @@ pub struct Derived {
     pub events: Vec<EventRow>,
     /// Today's events by start time.
     pub today_events: Vec<u32>,
+    /// Days that have at least one event (mini-month dots).
+    pub event_days: std::collections::HashSet<NaiveDate>,
     pub prs: Vec<GhRow>,
     pub issues: Vec<GhRow>,
     pub prs_review: Vec<u32>,
@@ -466,6 +465,29 @@ impl Derived {
             let e = &snap.events[i as usize];
             (!e.all_day, e.start)
         });
+
+        let mut event_days = std::collections::HashSet::new();
+        for e in &snap.events {
+            let (s, en) = (
+                e.start.with_timezone(&Local).date_naive(),
+                e.end.with_timezone(&Local),
+            );
+            // End is exclusive at midnight.
+            let last = if en.time() == chrono::NaiveTime::MIN && en.date_naive() > s {
+                en.date_naive().pred_opt().unwrap_or(s)
+            } else {
+                en.date_naive()
+            };
+            let mut d = s;
+            // Bounded: long multi-day events mark at most 62 days.
+            for _ in 0..62 {
+                event_days.insert(d);
+                if d >= last {
+                    break;
+                }
+                d = d.succ_opt().unwrap_or(d);
+            }
+        }
 
         let gh_row = |n: u64, t: chrono::DateTime<chrono::Utc>| GhRow {
             number: format!("#{n}"),
@@ -592,6 +614,7 @@ impl Derived {
             mail_starred,
             events,
             today_events,
+            event_days,
             prs,
             issues,
             prs_review,
@@ -696,7 +719,6 @@ mod tests {
         let w = week_layout(&evs, mon);
         assert_eq!(w.days.len(), 7);
         let tue = &w.days[1];
-        assert_eq!(tue.label, "Tue 8");
         assert_eq!((tue.dow, tue.num.as_str()), ("TUE", "8"));
         assert_eq!(tue.lanes.len(), 2);
         // "c" starts when "a" ends, so it reuses lane 0.
