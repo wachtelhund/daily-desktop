@@ -3,7 +3,7 @@
 use crate::cache::{AiCache, cache_key};
 use crate::error::{AiError, AiResult};
 use crate::exec::{CancelToken, exec};
-use crate::jobs::{self, Job, JobKind, JobOutput, item_ref_str};
+use crate::jobs::{self, Job, JobKind, JobOutput};
 use crate::parse::{StreamItem, classify_error, first_line, parse_envelope, parse_stream_line};
 use crate::prompts;
 use std::ffi::OsString;
@@ -73,6 +73,8 @@ struct Call<'a> {
     schema: Option<&'static str>,
     stream: bool,
     model: Option<&'a str>,
+    /// Target language when a plain-text answer must be rewritten.
+    rewrite_to: &'static str,
 }
 
 /// A model name must look like an alias or id, never like a flag.
@@ -293,14 +295,14 @@ impl ClaudeCli {
         let text = self.invoke(&c.prompt, c.model, c.schema, c.stream, ctl)?;
         let (text, value) = match parse(&text) {
             Ok(v) => (text, v),
-            // Malformed JSON, or an answer not in English: one rewrite round.
+            // Malformed JSON, or an answer in the wrong language: one rewrite round.
             Err(AiError::Parse(_)) if self.repair => {
                 if ctl.cancel.is_cancelled() {
                     return Err(AiError::Cancelled);
                 }
                 let prompt = match c.schema {
                     Some(schema) => prompts::repair(schema, &text),
-                    None => prompts::rewrite_english(&text),
+                    None => prompts::rewrite_in(c.rewrite_to, &text),
                 };
                 let fixed = self.invoke(&prompt, c.model, c.schema, false, ctl)?;
                 let v = parse(&fixed)?;
@@ -335,6 +337,7 @@ impl ClaudeCli {
             schema,
             stream,
             model,
+            rewrite_to: "English",
         };
         match job {
             Job::Prioritize { mail } => {
@@ -365,24 +368,22 @@ impl ClaudeCli {
                     &jobs::parse_mail_insight,
                 )?))
             }
+            // "Offline draft": in the thread's language.
             Job::DraftReply { mail, instructions } => {
-                let call = plan(
+                let lang = jobs::thread_language(mail);
+                let mut call = plan(
                     prompts::draft_reply(mail, instructions.as_deref()),
                     None,
                     true,
                 );
+                call.rewrite_to = lang.name();
                 let instructions = instructions.as_deref();
-                Ok(JobOutput::Draft(
-                    self.call(call, ctl, &|t| jobs::parse_text(t, instructions))?,
-                ))
+                Ok(JobOutput::Draft(self.call(call, ctl, &|t| {
+                    jobs::parse_draft(t, lang, instructions)
+                })?))
             }
-            Job::Assist { task } => {
-                let call = plan(prompts::assist(task), None, true);
-                let extra = Some(task.extra.as_str());
-                Ok(JobOutput::Text(
-                    self.call(call, ctl, &|t| jobs::parse_text(t, extra))?,
-                ))
-            }
+            // These go through the user's own agent (signed webhook); never a local model.
+            Job::Assist { .. } | Job::Fix { .. } => Err(AiError::AgentOnly(kind.label())),
             Job::DayOverview { ctx } => {
                 let call = plan(
                     prompts::day_overview(ctx),
@@ -391,20 +392,6 @@ impl ClaudeCli {
                 );
                 Ok(JobOutput::Overview(
                     self.call(call, ctl, &|t| jobs::parse_overview(t, ctx))?,
-                ))
-            }
-            Job::Fix { task, focus, ctx } => {
-                if task.trim().is_empty() {
-                    return Err(AiError::Invalid("empty task".into()));
-                }
-                let focus = focus.as_ref().map(item_ref_str);
-                let call = plan(
-                    prompts::fix(task, focus.as_deref(), ctx),
-                    Some(prompts::PLAN_SCHEMA),
-                    false,
-                );
-                Ok(JobOutput::Plan(
-                    self.call(call, ctl, &|t| jobs::parse_plan(t, ctx))?,
                 ))
             }
         }

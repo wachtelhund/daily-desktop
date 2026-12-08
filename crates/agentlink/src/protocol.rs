@@ -292,7 +292,7 @@ pub const METHODS: &[Method] = &[
         cmd: "ingest_agent",
         fixed: None,
         wrap: Some("batch"),
-        description: "Report results for requests Daily sent to the agent's webhook (draft_reply, ask, fix proposals and action status). Upserts by request_id and action_id.",
+        description: "Report results for requests Daily sent to the agent's webhook (draft_reply, ask, fix/act proposals and action status, including mail sending/sent). Upserts by request_id and action_id; absent fields keep their value.",
         params_schema: ingest_agent_params,
     },
     Method {

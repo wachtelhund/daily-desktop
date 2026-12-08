@@ -22,6 +22,10 @@ pub enum AiError {
     Parse(String),
     #[error("io error: {0}")]
     Io(String),
+    /// The feature runs through the user's own agent (signed webhook), never a
+    /// local model: "Let AI fix it", free questions, AI-sheet assist.
+    #[error("{0} runs through your agent: connect it in ~/.daily/agent.json")]
+    AgentOnly(&'static str),
     /// A caller-supplied value was rejected (e.g. an unsafe model alias).
     #[error("invalid input: {0}")]
     Invalid(String),
@@ -62,6 +66,7 @@ impl From<AiError> for daily_core::Error {
             AiError::Timeout(d) => E::Timeout(d),
             AiError::Cancelled => E::Command("cancelled".into()),
             AiError::Command(m) | AiError::Invalid(m) => E::Command(m),
+            e @ AiError::AgentOnly(_) => E::Command(e.to_string()),
             AiError::Parse(m) => E::Parse(m),
             AiError::Io(m) => E::Io(std::io::Error::other(m)),
         }

@@ -223,6 +223,10 @@ Example (fabricated):
 - `"schema": "v1"` is required; unknown fields are rejected.
 - `source` (optional): a short name such as `gmail` or `gcal`.
 - `mode`: `merge` (default) or `replace`. `deleted`: ids to remove.
+- A field you leave out keeps what Daily has for that id (e.g. a push with only
+  `unread` changed keeps the stored `body_text` and `needs_reply`; an event
+  without `response` / `attendees_count` keeps them). Send a value to replace
+  it. New mail without `needs_reply` gets Daily's default.
 - `window` (calendar, with `replace` only): `{{"from", "to"}}`.
 - Ids are stable and unique within a batch. At most {max_items} items and {max_mib} MiB
   per push; send several `merge` batches for more.
@@ -273,6 +277,8 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
 - `fix`: `item` (`{{"type": "mail|event|pr|issue|arc", "id": "..."}}`),
   optional `prompt`. Look into it and answer with a `proposal` of 1 to 3
   actions; do **not** act yet.
+- `act`: `item` and `prompt` (what the user typed in the Act box, e.g. "ask
+  the installer for a new date"). Answer exactly like `fix`: a proposal.
 - `approve`: `approve: {{request_id, action_id, edited_text?}}`. The user
   approved that action of your proposal (with their edits): now do it, and
   report its status `running`, then `done` (with a `link`) or `failed`.
@@ -288,11 +294,21 @@ Example request (fabricated):
 Answer with `{cli} ingest agent --json <file|->` (or JSON-RPC `ingest.agent`).
 Push as often as the state changes: `pending`, `running`, `done`, `failed`
 (`ok` / `error` also work). Results are upserted by `request_id`, actions by
-`action_id`, so an update may carry only what changed. Action types:
-`forward_mail`, `reply_mail`, `start_agents`, `arc_note`, `calendar_reply`,
-`other`; each action has a `preview` saying exactly what will happen, and
-`editable_text` when the user may edit a text before approving. Links must be
-https. Results for request ids Daily never sent are ignored.
+`action_id`, so an update may carry only what changed (a field you leave out
+keeps its value). Action types: `send_mail`, `reply_mail`, `forward_mail`,
+`start_agents`, `arc_note`, `calendar_reply`, `other`; each action has a
+`preview` saying exactly what will happen, and `editable_text` when the user
+may edit a text before approving. Links must be https. Results for request
+ids Daily never sent are ignored.
+
+Mail goes out only when the user approves it. A `send_mail` / `reply_mail` /
+`forward_mail` action lists the exact recipients (`to`, optional `cc`, each
+`{{"name"?, "email"}}`), an optional `subject` and the text in
+`editable_text`; Daily shows them as "Approve & send" and lets the user edit
+them. After `approve` (with `edited_text` when the user changed the text),
+send exactly that, and report the action as `sending`, then `sent` with a
+`link` to the thread, or `failed` with an `error`. Action statuses: `proposed`,
+`approved`, `running`, `sending`, `sent`, `done`, `failed`, `dismissed`.
 
 Example answer to a `fix` request (fabricated):
 
@@ -687,7 +703,7 @@ mod tests {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");
         }
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
-        assert_eq!(j["agent"]["kinds"].as_array().unwrap().len(), 7);
+        assert_eq!(j["agent"]["kinds"].as_array().unwrap().len(), 8);
         assert!(crate::ingest::parse_agent(&j["agent"]["example_result"]).is_ok());
         let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
         assert_eq!(j["sources"][0]["provider"], "agent-bridge");

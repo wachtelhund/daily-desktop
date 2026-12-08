@@ -5,7 +5,8 @@
 //! - Thread: subject, earlier messages in the thread (collapsed), the message.
 //! - AI insight: priority badge, why it matters, the reply-draft editor.
 //!
-//! Daily never sends mail; the draft is copied into the user's mail client.
+//! Mail is sent only when the user approves it (through their agent); a draft can also be
+//! copied into the mail client.
 
 use super::{avatar, dec, dot_soft, empty_state, fit, hline, label, priority_badge};
 use crate::theme::{self, color, layout, size, space};
@@ -602,7 +603,7 @@ fn insight_column(app: &App) -> Column<'_, Message> {
                         ai_button(Message::AiFor(Sel::Mail(i as u32))),
                     ]
                     .align_y(Alignment::Center),
-                    muted("Daily never sends mail. Copy the draft into your mail client.")
+                    muted("Sends only when you approve. You can also copy the draft into your mail client.")
                         .size(size::CAPTION),
                 ]
                 .spacing(space::SM),
