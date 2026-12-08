@@ -12,6 +12,7 @@ use iced::{Alignment, Element};
 
 use super::widgets::mono;
 use super::{App, Message};
+use crate::motion;
 use crate::theme::{self, color, size, space};
 
 /// The shortest gap between two syncs started by hand.
@@ -26,6 +27,10 @@ pub struct SyncNow {
     pub started: Option<Instant>,
     /// Its request id (tray row), if it went through the agent outbox.
     pub request_id: Option<String>,
+    /// Running at the last look (to catch running -> finished).
+    pub was_running: bool,
+    /// When the last sync finished: the button shows a check for a moment.
+    pub finished: Option<Instant>,
 }
 
 /// Can "Sync now" run?
@@ -36,6 +41,8 @@ pub enum Gate {
     Running,
     /// Wait this long.
     Cooling(Duration),
+    /// The last sync failed: offer a retry.
+    Failed,
 }
 
 impl SyncNow {
@@ -49,6 +56,16 @@ impl SyncNow {
             }
             _ => Gate::Ready,
         }
+    }
+}
+
+/// "12s", "1m 05s".
+pub fn elapsed(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
     }
 }
 
@@ -69,9 +86,21 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
         ),
         Gate::Running => (
             super::tray::spinner(app).to_owned(),
-            "Syncing…".to_owned(),
-            "A sync is running. It shows in Activity as \u{201c}Syncing everything\u{201d}."
+            match app.sync_now.started {
+                Some(t) => format!(
+                    "Syncing… {}",
+                    elapsed(app.clock.now.saturating_duration_since(t))
+                ),
+                None => "Syncing…".to_owned(),
+            },
+            "A full sync takes a few minutes. It shows in Activity as \u{201c}Syncing everything\u{201d}."
                 .to_owned(),
+        ),
+        Gate::Failed => (
+            "!".to_owned(),
+            "Sync failed · Retry".to_owned(),
+            app.sync_error()
+                .map_or_else(|| "The last sync failed.".to_owned(), |e| format!("The last sync failed: {e}")),
         ),
         Gate::Cooling(d) => (
             "↻".to_owned(),
@@ -82,17 +111,34 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
             ),
         ),
     };
-    let ready = gate == Gate::Ready;
+    // Just finished: spinner -> check for a moment (it pops in).
+    let check = app.sync_now.finished.and_then(|t| {
+        let since = app.clock.now.saturating_duration_since(t);
+        (since < motion::dur::DONE_HOLD && gate != Gate::Running).then(|| {
+            motion::Tween::new(t, motion::dur::CHECK, motion::ease::out_back).at(app.clock.now)
+        })
+    });
+    let ready = matches!(gate, Gate::Ready | Gate::Failed) && check.is_none();
     let c = if gate == Gate::Running {
         color::CYAN
+    } else if gate == Gate::Failed {
+        color::ORANGE
     } else if ready {
         color::VIOLET_LIGHT
     } else {
         color::TEXT_FAINT
     };
+    let (glyph, label, c): (Element<'_, Message>, String, iced::Color) = match check {
+        Some(p) => (
+            super::anim::pop(mono("✓").size(size::SMALL).color(color::CYAN), p),
+            "Synced just now".to_owned(),
+            color::CYAN,
+        ),
+        None => (mono(glyph).size(size::SMALL).color(c).into(), label, c),
+    };
     let b = button(
         row![
-            mono(glyph).size(size::SMALL).color(c),
+            glyph,
             text(label).size(size::SMALL).color(if ready {
                 color::TEXT
             } else {

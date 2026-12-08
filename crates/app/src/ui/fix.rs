@@ -257,6 +257,8 @@ pub enum Msg {
     EditCancel,
     Dismiss(usize, Option<usize>),
     Retry(usize),
+    /// A new Act instruction for card N's item (the card stays).
+    NewAct(usize),
     Open(usize, usize),
     Close(usize),
     ComposeAction(text_editor::Action),
@@ -274,6 +276,11 @@ pub struct Fixes {
     seq: u64,
     /// The open Act prompt box.
     pub compose: Option<Compose>,
+    /// Last status change per (request id, action id): the status it came
+    /// from and when (status transition animation).
+    pub status_since: std::collections::HashMap<(String, String), (ActionStatus, Instant)>,
+    /// approve/dismiss request id -> (card request id, action id, dismiss).
+    ops: std::collections::HashMap<String, (String, String, bool)>,
 }
 
 /// The agent no longer has the proposal an approve refers to (its runs are
@@ -306,15 +313,124 @@ impl Fix {
     }
 }
 
+/// A request for the same thing is shown again (not re-sent) for this long.
+pub const REUSE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 impl Fixes {
+    /// The card already asking for this (same kind, target and step), still
+    /// open or settled within [`REUSE`]: reopening shows it instead of
+    /// sending a new request ("Run again" on the card does that).
+    pub fn existing(
+        &self,
+        target: &Target,
+        label: &str,
+        step: Option<&str>,
+        now: Instant,
+    ) -> Option<usize> {
+        self.list.iter().rposition(|f| {
+            &f.target == target
+                && f.label == label
+                && (label != "DO IT FOR ME" || f.prompt.as_deref() == step)
+                && now.saturating_duration_since(f.since) < REUSE
+        })
+    }
+
+    /// A card for a request made before this session (found by dd-link's
+    /// `existing_request` after a restart): pending until its stored
+    /// result is applied.
+    pub fn adopt(
+        &mut self,
+        request_id: String,
+        target: Target,
+        title: String,
+        label: &'static str,
+        step: Option<(String, String)>,
+        now: Instant,
+    ) -> usize {
+        if let Some(i) = self.list.iter().position(|f| f.request_id == request_id) {
+            return i;
+        }
+        self.list.push(Fix {
+            request_id,
+            target,
+            title,
+            prompt: step.as_ref().map(|s| s.1.clone()),
+            label,
+            step_id: step.map(|s| s.0),
+            since: now,
+            state: State::Pending,
+        });
+        self.list.len() - 1
+    }
+
+    /// An approve/dismiss request was sent for action `action_id` of card
+    /// `card`: its own result also updates that action.
+    pub fn note_op(&mut self, op_id: &str, card: &str, action_id: &str, dismiss: bool) {
+        self.ops.insert(
+            op_id.to_owned(),
+            (card.to_owned(), action_id.to_owned(), dismiss),
+        );
+    }
+
+    /// The result of an approve/dismiss request (the second source of
+    /// action status next to per-action upserts on the original request).
+    /// It only moves an action forward: a terminal per-action state stays.
+    pub fn op_result(&mut self, r: &daily_core::AgentResult) -> bool {
+        let Some((card, action_id, dismiss)) = self.ops.get(&r.request_id).cloned() else {
+            return false;
+        };
+        let Some(f) = self.list.iter_mut().find(|f| f.request_id == card) else {
+            return false;
+        };
+        let State::Proposal { actions, .. } = &mut f.state else {
+            return false;
+        };
+        let Some(a) = actions.iter_mut().find(|a| a.action_id == action_id) else {
+            return false;
+        };
+        let prev = a.status;
+        let terminal = matches!(
+            prev,
+            ActionStatus::Sent | ActionStatus::Done | ActionStatus::Dismissed
+        );
+        if r.status.is_failure() {
+            if !terminal {
+                a.status = ActionStatus::Failed;
+                a.error = r.error.clone();
+                a.error_code = r.error_code.clone();
+            }
+        } else if r.status.is_final() {
+            if dismiss {
+                a.status = ActionStatus::Dismissed;
+            } else if !terminal {
+                a.status = if a.kind.sends_mail() {
+                    ActionStatus::Sent
+                } else {
+                    ActionStatus::Done
+                };
+                if a.link.is_none() {
+                    a.link = r.link.clone();
+                }
+            }
+        } else if prev == ActionStatus::Approved {
+            a.status = if a.kind.sends_mail() {
+                ActionStatus::Sending
+            } else {
+                ActionStatus::Running
+            };
+        }
+        if a.status != prev {
+            self.status_since
+                .insert((card, action_id), (prev, Instant::now()));
+        }
+        true
+    }
+
     /// Start a fix card for `target` (tests: the item Fix button is gone;
     /// cards come from Act and Do it).
     #[cfg(test)]
     pub fn start(&mut self, target: Target, title: String, now: Instant) -> Option<Outgoing> {
-        if let Some(f) = self.list.iter().find(|f| {
-            f.target == target && !matches!(f.state, State::Dismissed | State::Failed { .. })
-        }) {
-            let _ = f;
+        if self.existing(&target, "FIX", None, now).is_some() {
             return None;
         }
         let request_id = self.next_id();
@@ -414,12 +530,10 @@ impl Fixes {
     ) -> Option<Outgoing> {
         let step_id = step.as_ref().map(|s| s.0.clone());
         let step_text = step.map(|s| s.1);
-        if self.list.iter().any(|f| {
-            f.target == target
-                && f.label == "DO IT FOR ME"
-                && f.prompt == step_text
-                && matches!(f.state, State::Pending)
-        }) {
+        if self
+            .existing(&target, "DO IT FOR ME", step_text.as_deref(), now)
+            .is_some()
+        {
             return None;
         }
         let request_id = self.next_id();
@@ -507,11 +621,20 @@ impl Fixes {
                 }
                 for a in u.actions {
                     match actions.iter_mut().find(|x| x.action_id == a.action_id) {
-                        // A local Dismiss wins over a stale "proposed".
+                        // A later agent status wins, but nothing goes back to
+                        // "proposed" (a local Approve/Dismiss stands).
                         Some(x)
-                            if x.status == ActionStatus::Dismissed
+                            if x.status != ActionStatus::Proposed
                                 && a.status == ActionStatus::Proposed => {}
-                        Some(x) => *x = a,
+                        Some(x) => {
+                            if x.status != a.status {
+                                self.status_since.insert(
+                                    (u.request_id.clone(), a.action_id.clone()),
+                                    (x.status, Instant::now()),
+                                );
+                            }
+                            *x = a
+                        }
                         None => actions.push(a),
                     }
                 }
@@ -555,13 +678,17 @@ impl Fixes {
                 if !matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) {
                     return None;
                 }
+                let key = (rid.to_owned(), a.action_id.clone());
+                let prev = a.status;
                 a.status = ActionStatus::Approved;
                 a.error = None;
-                Some(Outgoing::Approve {
-                    request_id: rid.to_owned(),
+                let out = Outgoing::Approve {
+                    request_id: key.0.clone(),
                     action_id: a.action_id.clone(),
                     edited_text: edited,
-                })
+                };
+                self.status_since.insert(key, (prev, now));
+                Some(out)
             }
             Msg::Edit(fi, ai) => {
                 let current = self
@@ -617,6 +744,12 @@ impl Fixes {
                 })
             }
             Msg::Retry(fi) => self.rerun(fi, now),
+            Msg::NewAct(fi) => {
+                let f = self.list.get(fi)?;
+                let (t, title) = (f.target.clone(), f.title.clone());
+                self.compose(t, title);
+                None
+            }
             Msg::ComposeAction(a) => {
                 if let Some(c) = &mut self.compose {
                     c.content.perform(a);
@@ -646,18 +779,24 @@ impl Fixes {
         }
     }
 
-    /// Whether any card animates (pending sweep or running action).
+    /// Whether any card animates (pending sweep, running action, or a
+    /// status change still settling).
     pub fn animating(&self) -> bool {
-        self.list.iter().any(|f| match &f.state {
-            State::Pending => true,
-            State::Proposal { actions, .. } => actions.iter().any(|a| {
-                matches!(
-                    a.status,
-                    ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
-                )
-            }),
-            _ => false,
-        })
+        let now = Instant::now();
+        let settling = self.status_since.values().any(|(_, t)| {
+            now.saturating_duration_since(*t) < motion::dur::STATUS + motion::dur::DONE_HOLD
+        });
+        settling
+            || self.list.iter().any(|f| match &f.state {
+                State::Pending => true,
+                State::Proposal { actions, .. } => actions.iter().any(|a| {
+                    matches!(
+                        a.status,
+                        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending
+                    )
+                }),
+                _ => false,
+            })
     }
 
     fn edited_text(&self, fi: usize, ai: usize) -> Option<&str> {
@@ -698,6 +837,37 @@ pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     .height(Length::Fixed(3.0))
     .style(theme::agent_track)
     .into()
+}
+
+/// How far an action is along proposed -> approved -> sending -> sent.
+fn stage(s: ActionStatus) -> f32 {
+    match s {
+        ActionStatus::Proposed | ActionStatus::Dismissed | ActionStatus::Failed => 0.0,
+        ActionStatus::Approved => 0.34,
+        ActionStatus::Running | ActionStatus::Sending => 0.68,
+        ActionStatus::Sent | ActionStatus::Done => 1.0,
+    }
+}
+
+/// A thin determinate track: filled to `frac` in `c`, the whole thing at
+/// opacity `a`.
+fn progress<'a>(frac: f32, c: Color, a: f32) -> Element<'a, Message> {
+    let on = ((frac.clamp(0.0, 1.0) * 1000.0) as u16).max(1);
+    let off = 1000u16.saturating_sub(on).max(1);
+    let mut r = iced::widget::Row::new().push(
+        container(Space::new())
+            .width(Length::FillPortion(on))
+            .height(Length::Fill)
+            .style(theme::progress_fill(c, a)),
+    );
+    if frac < 0.999 {
+        r = r.push(Space::new().width(Length::FillPortion(off)));
+    }
+    container(r.height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(3.0))
+        .style(theme::progress_track(a))
+        .into()
 }
 
 fn elapsed(since: Instant, now: Instant) -> String {
@@ -778,6 +948,24 @@ fn action_card<'a>(
     now: Instant,
 ) -> Element<'a, Message> {
     let st = a.status;
+    // Status transition: where it came from and how far the change is.
+    let (prev, p, done_q) = match fixes.list.get(fi).and_then(|f| {
+        fixes
+            .status_since
+            .get(&(f.request_id.clone(), a.action_id.clone()))
+    }) {
+        Some(&(prev, t)) => (
+            prev,
+            motion::Tween::new(t, motion::dur::STATUS, motion::ease::out_cubic).at(now),
+            motion::Tween::new(t, motion::dur::DONE_HOLD, motion::ease::in_out_cubic)
+                .delay(motion::dur::STATUS)
+                .fade()
+                .at(now),
+        ),
+        None => (st, 1.0, 1.0),
+    };
+    let tone = motion::Lerp::lerp(status_color(prev), status_color(st), p.clamp(0.0, 1.0));
+    let frac = stage(prev) + (stage(st) - stage(prev)) * p.clamp(0.0, 1.0);
     let guard = fixes.guard(fi, ai);
     let replied = guard.is_some();
     let mut top = row![
@@ -796,7 +984,7 @@ fn action_card<'a>(
             color::TEXT_MUTED,
         ));
     } else if st != ActionStatus::Proposed {
-        top = top.push(chip(status_label(st), status_color(st)));
+        top = top.push(chip(status_label(st), tone));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
     let send = sends_mail(a);
@@ -933,7 +1121,9 @@ fn action_card<'a>(
             .into()
         }
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
-            sweep(since, now),
+            // Determinate stage (approved 1/3, sending 2/3) with the agent's
+            // shimmer on top while it works.
+            iced::widget::stack![progress(frac, color::MAGENTA, 1.0), sweep(since, now)],
             muted(match st {
                 ActionStatus::Approved if send => "Approved. Your agent sends it next…",
                 ActionStatus::Approved => "Approved. Waiting for your agent to start…",
@@ -946,13 +1136,15 @@ fn action_card<'a>(
         .into(),
         ActionStatus::Done | ActionStatus::Sent => {
             let sent = st == ActionStatus::Sent;
-            let mut r = row![
+            let mark = row![
+                super::anim::pop(text("✓").size(size::SMALL).color(color::CYAN), p),
                 text(if sent { "Sent." } else { "Done." })
                     .size(size::SMALL)
                     .color(color::CYAN)
             ]
-            .spacing(space::MD)
+            .spacing(space::SM)
             .align_y(Alignment::Center);
+            let mut r = row![mark].spacing(space::MD).align_y(Alignment::Center);
             if a.link.is_some() {
                 r = r.push(super::widgets::link(
                     if sent {
@@ -963,7 +1155,14 @@ fn action_card<'a>(
                     Message::Fix(Msg::Open(fi, ai)),
                 ));
             }
-            r.into()
+            // Just finished here: the track completes, then fades away.
+            if prev != st && done_q < 0.999 {
+                column![progress(frac, color::CYAN, 1.0 - done_q), r]
+                    .spacing(space::SM)
+                    .into()
+            } else {
+                r.into()
+            }
         }
         ActionStatus::Failed => row![
             text(a.error.as_deref().unwrap_or("The agent could not do this."))
@@ -980,13 +1179,16 @@ fn action_card<'a>(
         .spacing(space::MD)
         .align_y(Alignment::Center)
         .into(),
+        ActionStatus::Dismissed => muted("Dismissed. Nothing was done.")
+            .size(size::SMALL)
+            .into(),
         _ => Space::new().into(),
     };
     col = col.push(foot);
     container(col)
         .padding(space::MD)
         .width(Length::Fill)
-        .style(if replied {
+        .style(if replied || st == ActionStatus::Dismissed {
             theme::action_card_dim
         } else {
             theme::action_card
@@ -1068,6 +1270,23 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
         .style(theme::fix_card(color::MAGENTA, true))
         .into(),
     )
+}
+
+/// "Run again" (a new request for the same thing; reopening never sends
+/// one), plus "New instruction" on an Act card.
+fn run_again(f: &Fix, fi: usize) -> Element<'static, Message> {
+    let mut r = row![super::widgets::ghost(
+        "Run again",
+        Some(Message::Fix(Msg::Retry(fi)))
+    )]
+    .spacing(space::SM);
+    if f.label == "ACT" {
+        r = r.push(super::widgets::ghost(
+            "New instruction",
+            Some(Message::Fix(Msg::NewAct(fi))),
+        ));
+    }
+    r.into()
 }
 
 /// The primary neon "Do it for me" button (matters, steps).
@@ -1155,7 +1374,14 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
         State::Dismissed => (
             column![
                 head(f, close(fi)),
-                muted("Proposal dismissed.").size(size::SMALL)
+                row![
+                    muted("Proposal dismissed.")
+                        .size(size::SMALL)
+                        .width(Length::Fill),
+                    run_again(f, fi)
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center)
             ]
             .spacing(space::SM)
             .into(),
@@ -1241,6 +1467,9 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                     "Dismiss all",
                     Some(Message::Fix(Msg::Dismiss(fi, None))),
                 ));
+            }
+            if !live {
+                foot = foot.push(run_again(f, fi));
             }
             col = col.push(foot);
             (
@@ -1395,6 +1624,11 @@ mod tests {
         assert_eq!(summary, "Two things");
         assert_eq!(actions[0].status, ActionStatus::Done);
         assert_eq!(actions[1].status, ActionStatus::Dismissed);
+        // The status change animates briefly, then nothing runs.
+        assert!(fx.animating());
+        for v in fx.status_since.values_mut() {
+            v.1 -= motion::dur::STATUS + motion::dur::DONE_HOLD;
+        }
         assert!(!fx.animating());
     }
 

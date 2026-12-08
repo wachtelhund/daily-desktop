@@ -95,6 +95,8 @@ pub mod color {
 
 /// Fixed layout metrics (virtualised lists and the week grid rely on them).
 pub mod layout {
+    /// Strike-through line thickness over a ticked step.
+    pub const STRIKE: f32 = 1.5;
     /// One mail row in the virtualised list (px). Rows are exactly this tall.
     pub const MAIL_ROW: f32 = 84.0;
     /// Width of the mail list column.
@@ -789,6 +791,14 @@ pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
 
 /// The per-item "Fix" button: neon magenta outline; fills and glows on hover.
 /// Next-step checkbox: outlined; filled magenta with a glow when done.
+/// The strike-through line over a ticked step.
+pub fn strike(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(c)),
+        ..Default::default()
+    }
+}
+
 pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: done.then_some(Background::Color(color::MAGENTA)),
@@ -1687,6 +1697,24 @@ pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The agent "working" track and its travelling neon segment.
+/// The filled part of an action's progress track (flat, no glow).
+pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(c, a))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        ..Default::default()
+    }
+}
+
+/// An action's progress track at opacity `a` (fades out once done).
+pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(color::VIOLET, 0.18 * a))),
+        border: border(Color::TRANSPARENT, radius::PILL),
+        ..Default::default()
+    }
+}
+
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(alpha(color::VIOLET, 0.18))),

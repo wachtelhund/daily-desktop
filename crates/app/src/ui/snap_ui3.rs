@@ -108,7 +108,7 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
 /// Fabricated Arc projects and sites (demo "now" is Tue 8 Dec 2026).
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / sent /
 /// failed, 2 = running / sending / proposed.
-fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
+pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
     use daily_core::Recipient;
     let ext = |s: &str| {
@@ -506,6 +506,26 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(true, true),
         ),
         (
+            "fix-actions-settled",
+            "Do it for me after approve x2 + dismiss: dismissed, sent (link), done (link); Run again",
+            with(base(), |a| {
+                use super::fix::ActionStatus as S;
+                a.agent_name = Some("Master Chief".into());
+                a.snap.matters = vec![matter()];
+                let _ = a.update(Message::DoIt(0, None));
+                let rid = a.fixes.list[0].request_id.clone();
+                let mut u = fix_update(&rid, false, 0);
+                u.actions[0].status = S::Dismissed;
+                u.actions[1].status = S::Sent;
+                u.actions[1].link = Some("https://example.invalid/mail/thread/7".into());
+                u.actions[2].status = S::Done;
+                u.actions[2].link = Some("https://example.invalid/arc/note/3".into());
+                a.fixes.apply(u);
+                a.fixes.list[0].since -= std::time::Duration::from_secs(300);
+                a.sync_tray_cards();
+            }),
+        ),
+        (
             "topbar-sync-now",
             "Top bar: Sync now next to the sync indicator",
             with(base(), |a| a.page = Page::Ongoing),
@@ -517,7 +537,10 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                 a.page = Page::Ongoing;
                 let _ = a.update(Message::SyncNow);
                 for e in &mut a.tray.list {
-                    e.since -= std::time::Duration::from_secs(12);
+                    e.since -= std::time::Duration::from_secs(72);
+                }
+                if let Some(t) = &mut a.sync_now.started {
+                    *t -= std::time::Duration::from_secs(72);
                 }
             }),
         ),
@@ -801,4 +824,124 @@ fn snap_ui3_sizes() {
             println!("snap: {}", out.display());
         }
     }
+}
+
+/// Motion polish (v0.5.1) frame sequences (`scripts/snap.sh --frames`).
+pub fn animations() -> Vec<super::snap::Anim> {
+    use super::snap::at;
+    vec![
+        (
+            "matter-detail-open",
+            "Matter detail opens: slides in from the right (spring, ~260 ms)",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.update(Message::OpenMatter(0));
+                    a.matter_since = t0;
+                })
+            },
+        ),
+        (
+            "card-reorder",
+            "A push reorders the Ongoing cards: they glide to their new places, a new one fades in",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.note_cards(t0 - std::time::Duration::from_secs(10));
+                    // The agent pushes: the second card jumps to the top and a
+                    // new matter arrives.
+                    let order = super::ongoing::split(a).0;
+                    if order.len() >= 2 {
+                        let (x, y) = (order[0] as usize, order[1] as usize);
+                        let px = a.snap.matters[x].priority;
+                        a.snap.matters[x].priority = a.snap.matters[y].priority + 1;
+                        a.snap.matters[y].priority = px;
+                    }
+                    let mut m = matter();
+                    m.id = "m-new-push".into();
+                    m.title = "Lakeside depot: approve the meter swap date".into();
+                    m.priority = 2;
+                    m.updated_at = chrono::Utc::now() + chrono::Duration::hours(1);
+                    a.snap.matters.push(m);
+                    a.rebuild();
+                    a.note_cards(t0);
+                })
+            },
+        ),
+        (
+            "action-status",
+            "An approved reply: approved (0 ms) -> sending (300 ms) -> sent (600 ms), progress fills, check pops",
+            |t| {
+                at(fix_app(false, Some(0)), t, |a, t0| {
+                    use super::fix::ActionStatus as S;
+                    a.fixes.list[0].since = t0 - std::time::Duration::from_secs(20);
+                    let rid = a.fixes.list[0].request_id.clone();
+                    let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+                    let (st, prev, at_) = if t.as_millis() >= 600 {
+                        (S::Sent, S::Sending, ms(600))
+                    } else if t.as_millis() >= 300 {
+                        (S::Sending, S::Approved, ms(300))
+                    } else {
+                        (S::Approved, S::Proposed, t0)
+                    };
+                    if let super::fix::State::Proposal { actions, .. } = &mut a.fixes.list[0].state
+                    {
+                        actions[1].status = st;
+                        if st == S::Sent {
+                            actions[1].link = Some("https://example.invalid/mail/thread/7".into());
+                        }
+                    }
+                    a.fixes.status_since.insert((rid, "a2".into()), (prev, at_));
+                })
+            },
+        ),
+        (
+            "sync-now",
+            "Sync now finishes: Syncing… spinner -> the check pops -> 'Synced just now'",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.update(Message::SyncNow);
+                    a.sync_now.started = Some(t0 - std::time::Duration::from_secs(150));
+                    let id = a.sync_now.request_id.clone().unwrap_or_default();
+                    for e in &mut a.tray.list {
+                        e.since = t0 - std::time::Duration::from_secs(150);
+                    }
+                    // The done result lands at 160 ms.
+                    if t >= std::time::Duration::from_millis(160) {
+                        a.tray.set_state(&id, super::tray::State::Done);
+                        a.sync_now.finished = Some(t0 + std::time::Duration::from_millis(160));
+                    }
+                })
+            },
+        ),
+        (
+            "tray-slide-in",
+            "A new request slides into the open Activity tray",
+            |t| {
+                at(tray_app(false, true), t, |a, t0| {
+                    let _ = a.update(Message::SyncNow);
+                    if let Some(e) = a.tray.list.last_mut() {
+                        e.since = t0;
+                    }
+                })
+            },
+        ),
+        (
+            "step-tick",
+            "Next step ticked: the check pops, the strike-through draws across",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    let _ = a.update(Message::OpenMatter(0));
+                    a.matter_since = t0 - std::time::Duration::from_secs(5);
+                    let si = a.snap.matters[0]
+                        .next_steps
+                        .iter()
+                        .position(|s| !s.done)
+                        .unwrap_or(0);
+                    let _ = a.update(Message::StepToggle(0, si as u32));
+                    for v in a.step_since.values_mut() {
+                        *v = t0;
+                    }
+                })
+            },
+        ),
+    ]
 }

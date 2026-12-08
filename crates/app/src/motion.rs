@@ -28,16 +28,26 @@ pub mod dur {
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
-    /// Hover / focus colour and glow changes.
+    /// Hover / focus colour changes.
     pub const HOVER: Duration = ms(120);
     /// Small state changes (chips, toggles).
     pub const FAST: Duration = ms(160);
     /// Card entrance (fade + rise).
-    pub const ENTER: Duration = ms(360);
+    pub const ENTER: Duration = ms(240);
     /// Gap between cascaded entrances.
-    pub const STAGGER: Duration = ms(40);
+    pub const STAGGER: Duration = ms(30);
     /// View transition (shared-axis slide + fade).
-    pub const VIEW: Duration = ms(420);
+    pub const VIEW: Duration = ms(260);
+    /// Next-step checkbox: fill + check pop.
+    pub const CHECK: Duration = ms(200);
+    /// Next-step strike-through drawing across the text.
+    pub const STRIKE: Duration = ms(260);
+    /// Action status change (chip colour, progress in/out).
+    pub const STATUS: Duration = ms(220);
+    /// Cards moving to their new place after a push (layout animation).
+    pub const REORDER: Duration = ms(280);
+    /// A finished state ("Synced", "Sent") holds its check this long.
+    pub const DONE_HOLD: Duration = ms(1400);
     /// Boot scanline sweep, total (spec: <= 600 ms).
     pub const BOOT: Duration = ms(560);
     /// New-item neon pulse decay.
@@ -45,9 +55,9 @@ pub mod dur {
     /// Count-up of stats.
     pub const COUNT: Duration = ms(700);
     /// Palette open (scale + fade).
-    pub const PALETTE: Duration = ms(220);
+    pub const PALETTE: Duration = ms(200);
     /// Setup dot "pop" + ring burst.
-    pub const POP: Duration = ms(520);
+    pub const POP: Duration = ms(300);
     /// Waiting-dot breathing period.
     pub const BREATHE: Duration = ms(1600);
     /// Active-card border flow: one full rotation.
@@ -62,6 +72,11 @@ pub mod dur {
 pub mod dist {
     /// Card entrance rise.
     pub const RISE: f32 = 12.0;
+    /// Estimated height of one Ongoing card row plus its gap (the layout
+    /// animation's step; cards are not measured).
+    pub const CARD_ROW: f32 = 212.0;
+    /// Side panel (AI, Activity) slide in/out.
+    pub const PANEL: f32 = 48.0;
     /// View transition slide.
     pub const SLIDE: f32 = 24.0;
     /// Streamed-in item slide.
@@ -132,15 +147,16 @@ pub struct Spring {
 }
 
 impl Spring {
-    /// View transitions: quick with a soft settle.
+    /// View transitions and the matter detail: ease-out, no overshoot,
+    /// settles in ~260 ms.
     pub const VIEW: Spring = Spring {
-        omega: 22.0,
-        zeta: 0.82,
+        omega: 30.0,
+        zeta: 0.9,
     };
-    /// Palette open: snappy, tiny overshoot.
+    /// Palette, panels and modals: snappy, a hair of overshoot, ~250 ms.
     pub const SNAPPY: Spring = Spring {
-        omega: 28.0,
-        zeta: 0.72,
+        omega: 36.0,
+        zeta: 0.78,
     };
     /// Pops (setup dots): bouncy.
     pub const BOUNCY: Spring = Spring {

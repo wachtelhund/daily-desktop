@@ -349,10 +349,10 @@ fn every_long_screen_builds() {
 pub const FRAMES_MS: [u64; 6] = [0, 80, 160, 320, 600, 900];
 
 /// An animation: name, what it shows, and the app at `t` after its start.
-type Anim = (&'static str, &'static str, fn(Duration) -> App);
+pub type Anim = (&'static str, &'static str, fn(Duration) -> App);
 
 /// Everything long settled, then `f` starts its animation at the returned origin.
-fn at(mut a: App, t: Duration, f: impl FnOnce(&mut App, Instant)) -> App {
+pub fn at(mut a: App, t: Duration, f: impl FnOnce(&mut App, Instant)) -> App {
     let t0 = a.clock.boot + Duration::from_secs(60);
     let old = t0 - Duration::from_secs(30);
     a.clock.boot = old;
@@ -365,6 +365,12 @@ fn at(mut a: App, t: Duration, f: impl FnOnce(&mut App, Instant)) -> App {
 }
 
 pub fn animations() -> Vec<Anim> {
+    let mut v = base_animations();
+    v.extend(super::snap_ui3::animations());
+    v
+}
+
+fn base_animations() -> Vec<Anim> {
     vec![
         (
             "boot",
