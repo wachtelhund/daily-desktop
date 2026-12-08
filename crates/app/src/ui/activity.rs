@@ -195,6 +195,7 @@ fn kind_label(k: AgentKind) -> &'static str {
         AgentKind::DoIt => "Do it for me",
         AgentKind::StepDone => "Step done",
         AgentKind::StepUndone => "Step undone",
+        AgentKind::Sync => "Sync",
     }
 }
 
