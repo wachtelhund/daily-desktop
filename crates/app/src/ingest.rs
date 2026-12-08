@@ -55,7 +55,7 @@ fn check_provider(store: &Store, kind: SourceKind) -> Result<()> {
     match providers::provider_for(store, kind)? {
         Some(ProviderId::AgentBridge) | None => Ok(()),
         Some(p) => Err(Error::Command(format!(
-            "{kind} uses the {p} provider; switch with `daily sources enable {kind} --provider agent-bridge` before pushing"
+            "{kind} uses the {p} provider; switch with `nod sources enable {kind} --provider agent-bridge` before pushing"
         ))),
     }
 }
@@ -408,7 +408,7 @@ pub fn apply_arc(
 /// kv key recording the last matters push (so another process's push reaches the app).
 pub const MATTERS_PUSH_KEY: &str = "matters.last_push";
 
-/// What the last `daily ingest matters` wrote (see `runtime/watch.rs`).
+/// What the last `nod ingest matters` wrote (see `runtime/watch.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MattersPush {
     pub at: DateTime<Utc>,
@@ -416,7 +416,7 @@ pub struct MattersPush {
     pub total: usize,
 }
 
-/// Apply `daily ingest matters`. `replace` replaces the whole set; the user's local step ticks
+/// Apply `nod ingest matters`. `replace` replaces the whole set; the user's local step ticks
 /// are kept (by matter id + step id) and applied to what is emitted.
 pub fn apply_matters(
     store: &mut Store,
@@ -491,7 +491,7 @@ pub fn apply_matters(
     Ok((out, events))
 }
 
-/// `daily ingest matters`, shared by the socket handler and the CLI.
+/// `nod ingest matters`, shared by the socket handler and the CLI.
 pub fn ingest_matters(
     store: &mut Store,
     payload: &Value,
@@ -508,7 +508,7 @@ pub fn ingest_matters(
 /// kv key recording the last agent-result push (so another process's push reaches the app).
 pub const AGENT_PUSH_KEY: &str = "agent.last_push";
 
-/// What the last `daily ingest agent` wrote (see `runtime/watch.rs`).
+/// What the last `nod ingest agent` wrote (see `runtime/watch.rs`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentPush {
     pub at: DateTime<Utc>,
@@ -516,8 +516,8 @@ pub struct AgentPush {
     pub request_ids: Vec<String>,
 }
 
-/// Apply `daily ingest agent`: merge each result over what Daily has for its request. Results
-/// for requests Daily never made are ignored with a warning.
+/// Apply `nod ingest agent`: merge each result over what Nod has for its request. Results
+/// for requests Nod never made are ignored with a warning.
 pub fn apply_agent(
     store: &Store,
     b: AgentBatch,
@@ -531,7 +531,7 @@ pub fn apply_agent(
         let id = u.request_id.clone();
         let Some(sent) = store.outbox_get(&id)? else {
             warnings.push(format!(
-                "{id}: unknown request_id (not sent by this Daily); ignored"
+                "{id}: unknown request_id (not sent by this Nod); ignored"
             ));
             ignored += 1;
             continue;
@@ -605,7 +605,7 @@ pub fn apply_agent(
     ))
 }
 
-/// `daily ingest agent`, shared by the socket handler and the CLI.
+/// `nod ingest agent`, shared by the socket handler and the CLI.
 pub fn ingest_agent(store: &Store, payload: &Value, emit: &dyn Fn(SyncEvent)) -> Result<Value> {
     let b = ingest::parse_agent(payload).map_err(|e| Error::Parse(e.to_string()))?;
     let (out, events) = apply_agent(store, b, Utc::now())?;

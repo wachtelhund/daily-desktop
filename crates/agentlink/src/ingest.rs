@@ -1,5 +1,5 @@
 //! The agent-bridge ingest schema, version `v1`: what the user's agent pushes with
-//! `daily ingest mail|calendar --json <file|->` or the `ingest.mail` / `ingest.calendar` methods.
+//! `nod ingest mail|calendar --json <file|->` or the `ingest.mail` / `ingest.calendar` methods.
 //!
 //! This module is pure: it parses and validates a payload into core domain items and reports
 //! precise errors (`items[3].date: …`). Writing to the cache is the app's job.
@@ -337,7 +337,7 @@ fn envelope(v: &Value, e: &mut Errs) -> Option<Envelope> {
                 Some(SCHEMA) => {}
                 Some(other) => e.push(
                     "schema",
-                    format!("unsupported version {other:?}; this Daily speaks \"{SCHEMA}\""),
+                    format!("unsupported version {other:?}; this Nod speaks \"{SCHEMA}\""),
                 ),
                 None => e.push("schema", format!("missing; set \"schema\": \"{SCHEMA}\"")),
             }
@@ -789,7 +789,7 @@ fn short(s: Option<String>, max: usize) -> Option<String> {
 }
 
 /// Validate an Arc payload. `base` is the allowed URL prefix configured on this Mac
-/// (`daily sources configure arc --base-url`); items whose `url` does not start with it are
+/// (`nod sources configure arc --base-url`); items whose `url` does not start with it are
 /// rejected with a warning (the rest of the batch still lands).
 pub fn parse_arc(v: &Value, base: Option<&str>) -> Result<ArcBatch, IngestError> {
     let mut e = Errs(Vec::new());
@@ -801,7 +801,7 @@ pub fn parse_arc(v: &Value, base: Option<&str>) -> Result<ArcBatch, IngestError>
         _ => {
             e.push(
                 "$",
-                "the Arc base URL is not configured on this Mac: run `daily sources configure arc --base-url https://<arc host>/` first",
+                "the Arc base URL is not configured on this Mac: run `nod sources configure arc --base-url https://<arc host>/` first",
             );
             None
         }
@@ -923,7 +923,7 @@ pub fn sample_arc(base: &str) -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// Matters (`daily ingest matters`): what is going on, abstracted by the agent
+// Matters (`nod ingest matters`): what is going on, abstracted by the agent
 // ---------------------------------------------------------------------------
 
 pub const MAX_MATTERS: usize = 200;
@@ -1036,7 +1036,7 @@ fn opt_line(e: &mut Errs, path: &str, s: Option<String>, max: usize) -> Option<S
         .filter(|s| !s.is_empty())
 }
 
-/// Validate a `daily ingest matters` payload. `replace` replaces the whole set.
+/// Validate a `nod ingest matters` payload. `replace` replaces the whole set.
 pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
     let mut e = Errs(Vec::new());
     let Value::Object(_) = v else {
@@ -1054,7 +1054,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
         Some(SCHEMA) => {}
         Some(other) => e.push(
             "schema",
-            format!("unsupported version {other:?}; this Daily speaks \"{SCHEMA}\""),
+            format!("unsupported version {other:?}; this Nod speaks \"{SCHEMA}\""),
         ),
         None => e.push("schema", format!("missing; set \"schema\": \"{SCHEMA}\"")),
     }
@@ -1265,7 +1265,7 @@ pub fn sample_matters() -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// Agent results (`daily ingest agent`)
+// Agent results (`nod ingest agent`)
 // ---------------------------------------------------------------------------
 
 /// Longest draft or editable text the agent may send.
@@ -1368,7 +1368,7 @@ struct AgentV1 {
     error_code: Option<String>,
 }
 
-/// One action update: fields the agent sent (absent = keep what Daily has).
+/// One action update: fields the agent sent (absent = keep what Nod has).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionUpdate {
     pub action_id: String,
@@ -1389,7 +1389,7 @@ pub struct ActionUpdate {
     pub wire: Map<String, Value>,
 }
 
-/// One result update, merged over what Daily has for `request_id` ([`merge_result`]).
+/// One result update, merged over what Nod has for `request_id` ([`merge_result`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentUpdate {
     pub request_id: String,
@@ -1406,7 +1406,7 @@ pub struct AgentUpdate {
     pub error_code: Option<String>,
 }
 
-/// A validated `daily ingest agent` payload.
+/// A validated `nod ingest agent` payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentBatch {
     pub items: Vec<AgentUpdate>,
@@ -1471,7 +1471,7 @@ fn code(e: &mut Errs, path: &str, c: Option<String>) -> Option<String> {
     Some(c)
 }
 
-/// Validate a `daily ingest agent` payload. Whether each `request_id` is known is checked by
+/// Validate a `nod ingest agent` payload. Whether each `request_id` is known is checked by
 /// the app (unknown ones are warned about and ignored).
 pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     let mut e = Errs(Vec::new());
@@ -1901,7 +1901,7 @@ mod tests {
 
         // Not configured: the whole batch is refused with the command to fix it.
         let e = errs(parse_arc(&sample_arc(BASE), None)).join("\n");
-        assert!(e.contains("daily sources configure arc --base-url"), "{e}");
+        assert!(e.contains("nod sources configure arc --base-url"), "{e}");
         assert!(parse_arc(&sample_arc(BASE), Some("http://arc.example.invalid/")).is_err());
 
         // A link to another host: that item is rejected, the rest lands.

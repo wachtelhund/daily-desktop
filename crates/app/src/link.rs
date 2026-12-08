@@ -113,7 +113,7 @@ pub fn permissions_for(store: &Store, sources: &[SourceStatus]) -> Vec<Value> {
         .collect()
 }
 
-/// Fields `daily status` adds for the agent: `ready`, `progress`, `checklist`, `providers`,
+/// Fields `nod status` adds for the agent: `ready`, `progress`, `checklist`, `providers`,
 /// `next_steps`, `permissions`, `socket`.
 pub fn augment_status(
     v: &mut Value,
@@ -237,10 +237,10 @@ pub fn request_permission(
     let ask_user = match (grant, queued, opened) {
         (Grant::Granted, ..) => format!("{p} is already granted."),
         (_, true, _) => format!(
-            "macOS will show a {p} prompt for {binary}; ask the user to click Allow, then run `daily status`."
+            "macOS will show a {p} prompt for {binary}; ask the user to click Allow, then run `nod status`."
         ),
         _ => format!(
-            "System Settings is open at {p}. Ask the user to turn on {binary} there (add it with + if it is missing), then restart Daily and run `daily status`."
+            "System Settings is open at {p}. Ask the user to turn on {binary} there (add it with + if it is missing), then restart Nod and run `nod status`."
         ),
     };
     Ok(json!({
@@ -304,7 +304,7 @@ mod tests {
         match s.state {
             SourceState::SetupNeeded { tool, hint } => {
                 assert_eq!(tool, "agent-bridge");
-                assert!(hint.contains("daily ingest mail"), "{hint}");
+                assert!(hint.contains("nod ingest mail"), "{hint}");
             }
             other => panic!("{other:?}"),
         }

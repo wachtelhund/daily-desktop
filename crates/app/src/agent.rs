@@ -1,11 +1,11 @@
-//! The user's agent: Daily's AI features (reply drafts, "Fix", "Let AI fix it", ask) and
+//! The user's agent: Nod's AI features (reply drafts, "Fix", "Let AI fix it", ask) and
 //! read/unread sync go to the user's own agent over a signed webhook. Owner: dd-link.
 //!
 //! App API (for the views):
 //! - [`request`] queues a request in the persistent outbox and returns its `request_id`;
 //! - [`mark`] queues read/unread marks (coalesced, last wins, sent in batches every ~5 s);
 //! - [`pending`] tells where a request is (queued, delivered, retrying, answered) and carries
-//!   the agent's result once `daily ingest agent` delivered it;
+//!   the agent's result once `nod ingest agent` delivered it;
 //! - [`agent_name`] / [`configured`] for "<agent_name> is drafting…" and "Connect your agent".
 //!
 //! Live updates arrive on the bus as `SyncEvent::AgentRequest` (delivery state) and
@@ -13,7 +13,7 @@
 //!
 //! The worker thread ([`run`]) delivers due requests: HTTPS POST with the signature header
 //! (`daily_agentlink::webhook`), 2xx = delivered, otherwise exponential backoff capped at
-//! 5 minutes. Without `~/.daily/agent.json` requests wait (state `not_configured`) and go out
+//! 5 minutes. Without `~/.nod/agent.json` requests wait (state `not_configured`) and go out
 //! as soon as it appears. The URL and the secret never reach logs, errors or argv.
 
 // The request API is called by the views (mail reader, Fix cards, AI panel) on the UI branches.
@@ -171,7 +171,7 @@ pub struct Pending {
 // Config
 // ---------------------------------------------------------------------------
 
-/// `~/.daily` (or `DAILY_HOME`).
+/// `~/.nod` (or `DAILY_HOME`).
 pub fn dir() -> PathBuf {
     daily_agentlink::setup_dir()
 }
@@ -283,7 +283,7 @@ fn push_body(
 }
 
 /// The full action object for `approve.action`: what the agent sent, verbatim (incl. `exec`,
-/// minus status/link/error). For results stored before Daily kept that, the typed fields;
+/// minus status/link/error). For results stored before Nod kept that, the typed fields;
 /// `None` (sent as `null`) when the proposal or action is unknown.
 pub fn stored_action(store: &Store, request_id: &str, action_id: &str) -> Option<Value> {
     let a = stored_result(store, request_id)?
@@ -408,7 +408,7 @@ pub fn refresh_reply_guards(store: &Store, now: DateTime<Utc>) -> Result<Vec<Age
 }
 
 // ---------------------------------------------------------------------------
-// "Sync now" (v0.4.1): ask the agent to refresh everything it feeds Daily
+// "Sync now" (v0.4.1): ask the agent to refresh everything it feeds Nod
 // ---------------------------------------------------------------------------
 
 /// The title of every sync request.
@@ -603,7 +603,7 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-/// The title of an item Daily knows (mail subject, event/PR/issue title, Arc name, matter title).
+/// The title of an item Nod knows (mail subject, event/PR/issue title, Arc name, matter title).
 pub fn item_title(store: &Store, item: &AgentItem) -> Option<String> {
     use daily_core::{ArcItem, CalendarEvent, Issue, MailItem, PullRequest};
     let id = [item.id.as_str()];
@@ -1356,20 +1356,20 @@ pub fn run(mut store: Store, emit: &dyn Fn(SyncEvent)) {
     }
 }
 
-/// `daily agent test`: send one signed `ask` ping now and report the HTTP result. The entry is
+/// `nod agent test`: send one signed `ask` ping now and report the HTTP result. The entry is
 /// parked out of the app worker's reach first, so it is sent exactly once (by this call).
 pub fn test_delivery(store: &Store) -> Result<Value> {
     let Some(cfg) = webhook::load_config(&dir())? else {
         return Ok(json!({
             "delivered": false,
-            "error": "no agent configured: write ~/.daily/agent.json with {\"webhook_url\": \"https://...\"}",
+            "error": "no agent configured: write ~/.nod/agent.json with {\"webhook_url\": \"https://...\"}",
         }));
     };
     let now = Utc::now();
     let id = request_in(
         store,
         Request::Ask {
-            prompt: "Daily connection test: no action needed. Answer with `daily ingest agent` (status ok) to confirm the round trip.".into(),
+            prompt: "Nod connection test: no action needed. Answer with `nod ingest agent` (status ok) to confirm the round trip.".into(),
             item: None,
         },
         now,
@@ -1393,7 +1393,7 @@ pub fn test_delivery(store: &Store) -> Result<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// Status (`daily agent status|outbox`): counts and presence only
+// Status (`nod agent status|outbox`): counts and presence only
 // ---------------------------------------------------------------------------
 
 pub fn status_json(store: &Store) -> Result<Value> {
@@ -1404,7 +1404,7 @@ pub fn status_json(store: &Store) -> Result<Value> {
         "configured": matches!(cfg, Ok(Some(_))),
         "config": match &cfg {
             Ok(Some(_)) => "present".to_owned(),
-            Ok(None) => "missing: write ~/.daily/agent.json with {\"webhook_url\": \"https://...\"}".to_owned(),
+            Ok(None) => "missing: write ~/.nod/agent.json with {\"webhook_url\": \"https://...\"}".to_owned(),
             Err(e) => format!("invalid: {e}"),
         },
         "agent_name": cfg.ok().flatten().map_or_else(|| webhook::DEFAULT_AGENT_NAME.to_owned(), |c| c.agent_name().to_owned()),
@@ -1551,7 +1551,7 @@ mod tests {
             AgentDelivery::Delivered
         );
 
-        // The agent answers via `daily ingest agent`.
+        // The agent answers via `nod ingest agent`.
         let mut ans = daily_agentlink::ingest::sample_agent();
         ans["items"][0]["request_id"] = json!(id);
         let ev = std::cell::RefCell::new(Vec::new());

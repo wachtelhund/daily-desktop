@@ -1,7 +1,7 @@
 //! The mail page's requests to the user's agent, over dd-link's [`crate::agent`]
 //! API (persistent outbox, signed webhook, batched read/unread marks).
 //!
-//! The answer to a draft comes back via `daily ingest agent` as
+//! The answer to a draft comes back via `nod ingest agent` as
 //! `SyncEvent::AgentResult`, which the UI turns into `Message::AgentDrafted`.
 //! Tests never touch the store or the real config: requests are only recorded.
 

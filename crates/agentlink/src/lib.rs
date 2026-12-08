@@ -1,11 +1,11 @@
 //! First-run agent handshake and the local control interface.
 //!
 //! First run: the UI shows one button, "Connect your local agent". Clicking it calls
-//! [`handshake`]: it writes `~/.daily/SETUP.md` and `~/.daily/setup.json` (instructions for the
+//! [`handshake`]: it writes `~/.nod/SETUP.md` and `~/.nod/setup.json` (instructions for the
 //! user's agent: Claude Code, Codex, Grok Bot, …) and copies a short bilingual prompt that points
 //! at them to the clipboard; [`open_agent`] can also open Terminal running `claude`. The agent
 //! then drives the app through the `daily` CLI, which talks to the running app over a unix socket
-//! at `~/.daily/daily.sock` (mode 0600; no TCP, no network), or through `daily mcp`.
+//! at `~/.nod/nod.sock` (mode 0600; no TCP, no network), or through `nod mcp`.
 //!
 //! Modules:
 //! - [`protocol`]: [`Request`] / [`Response`], JSON-RPC 2.0 method names, line handling.

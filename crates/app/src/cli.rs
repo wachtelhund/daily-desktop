@@ -1,9 +1,9 @@
 //! The `daily` control CLI an agent uses:
-//! `daily setup|status|sources|ingest|permissions|sync|update|mcp`, each with `--json`.
+//! `nod setup|status|sources|ingest|permissions|sync|update|mcp`, each with `--json`.
 //!
 //! Every command becomes one [`Request`]. It goes to the running app over the unix socket
-//! (`~/.daily/daily.sock`); when the app is not running it is handled directly on the store.
-//! `daily mcp` serves the same requests as MCP tools over stdio.
+//! (`~/.nod/nod.sock`); when the app is not running it is handled directly on the store.
+//! `nod mcp` serves the same requests as MCP tools over stdio.
 
 use crate::{link, runtime};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -35,7 +35,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Agent handshake: write ~/.daily/SETUP.md and setup.json, print the setup prompt.
+    /// Agent handshake: write ~/.nod/SETUP.md and setup.json, print the setup prompt.
     Setup {
         /// Mark setup as done (the agent runs this last).
         #[arg(long)]
@@ -51,7 +51,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<SourcesCmd>,
     },
-    /// Push data the agent fetched (schema v1): `daily ingest mail|calendar|arc|agent|matters --json <file|->`.
+    /// Push data the agent fetched (schema v1): `nod ingest mail|calendar|arc|agent|matters --json <file|->`.
     Ingest {
         #[arg(value_enum)]
         feed: FeedArg,
@@ -123,7 +123,7 @@ pub enum SourcesCmd {
         #[arg(long, value_name = "URL")]
         base_url: Option<String>,
         /// mail: your own address (repeat for several; replaces the list). Stays on this Mac;
-        /// Daily never proposes a reply you already sent.
+        /// Nod never proposes a reply you already sent.
         #[arg(long, value_name = "EMAIL")]
         me: Vec<String>,
         /// mail: forget your addresses.
@@ -185,9 +185,9 @@ pub enum FeedArg {
     Calendar,
     /// Arc projects and sites.
     Arc,
-    /// The agent's results for requests Daily sent to its webhook.
+    /// The agent's results for requests Nod sent to its webhook.
     Agent,
-    /// What is going on: matters abstracted by the agent (Daily's home).
+    /// What is going on: matters abstracted by the agent (Nod's home).
     Matters,
 }
 
@@ -254,7 +254,7 @@ pub fn run(cli: Cli, cmd: Cmd) -> ExitCode {
         return match daily_agentlink::mcp::serve(stdin, stdout, &|r| to_response(dispatch(r))) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("daily mcp: {e}");
+                eprintln!("nod mcp: {e}");
                 ExitCode::FAILURE
             }
         };
@@ -333,7 +333,7 @@ fn dispatch_update(req: Request) -> daily_core::Result<Value> {
             direct(req)
         }
         Err(e) => Err(daily_core::Error::Command(format!(
-            "the running app did not answer ({e}); it may be restarting into an update, see `daily update status`"
+            "the running app did not answer ({e}); it may be restarting into an update, see `nod update status`"
         ))),
     }
 }
@@ -705,7 +705,7 @@ fn render(kind: Kind, v: &Value) -> String {
     match kind {
         Kind::Status => {
             o.push_str(&format!(
-                "Daily v{} · app {} · setup {} · sources {} ready{}\n",
+                "Nod v{} · app {} · setup {} · sources {} ready{}\n",
                 s(&v["version"]),
                 if v["app_running"] == true {
                     "running"
