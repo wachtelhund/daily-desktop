@@ -100,13 +100,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .size(size::TITLE)
                 .font(theme::MONO_BOLD)
                 .color(color::MAGENTA),
-            text_input("Search mail, events, PRs or type a command…", &app.query)
-                .id(INPUT_ID)
-                .on_input(Message::PaletteQuery)
-                .on_submit(Message::PaletteSubmit)
-                .size(size::TITLE)
-                .padding([space::SM, 0.0])
-                .style(theme::input_bare),
+            text_input(
+                "Search matters, mail, events, PRs or type a command…",
+                &app.query
+            )
+            .id(INPUT_ID)
+            .on_input(Message::PaletteQuery)
+            .on_submit(Message::PaletteSubmit)
+            .size(size::TITLE)
+            .padding([space::SM, 0.0])
+            .style(theme::input_bare),
             mono(if app.query.trim().is_empty() {
                 String::new()
             } else {
