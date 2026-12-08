@@ -52,6 +52,48 @@ fn plan() -> ActionPlan {
     }
 }
 
+/// The agent's answer to the panel's last `ask`, as `ingest agent` delivers it.
+pub fn answer_ask(a: &mut App, p: &ActionPlan) {
+    let Some(rid) = a.agent_out.iter().rev().find_map(|o| match o {
+        super::fix::Outgoing::Ask { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let tag = |k: ActionKind| match k {
+        ActionKind::Reply => "reply",
+        ActionKind::Review => "review",
+        ActionKind::Schedule => "schedule",
+        ActionKind::FollowUp => "follow up",
+        ActionKind::Read => "read",
+        ActionKind::Other => "other",
+    };
+    let r = daily_core::AgentResult {
+        request_id: rid,
+        kind: daily_core::AgentKind::Ask,
+        status: daily_core::ResultStatus::Ok,
+        summary: Some(p.summary.clone()),
+        draft: None,
+        error: None,
+        link: None,
+        actions: p
+            .actions
+            .iter()
+            .map(|x| daily_core::AgentAction {
+                title: x.title.clone(),
+                detail: x.detail.clone().unwrap_or_default(),
+                tag: tag(x.kind).into(),
+            })
+            .collect(),
+        proposal: None,
+        item: None,
+        received_at: chrono::Utc::now(),
+    };
+    let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+        r,
+    ))));
+}
+
 /// Fabricated Arc projects and sites (demo "now" is Tue 8 Dec 2026).
 pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
     use super::arc::{ArcItem, ArcKind, parse_due};
@@ -70,9 +112,11 @@ pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
         status: Some(status.into()),
         phase: phase.map(Into::into),
         next_step: next.map(Into::into),
-        due: due.and_then(parse_due),
+        due: due.and_then(parse_due).map(|d| d.0),
+        due_all_day: true,
         owner: owner.map(Into::into),
         site: site.map(Into::into),
+        updated_at: None,
         url: format!("https://arc.example.invalid/items/{id}"),
     };
     let mut v = vec![
@@ -191,7 +235,8 @@ pub fn arc_items(long: bool) -> Vec<super::arc::ArcItem> {
 
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / running / failed.
 fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
-    use super::fix::{Action, ActionStatus as S, ActionType as T, Recipient, Update};
+    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use daily_core::Recipient;
     let ext = |s: &str| {
         if long {
             format!(
@@ -212,6 +257,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             ),
             editable_text: None,
             to: vec![],
+            target: None,
             status: st(S::Done),
             link: (stage > 0).then(|| "https://example.invalid/pr/42/commits".into()),
             error: None,
@@ -228,6 +274,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
                 name: Some("Maya Chen".into()),
                 email: "maya@example.invalid".into(),
             }],
+            target: None,
             status: st(S::Running),
             link: None,
             error: None,
@@ -239,6 +286,7 @@ fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             preview: ext("Adds a note to the Arc project: database upgrade slips one day"),
             editable_text: None,
             to: vec![],
+            target: None,
             status: st(S::Failed),
             link: None,
             error: (stage > 0)
@@ -291,6 +339,14 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             fix_app(false, None),
         ),
         (
+            "ai-panel-no-agent",
+            "AI panel before agent.json exists: Connect your agent",
+            with(base(), |a| {
+                a.agent_missing = true;
+                let _ = a.open_ai(None);
+            }),
+        ),
+        (
             "fix-proposal",
             "Fix: summary and three proposed actions",
             fix_app(false, Some(0)),
@@ -312,7 +368,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "Arc: projects and sites grouped by kind and status",
             with(base(), |a| {
                 a.page = Page::Arc;
-                a.arc = arc_items(false);
+                a.snap.arc = arc_items(false);
             }),
         ),
         (
@@ -320,7 +376,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "Arc with very long names, steps and owners",
             with(base(), |a| {
                 a.page = Page::Arc;
-                a.arc = arc_items(true);
+                a.snap.arc = arc_items(true);
             }),
         ),
         (
@@ -414,10 +470,12 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
-            "ai-sheet-working",
-            "Let AI fix it, waiting for the first words (skeleton)",
+            "ai-panel-pending",
+            "AI panel: the ask went to the agent, waiting for the answer",
             with(base(), |a| {
-                let _ = a.open_ai(None);
+                a.agent_name = Some("Master Chief".into());
+                a.page = Page::Github;
+                let _ = a.open_ai(Some(Sel::Pr(0)));
                 let _ = a.update(Message::AiSuggest(0));
                 let _ = a.update(Message::AiSubmit);
             }),
@@ -429,8 +487,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                 let _ = a.open_ai(None);
                 let _ = a.update(Message::AiSuggest(0));
                 let _ = a.update(Message::AiSubmit);
-                let seq = a.ai_seq;
-                let _ = a.update(Message::AiEvent(seq, AiEvent::Plan(plan())));
+                answer_ask(a, &plan());
             }),
         ),
         (
@@ -505,7 +562,7 @@ fn long_screens() -> Vec<(&'static str, App)> {
             "arc-long",
             with(base(), |a| {
                 a.page = Page::Arc;
-                a.arc = arc_items(true);
+                a.snap.arc = arc_items(true);
             }),
         ),
         (
@@ -535,8 +592,7 @@ fn long_screens() -> Vec<(&'static str, App)> {
                 a.page = Page::Calendar;
                 let _ = a.open_ai(Some(Sel::Pr(0)));
                 let _ = a.update(Message::AiSubmit);
-                let seq = a.ai_seq;
-                let _ = a.update(Message::AiEvent(seq, AiEvent::Plan(plan())));
+                answer_ask(a, &plan());
             }),
         ),
         (

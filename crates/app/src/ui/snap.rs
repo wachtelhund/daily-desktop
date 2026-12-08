@@ -24,7 +24,6 @@ pub fn demo_app(snap: Snapshot) -> App {
     a.now = demo::now();
     a.week_start = derived::monday_of(a.now.date_naive());
     a.cal_day = a.now.date_naive();
-    a.agent_configured = true;
     a.drawn = true;
     a.rebuild();
     settle(&mut a);

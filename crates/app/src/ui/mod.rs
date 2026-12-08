@@ -231,8 +231,6 @@ pub struct App {
     /// Local read state set by the user (optimistic), kept over stale
     /// refreshes until it expires (the agent applies it in the meantime).
     read_local: HashMap<String, (bool, Instant)>,
-    /// `~/.daily/agent.json` exists (else "Connect your agent").
-    agent_configured: bool,
 
     // Calendar
     week_start: NaiveDate,
@@ -244,12 +242,14 @@ pub struct App {
     sel_gh: Option<ItemRef>,
     gh_tab: github::Tab,
 
-    /// Arc projects and sites (read-only, pushed by the agent).
-    arc: Vec<arc::ArcItem>,
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
     /// `agent_name` from the local agent config ("Your agent" when unset).
     agent_name: Option<String>,
+    /// No usable agent config: AI features show "Connect your agent".
+    agent_missing: bool,
+    /// Requests go to the real outbox (off in tests and snaps).
+    agent_live: bool,
     /// Requests for the agent outbox (dd-link drains this; tests read it).
     agent_out: Vec<fix::Outgoing>,
 
@@ -407,7 +407,11 @@ fn boot() -> (App, Task<Message>) {
     };
     // Spawns threads only; they idle until the first frame.
     let handles = runtime::start();
-    let app = App::new(snap, load_error, handles);
+    let mut app = App::new(snap, load_error, handles);
+    // Only the display name reaches the UI; the webhook URL never does.
+    app.agent_live = true;
+    app.agent_missing = !crate::agent::configured();
+    app.agent_name = Some(crate::agent::agent_name());
     startup::mark("boot done");
     (app, Task::none())
 }
@@ -451,15 +455,15 @@ impl App {
             draft_source: DraftSource::None,
             draft_req: None,
             read_local: HashMap::new(),
-            agent_configured: crate::agent_req::configured(),
             week_start,
             sel_event: None,
             cal_day: now.date_naive(),
             sel_gh: None,
             gh_tab: github::Tab::default(),
-            arc: Vec::new(),
             fixes: fix::Fixes::default(),
-            agent_name: crate::agent_req::agent_name(),
+            agent_name: None,
+            agent_missing: false,
+            agent_live: false,
             agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),
@@ -747,9 +751,36 @@ impl App {
 
     fn open_ai(&mut self, s: Option<Sel>) -> Task<Message> {
         self.close_modal();
+        self.refresh_agent();
         let sheet = ai_sheet::Sheet::new(self, s);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
         operation::focus(ai_sheet::PROMPT_ID)
+    }
+
+    /// Re-read the agent config (agent.json may appear while Daily runs).
+    fn refresh_agent(&mut self) {
+        if self.agent_live {
+            self.agent_missing = !crate::agent::configured();
+            self.agent_name = Some(crate::agent::agent_name());
+        }
+    }
+
+    /// Hand a request to the agent outbox. Returns the outbox's request id
+    /// (the local one when the outbox is unavailable, e.g. in tests, where
+    /// requests stay in `agent_out`).
+    fn send(&mut self, out: fix::Outgoing) -> String {
+        let local = out.request_id().to_owned();
+        if self.agent_live {
+            match crate::agent::request(out.to_request()) {
+                Ok(id) => return id,
+                Err(e) => {
+                    log::warn!("agent outbox: {e}");
+                    self.notice = Some("Could not queue the request for your agent");
+                }
+            }
+        }
+        self.agent_out.push(out);
+        local
     }
 
     /// The wire target and a title for a Fix subject.
@@ -798,7 +829,7 @@ impl App {
                 )
             }
             FixSubject::Arc(i) => {
-                let a = self.arc.get(i as usize)?;
+                let a = self.snap.arc.get(i as usize)?;
                 (
                     Target {
                         kind: Kind::Arc,
@@ -817,13 +848,16 @@ impl App {
             return Task::none();
         };
         if let Some(out) = self.fixes.start(target.clone(), title, Instant::now()) {
-            self.agent_out.push(out);
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
         }
         let sel = match subj {
             FixSubject::Item(s) => Some(s),
             FixSubject::Arc(_) => None,
         };
         self.close_modal();
+        self.refresh_agent();
         let mut sheet = ai_sheet::Sheet::new(self, sel);
         sheet.fix = self.fixes.for_target(&target);
         self.modal = Some(Modal::Ai(Box::new(sheet)));
@@ -1040,6 +1074,19 @@ impl App {
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
                 }
+                if let SyncEvent::AgentResult(r) = &e {
+                    match r.kind {
+                        daily_core::AgentKind::Fix => {
+                            self.fixes.apply(fix::Update::from(r));
+                        }
+                        daily_core::AgentKind::Ask => {
+                            if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                                sheet.on_agent(r);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.snap.apply(e);
                 self.rebuild();
                 if mail_changed && self.page == Page::Mail {
@@ -1208,7 +1255,12 @@ impl App {
             Message::FixFor(subj) => return self.fix_for(subj),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
-                    self.agent_out.push(out);
+                    let local = out.request_id().to_owned();
+                    let fix_retry = matches!(out, fix::Outgoing::Fix { .. });
+                    let id = self.send(out);
+                    if fix_retry {
+                        self.fixes.rekey(&local, &id);
+                    }
                 }
             }
             Message::ArcOpen(i) => {
@@ -1287,12 +1339,29 @@ impl App {
             Message::AiSubmit => {
                 self.ai_seq += 1;
                 let seq = self.ai_seq;
-                if let Some(Modal::Ai(sheet)) = &mut self.modal
-                    && let Some(req) = sheet.submit(seq, &self.snap)
-                {
-                    let (cancel, stream) = jobs::ai_stream(req);
-                    sheet.started(cancel);
-                    return Task::run(stream, move |e| Message::AiEvent(seq, e));
+                let Some(Modal::Ai(sheet)) = &mut self.modal else {
+                    return Task::none();
+                };
+                match sheet.submit(seq) {
+                    Some(ai_sheet::Submit::Local(req)) => {
+                        let (cancel, stream) = jobs::ai_stream(req);
+                        sheet.started(cancel);
+                        return Task::run(stream, move |e| Message::AiEvent(seq, e));
+                    }
+                    Some(ai_sheet::Submit::Ask { prompt }) => {
+                        let sel = sheet.sel;
+                        let item = sel.and_then(|s| self.fix_target(FixSubject::Item(s)));
+                        let local = self.fixes.next_id();
+                        let id = self.send(fix::Outgoing::Ask {
+                            request_id: local,
+                            prompt,
+                            item: item.map(|t| t.0),
+                        });
+                        if let Some(Modal::Ai(sheet)) = &mut self.modal {
+                            sheet.asked(id, Instant::now());
+                        }
+                    }
+                    None => {}
                 }
             }
             Message::AiStop => {
@@ -1830,36 +1899,76 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::AiFor(Sel::Pr(0)));
         let _ = a.update(Message::AiSubmit);
-        let seq = a.ai_seq;
+        // The question went to the agent as `ask`, about this PR.
+        let Some(fix::Outgoing::Ask {
+            item: Some(item), ..
+        }) = a.agent_out.last()
+        else {
+            panic!("no ask queued: {:?}", a.agent_out)
+        };
+        assert_eq!(item.kind, daily_core::AgentItemType::Pr);
+        let page = a.page;
         let plan = daily_ai::ActionPlan {
             summary: "Review first.".into(),
             actions: vec![daily_ai::ProposedAction {
                 kind: daily_ai::ActionKind::Review,
                 title: "Review the PR".into(),
                 detail: None,
-                item: a.item_ref(Sel::Pr(0)),
-                draft: Some("LGTM".into()),
+                item: None,
+                draft: None,
             }],
         };
-        let page = a.page;
-        let _ = a.update(Message::AiEvent(seq, jobs::AiEvent::Plan(plan)));
+        snap_ui3::answer_ask(&mut a, &plan);
         // Nothing happened on its own: same page, sheet still open.
         assert_eq!(a.page, page);
         assert!(matches!(a.modal, Some(Modal::Ai(_))));
-        // A stale event from an older run is ignored.
-        let _ = a.update(Message::AiEvent(
-            seq - 1,
-            jobs::AiEvent::Failed("old".into()),
-        ));
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!()
         };
         assert_eq!(sheet.result_text(), Some("Review first."));
-        assert_eq!(sheet.action_draft(0), Some("LGTM"));
-        // The user picks "Show item": now it navigates.
-        let _ = a.update(Message::AiShow(0));
-        assert_eq!(a.page, Page::Github);
-        assert!(a.modal.is_none());
+        assert!(!sheet.is_working());
+    }
+
+    #[test]
+    fn ask_answer_for_another_request_is_ignored() {
+        let mut a = app();
+        let _ = a.update(Message::AiFor(Sel::Pr(0)));
+        let _ = a.update(Message::AiSubmit);
+        a.agent_out.clear();
+        a.agent_out.push(fix::Outgoing::Ask {
+            request_id: "someone-else".into(),
+            prompt: "x".into(),
+            item: None,
+        });
+        snap_ui3::answer_ask(
+            &mut a,
+            &daily_ai::ActionPlan {
+                summary: "no".into(),
+                actions: vec![],
+            },
+        );
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert!(sheet.is_working());
+    }
+
+    #[test]
+    fn fix_button_queues_a_fix_and_shows_the_card() {
+        let mut a = app();
+        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::Fix { .. })
+        ));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(sheet.fix, Some(0));
+        // A second press reuses the live fix.
+        let _ = a.update(Message::FixFor(FixSubject::Item(Sel::Pr(0))));
+        assert_eq!(a.agent_out.len(), 1);
+        assert!(a.clock.continuous || a.fixes.animating());
     }
 
     #[test]

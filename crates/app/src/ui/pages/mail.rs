@@ -782,7 +782,7 @@ fn draft_section(app: &App, i: usize) -> Element<'_, Message> {
         .align_y(Alignment::Center),
     );
     c.push(
-        muted(if app.agent_configured {
+        muted(if !app.agent_missing {
             "Your agent drafts; Daily never sends mail. Copy the draft into your mail client."
         } else {
             "Connect your agent in ~/.daily/agent.json to get drafts. Daily never sends mail."

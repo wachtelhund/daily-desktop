@@ -11,48 +11,42 @@ use chrono::{Local, NaiveDate};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
 
-/// One Arc item as the UI shows it (mirrors the `ingest arc` v1 item).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArcItem {
-    pub id: String,
-    pub kind: ArcKind,
-    pub name: String,
-    pub status: Option<String>,
-    pub phase: Option<String>,
-    pub next_step: Option<String>,
-    /// Due date (a date, or the date part of an RFC 3339 time).
-    pub due: Option<NaiveDate>,
-    pub owner: Option<String>,
-    pub site: Option<String>,
-    pub url: String,
-}
+pub use daily_core::{ArcItem, ArcKind};
 
-// Constructed from dd-link's `ingest arc` items once its API lands (v0.3.0);
-// until then only the snap fixtures build them.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ArcKind {
-    Project,
-    Site,
-}
-
-impl ArcKind {
-    fn heading(self) -> &'static str {
-        match self {
-            ArcKind::Project => "PROJECTS",
-            ArcKind::Site => "SITES",
-        }
+fn heading(k: ArcKind) -> &'static str {
+    match k {
+        ArcKind::Project => "PROJECTS",
+        ArcKind::Site => "SITES",
     }
 }
 
-/// Parse a contract `due` ("YYYY-MM-DD" or RFC 3339) to a local date.
-#[allow(dead_code)] // see ArcKind
-pub fn parse_due(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().or_else(|| {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .ok()
-            .map(|t| t.with_timezone(&Local).date_naive())
+fn kind_rank(k: ArcKind) -> u8 {
+    match k {
+        ArcKind::Project => 0,
+        ArcKind::Site => 1,
+    }
+}
+
+/// The local calendar date an item is due.
+fn due_date(a: &ArcItem) -> Option<NaiveDate> {
+    a.due.map(|t| {
+        if a.due_all_day {
+            t.date_naive()
+        } else {
+            t.with_timezone(&Local).date_naive()
+        }
     })
+}
+
+/// A contract `due` ("YYYY-MM-DD" or RFC 3339) as (time, all-day). Fixtures.
+#[cfg(test)]
+pub fn parse_due(s: &str) -> Option<(chrono::DateTime<chrono::Utc>, bool)> {
+    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+        return Some((d.and_hms_opt(0, 0, 0)?.and_utc(), true));
+    }
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|t| (t.with_timezone(&chrono::Utc), false))
 }
 
 /// Done/closed items are not "active".
@@ -75,7 +69,8 @@ fn is_done(status: Option<&str>) -> bool {
 
 /// Sidebar count: active items.
 pub fn active_count(app: &App) -> usize {
-    app.arc
+    app.snap
+        .arc
         .iter()
         .filter(|a| !is_done(a.status.as_deref()))
         .count()
@@ -119,7 +114,7 @@ fn groups(items: &[ArcItem]) -> Vec<(ArcKind, String, Vec<u32>)> {
         } else {
             2
         };
-        (a.kind, r, st.to_ascii_lowercase())
+        (kind_rank(a.kind), r, st.to_ascii_lowercase())
     };
     idx.sort_by(|&x, &y| {
         let (a, b) = (&items[x as usize], &items[y as usize]);
@@ -173,11 +168,14 @@ impl Cols {
         let wide = w >= 900.0;
         let owner = wide.then_some(OWNER_W);
         let gaps = space::LG * if wide { 5.0 } else { 4.0 };
-        let flex = (w - ROW_PAD - DUE_W - PHASE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(160.0);
+        let flex = (w - ROW_PAD - DUE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(240.0);
+        // Name and next step share the room; phase gets a fifth, capped.
+        let phase = (flex * 0.2).clamp(90.0, PHASE_W);
+        let rest = flex - phase;
         Self {
-            name: flex * 0.5,
-            phase: PHASE_W,
-            next: flex * 0.5,
+            name: rest * 0.5,
+            phase,
+            next: rest * 0.5,
             owner,
         }
     }
@@ -221,7 +219,7 @@ fn header_row<'a>(c: Cols) -> Element<'a, Message> {
 }
 
 fn item_row(app: &App, i: u32, c: Cols, today: NaiveDate) -> Element<'_, Message> {
-    let a = &app.arc[i as usize];
+    let a = &app.snap.arc[i as usize];
     let mut name = column![cell(&a.name, c.name, size::BODY, color::TEXT)].spacing(space::XXS);
     if let Some(site) = a.site.as_deref().filter(|s| !s.is_empty()) {
         name = name.push(cell(site, c.name, size::SMALL, color::TEXT_MUTED));
@@ -241,7 +239,7 @@ fn item_row(app: &App, i: u32, c: Cols, today: NaiveDate) -> Element<'_, Message
             color::TEXT_MUTED
         },
     );
-    let due: Element<'_, Message> = match a.due {
+    let due: Element<'_, Message> = match due_date(a) {
         Some(d) => {
             let (l, col) = due_label(d, today);
             // A finished item is never "late".
@@ -329,12 +327,18 @@ fn empty_state<'a>() -> Element<'a, Message> {
 fn stats(app: &App, today: NaiveDate) -> Element<'_, Message> {
     let active = active_count(app);
     let soon = app
+        .snap
         .arc
         .iter()
         .filter(|a| !is_done(a.status.as_deref()))
-        .filter(|a| a.due.is_some_and(|d| (d - today).num_days() <= 7))
+        .filter(|a| due_date(a).is_some_and(|d| (d - today).num_days() <= 7))
         .count();
-    let sites = app.arc.iter().filter(|a| a.kind == ArcKind::Site).count();
+    let sites = app
+        .snap
+        .arc
+        .iter()
+        .filter(|a| a.kind == ArcKind::Site)
+        .count();
     let stat = |n: usize, label: &'static str, c: Color| {
         row![
             mono(n.to_string())
@@ -369,19 +373,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let head = super::shell::page_header(super::page::Header {
         title: "Arc",
         subtitle: "Projects and sites, pushed by your agent".into(),
-        actions: (!app.arc.is_empty()).then(|| stats(app, today)),
+        actions: (!app.snap.arc.is_empty()).then(|| stats(app, today)),
     });
-    let body: Element<'_, Message> = if app.arc.is_empty() {
+    let body: Element<'_, Message> = if app.snap.arc.is_empty() {
         empty_state()
     } else {
         iced::widget::responsive(move |sz| {
             let c = Cols::new(sz.width - space::MD - 2.0 * space::SM);
             let mut list = Column::new().spacing(space::LG);
             let mut last_kind = None;
-            for (kind, status, ids) in groups(&app.arc) {
+            for (kind, status, ids) in groups(&app.snap.arc) {
                 if last_kind != Some(kind) {
                     last_kind = Some(kind);
-                    list = list.push(container(caps(kind.heading())).padding([0.0, space::XS]));
+                    list = list.push(container(caps(heading(kind))).padding([0.0, space::XS]));
                 }
                 let mut g = Column::new().spacing(space::XXS).push(
                     row![
@@ -442,7 +446,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// The URL to open for item `i`. The Arc host is checked at ingest
 /// (dd-link); here only https links are opened (`jobs::open_url`).
 pub fn url(app: &App, i: u32) -> Option<&str> {
-    app.arc
+    app.snap
+        .arc
         .get(i as usize)
         .map(|a| a.url.as_str())
         .filter(|u| crate::jobs::is_openable(u))
@@ -460,18 +465,22 @@ mod tests {
             status: status.map(Into::into),
             phase: None,
             next_step: None,
-            due: due.and_then(parse_due),
+            due: due.and_then(parse_due).map(|d| d.0),
+            due_all_day: true,
             owner: None,
             site: None,
+            updated_at: None,
             url: "https://arc.example.invalid/p/1".into(),
         }
     }
 
     #[test]
     fn due_parses_date_and_rfc3339() {
+        let (t, all_day) = parse_due("2026-12-10").unwrap();
+        assert!(all_day);
         assert_eq!(
-            parse_due("2026-12-10"),
-            NaiveDate::from_ymd_opt(2026, 12, 10)
+            t.date_naive(),
+            NaiveDate::from_ymd_opt(2026, 12, 10).unwrap()
         );
         assert!(parse_due("2026-12-10T09:00:00Z").is_some());
         assert!(parse_due("next week").is_none());

@@ -10,11 +10,6 @@
 //! shows. State is upserted from `ingest agent` results by request id
 //! (+ action id), so later pushes move actions along live.
 
-// The result side (`Update`, `apply`, the agent-set statuses) is fed by
-// dd-link's AgentResult event once its API lands; until then only tests
-// and snaps construct it.
-#![allow(dead_code)]
-
 use super::widgets::{mono, muted};
 use super::{App, Message};
 use crate::motion;
@@ -23,120 +18,51 @@ use iced::widget::{Column, Space, column, container, row, text, text_editor};
 use iced::{Alignment, Color, Element, Length};
 use std::time::Instant;
 
-/// What a fix is about (`item.type` on the wire).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Mail,
-    Event,
-    Pr,
-    Issue,
-    Arc,
-}
+/// What a fix is about: `item` on the wire (`type` + id).
+pub use daily_core::{AgentItem as Target, AgentItemType as Kind};
 
-impl Kind {
-    pub fn wire(self) -> &'static str {
-        match self {
-            Kind::Mail => "mail",
-            Kind::Event => "event",
-            Kind::Pr => "pr",
-            Kind::Issue => "issue",
-            Kind::Arc => "arc",
-        }
-    }
-
-    fn glyph(self) -> &'static str {
-        match self {
-            Kind::Mail => "✉",
-            Kind::Event => "▦",
-            Kind::Pr => "⑂",
-            Kind::Issue => "◎",
-            Kind::Arc => "◭",
-        }
+fn glyph(k: Kind) -> &'static str {
+    match k {
+        Kind::Mail => "✉",
+        Kind::Event => "▦",
+        Kind::Pr => "⑂",
+        Kind::Issue => "◎",
+        Kind::Arc => "◭",
     }
 }
 
-/// The item a fix is for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    pub kind: Kind,
-    pub id: String,
-}
+pub use daily_core::{ActionStatus, ProposalAction as Action, ProposalActionType as ActionType};
 
-/// Action types from the v1 proposal contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionType {
-    ForwardMail,
-    ReplyMail,
-    StartAgents,
-    ArcNote,
-    CalendarReply,
-    Other,
-}
-
-impl ActionType {
-    fn label(self) -> &'static str {
-        match self {
-            ActionType::ForwardMail => "Forward",
-            ActionType::ReplyMail => "Reply",
-            ActionType::StartAgents => "Start agents",
-            ActionType::ArcNote => "Arc note",
-            ActionType::CalendarReply => "Calendar reply",
-            ActionType::Other => "Action",
-        }
+fn type_label(t: ActionType) -> &'static str {
+    match t {
+        ActionType::ForwardMail => "Forward",
+        ActionType::ReplyMail => "Reply",
+        ActionType::StartAgents => "Start agents",
+        ActionType::ArcNote => "Arc note",
+        ActionType::CalendarReply => "Calendar reply",
+        ActionType::Other => "Action",
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionStatus {
-    Proposed,
-    Approved,
-    Running,
-    Done,
-    Failed,
-    Dismissed,
-}
-
-impl ActionStatus {
-    fn label(self) -> &'static str {
-        match self {
-            ActionStatus::Proposed => "Proposed",
-            ActionStatus::Approved => "Approved",
-            ActionStatus::Running => "Running",
-            ActionStatus::Done => "Done",
-            ActionStatus::Failed => "Failed",
-            ActionStatus::Dismissed => "Dismissed",
-        }
-    }
-
-    fn color(self) -> Color {
-        match self {
-            ActionStatus::Proposed => color::VIOLET_LIGHT,
-            ActionStatus::Approved | ActionStatus::Running => color::MAGENTA,
-            ActionStatus::Done => color::CYAN,
-            ActionStatus::Failed => color::ORANGE,
-            ActionStatus::Dismissed => color::TEXT_FAINT,
-        }
+fn status_label(s: ActionStatus) -> &'static str {
+    match s {
+        ActionStatus::Proposed => "Proposed",
+        ActionStatus::Approved => "Approved",
+        ActionStatus::Running => "Running",
+        ActionStatus::Done => "Done",
+        ActionStatus::Failed => "Failed",
+        ActionStatus::Dismissed => "Dismissed",
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Recipient {
-    pub name: Option<String>,
-    pub email: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Action {
-    pub action_id: String,
-    pub kind: ActionType,
-    pub title: String,
-    /// Exactly what will happen, human readable.
-    pub preview: String,
-    pub editable_text: Option<String>,
-    pub to: Vec<Recipient>,
-    pub status: ActionStatus,
-    pub link: Option<String>,
-    pub error: Option<String>,
+fn status_color(s: ActionStatus) -> Color {
+    match s {
+        ActionStatus::Proposed => color::VIOLET_LIGHT,
+        ActionStatus::Approved | ActionStatus::Running => color::MAGENTA,
+        ActionStatus::Done => color::CYAN,
+        ActionStatus::Failed => color::ORANGE,
+        ActionStatus::Dismissed => color::TEXT_FAINT,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +108,52 @@ pub enum Outgoing {
         request_id: String,
         action_id: Option<String>,
     },
+    /// A free question from the AI panel, optionally about an item.
+    Ask {
+        request_id: String,
+        prompt: String,
+        item: Option<Target>,
+    },
+}
+
+impl Outgoing {
+    pub fn request_id(&self) -> &str {
+        match self {
+            Outgoing::Fix { request_id, .. }
+            | Outgoing::Approve { request_id, .. }
+            | Outgoing::Dismiss { request_id, .. }
+            | Outgoing::Ask { request_id, .. } => request_id,
+        }
+    }
+
+    /// The request for dd-link's outbox (`agent::request` signs and
+    /// delivers it; approve/dismiss get their own id there).
+    pub fn to_request(&self) -> crate::agent::Request {
+        use crate::agent::Request;
+        match self.clone() {
+            Outgoing::Fix { target, prompt, .. } => Request::Fix {
+                item: target,
+                prompt,
+            },
+            Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
+            Outgoing::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            } => Request::Approve {
+                request_id,
+                action_id,
+                edited_text,
+            },
+            Outgoing::Dismiss {
+                request_id,
+                action_id,
+            } => Request::Dismiss {
+                request_id,
+                action_id,
+            },
+        }
+    }
 }
 
 /// An agent result for a fix (mirrors one `ingest agent` item).
@@ -191,6 +163,26 @@ pub struct Update {
     pub failed: Option<String>,
     pub summary: Option<String>,
     pub actions: Vec<Action>,
+}
+
+impl From<&daily_core::AgentResult> for Update {
+    fn from(r: &daily_core::AgentResult) -> Self {
+        let failed = r.status.is_failure().then(|| {
+            r.error
+                .clone()
+                .unwrap_or_else(|| "The agent reported a failure.".into())
+        });
+        let (summary, actions) = match &r.proposal {
+            Some(p) => (Some(p.summary.clone()), p.actions.clone()),
+            None => (r.summary.clone(), Vec::new()),
+        };
+        Update {
+            request_id: r.request_id.clone(),
+            failed,
+            summary,
+            actions,
+        }
+    }
 }
 
 /// Inline editor for an action's editable text.
@@ -233,9 +225,7 @@ impl Fixes {
             let _ = f;
             return None;
         }
-        self.seq += 1;
-        // dd-link assigns uuids; locally a monotonic id keeps tests stable.
-        let request_id = format!("fix-{}", self.seq);
+        let request_id = self.next_id();
         self.list.push(Fix {
             request_id: request_id.clone(),
             target: target.clone(),
@@ -248,6 +238,19 @@ impl Fixes {
             target,
             prompt: None,
         })
+    }
+
+    /// A local id until the outbox assigns the real one ([`Fixes::rekey`]).
+    pub fn next_id(&mut self) -> String {
+        self.seq += 1;
+        format!("local-{}", self.seq)
+    }
+
+    /// The outbox accepted fix `old` as `new` (results come back as `new`).
+    pub fn rekey(&mut self, old: &str, new: &str) {
+        if let Some(f) = self.list.iter_mut().find(|f| f.request_id == old) {
+            f.request_id = new.to_owned();
+        }
     }
 
     /// The newest fix for `target`, if any.
@@ -281,6 +284,8 @@ impl Fixes {
                 }
             }
             State::Dismissed => {}
+            // Still working (pending/running without a proposal yet).
+            _ if u.actions.is_empty() && u.summary.is_none() => {}
             _ => {
                 f.state = State::Proposal {
                     summary: u.summary.unwrap_or_default(),
@@ -488,7 +493,7 @@ fn chip<'a>(s: &'a str, c: Color) -> Element<'a, Message> {
 fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
     row![
         container(
-            mono(f.target.kind.glyph())
+            mono(glyph(f.target.kind))
                 .size(size::SMALL)
                 .color(color::MAGENTA)
         )
@@ -532,7 +537,7 @@ fn action_card<'a>(
 ) -> Element<'a, Message> {
     let st = a.status;
     let mut top = row![
-        chip(a.kind.label(), color::VIOLET_LIGHT),
+        chip(type_label(a.kind), color::VIOLET_LIGHT),
         text(a.title.as_str())
             .size(size::BODY)
             .font(theme::SANS_SEMIBOLD)
@@ -542,7 +547,7 @@ fn action_card<'a>(
     .spacing(space::SM)
     .align_y(Alignment::Center);
     if st != ActionStatus::Proposed {
-        top = top.push(chip(st.label(), st.color()));
+        top = top.push(chip(status_label(st), status_color(st)));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
     if !a.to.is_empty() {
@@ -808,7 +813,10 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
 
 /// The agent's display name (agent.json `agent_name`, default "your agent").
 pub fn agent_name(app: &App) -> &str {
-    app.agent_name.as_deref().unwrap_or("Your agent")
+    match app.agent_name.as_deref() {
+        None | Some("your agent") => "Your agent",
+        Some(n) => n,
+    }
 }
 
 #[cfg(test)]
@@ -830,6 +838,7 @@ mod tests {
             preview: "Sends a reply".into(),
             editable_text: Some("Hi".into()),
             to: vec![],
+            target: None,
             status: st,
             link: None,
             error: None,
@@ -851,6 +860,37 @@ mod tests {
             ],
         }));
         request_id
+    }
+
+    #[test]
+    fn requests_validate_against_the_v1_contract() {
+        let all = [
+            Outgoing::Fix {
+                request_id: "r1".into(),
+                target: target(),
+                prompt: None,
+            },
+            Outgoing::Ask {
+                request_id: "r2".into(),
+                prompt: "What can wait?".into(),
+                item: None,
+            },
+            Outgoing::Approve {
+                request_id: "r1".into(),
+                action_id: "a1".into(),
+                edited_text: Some("Hi".into()),
+            },
+            Outgoing::Dismiss {
+                request_id: "r1".into(),
+                action_id: None,
+            },
+        ];
+        for o in all {
+            // The outbox validates the v1 body before it accepts it.
+            let store = daily_store::Store::open_in_memory().unwrap();
+            crate::agent::request_in(&store, o.to_request(), chrono::Utc::now())
+                .expect("valid body");
+        }
     }
 
     #[test]

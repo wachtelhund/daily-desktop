@@ -55,22 +55,6 @@ pub fn sent() -> Vec<(String, Req)> {
     SENT.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-/// `agent_name` from `~/.daily/agent.json`, if set.
-pub fn agent_name() -> Option<String> {
-    if cfg!(test) {
-        return None;
-    }
-    crate::agent::config()
-        .and_then(|c| c.agent_name)
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty())
-}
-
-/// Whether an agent is configured (else the UI shows "Connect your agent").
-pub fn configured() -> bool {
-    !cfg!(test) && crate::agent::configured()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
