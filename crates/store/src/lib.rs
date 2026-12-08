@@ -1117,7 +1117,10 @@ impl Store {
         match ids {
             None => self
                 .conn
-                .execute("UPDATE outbox SET seen_at = ?1 WHERE seen_at IS NULL", [at])
+                .execute(
+                    "UPDATE outbox SET seen_at = ?1 WHERE seen_at IS NULL OR seen_at < ?1",
+                    [at],
+                )
                 .map_err(st),
             Some(ids) => {
                 let mut n = 0;
@@ -1125,7 +1128,8 @@ impl Store {
                     n += self
                         .conn
                         .execute(
-                            "UPDATE outbox SET seen_at = ?2 WHERE request_id = ?1 AND seen_at IS NULL",
+                            "UPDATE outbox SET seen_at = ?2
+                             WHERE request_id = ?1 AND (seen_at IS NULL OR seen_at < ?2)",
                             params![id, at],
                         )
                         .map_err(st)?;
