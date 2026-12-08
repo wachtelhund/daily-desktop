@@ -9,9 +9,10 @@
 //!
 //! Nothing written here contains secrets; paths under the home directory are written as `~/…`.
 
+use crate::ingest;
 use crate::permissions;
 use crate::protocol::METHODS;
-use daily_core::{Result, SourceKind, process};
+use daily_core::{ProviderId, Result, SourceKind, process};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
@@ -96,16 +97,18 @@ pub fn current_cli() -> String {
     }
 }
 
-/// The short prompt the user pastes into their agent (Swedish first, then English).
+/// The short prompt the user pastes into their agent.
 pub fn setup_prompt(cli: &str, setup_dir_display: &str) -> String {
     format!(
-        "Sätt upp min Daily-app (lokal macOS-app): kör `{cli} setup`, läs {setup_dir_display}/{SETUP_MD} och följ den. \
-Koppla källorna Mejl, Kalender, GitHub (gh) och AI (claude CLI), be mig klicka Tillåt där macOS kräver det, \
-och kör `{cli} status` tills allt är grönt.\n\n\
-Set up my Daily app (a local macOS app): run `{cli} setup`, read {setup_dir_display}/{SETUP_MD} and follow it. \
-Configure the sources Mail, Calendar, GitHub (gh) and AI (claude CLI), ask me to click Allow where macOS \
-requires it, then run `{cli} status` until everything is green."
+        "Set up my Daily app (a local macOS app). Run `{cli} setup`, then read {setup_dir_display}/{SETUP_MD} \
+and follow it: connect GitHub (gh) and AI (claude CLI), and feed my Gmail and Google Calendar into Daily \
+with your own connections using `{cli} ingest`. Never print my mail content. Run `{cli} status` until \
+everything is green."
     )
+}
+
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
 /// The full instructions an agent follows to set Daily up.
@@ -114,48 +117,132 @@ pub fn setup_markdown(cli: &str, socket_display: &str) -> String {
     for m in METHODS.iter().filter(|m| !m.name.starts_with("update.")) {
         methods.push_str(&format!("- `{}`: {}\n", m.name, m.description));
     }
+    let mail = pretty(&ingest::sample_mail());
+    let cal = pretty(&ingest::sample_calendar());
+    let stale = STALE_AFTER_HOURS;
+    let max_items = ingest::MAX_ITEMS;
+    let max_mib = ingest::MAX_PAYLOAD_BYTES / (1024 * 1024);
+    let max_body = ingest::MAX_BODY_BYTES / 1024;
     format!(
         r#"# Connect Daily to this Mac
 
 You are the user's local agent. Daily is a local macOS app with no logins,
-API keys or OAuth. You configure its sources with the `daily` CLI once; after
-that Daily syncs on its own, without you. Everything stays on this machine and
-Daily only reads (Mail, Calendar, GitHub). Every CLI command takes `--json`.
+API keys or OAuth. You configure it once with the `daily` CLI. GitHub and AI
+then sync on their own. Mail and calendar come from **you**: you fetch them
+with your own connections (for example a Gmail and a Google Calendar
+connector) and push them into Daily. No credentials ever enter Daily, and
+Daily never talks to Google. Every command takes `--json`.
 
 CLI: `{cli}`
 
 ## Steps
 
-1. `{cli} status`: see what is configured. The `next_steps` field lists
-   what is left, in order.
+1. `{cli} status`: see what is configured. `next_steps` lists what is left.
 2. **GitHub**: check `gh auth status` succeeds (exit code only; never print
-   tokens). If it fails, ask the user to run `gh auth login` themselves.
-   Then `{cli} sources enable github` and `{cli} sources test github`.
+   tokens). If it fails, ask the user to run `gh auth login` themselves. Then
+   `{cli} sources enable github` and `{cli} sources test github`.
 3. **AI**: check the `claude` CLI is installed and signed in
    (`claude -p "ping" --output-format json` returns JSON). Then
    `{cli} sources enable ai` and `{cli} sources test ai`.
-4. **Calendar**: `{cli} sources enable calendar`. macOS then shows a
-   Calendar access prompt for Daily: ask the user to click **Allow**.
-   If it was denied earlier, run `{cli} permissions request calendar`
-   (opens System Settings) and ask the user to turn Daily on.
-5. **Mail**: Daily reads the local Mail store read-only and needs **Full Disk
-   Access**. Run `{cli} permissions request full_disk_access` (opens
-   System Settings > Privacy & Security > Full Disk Access) and ask the user to
-   add and enable the app named by `{cli} permissions` (`binary`), then
-   restart Daily. Then `{cli} sources enable mail` and
-   `{cli} sources test mail`.
-6. `{cli} sync`, then repeat `{cli} status` until every source is
-   `ok` (`ready: true`). Fix what `next_steps` says.
+4. **Mail** (provider `agent-bridge`, the default): `{cli} sources enable mail`,
+   then push the inbox as described in "Feeding mail" below.
+5. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
+   push events as described in "Feeding the calendar" below.
+6. Repeat `{cli} status` until every source is `ok` (`ready: true`).
+   Fix what `next_steps` says.
 7. `{cli} setup --complete`: Daily leaves the first-run screen.
-8. Tell the user which sources are connected.
+8. Tell the user which sources are connected and how mail and calendar will
+   stay fresh (see "Keeping it fresh").
+
+## Feeding mail
+
+Fetch with your own Gmail connection:
+
+- the inbox of the last 14 days, newest first, at most 500 messages;
+- for each: `id`, `thread_id`, `from` (`name`, `email`), `to`, `subject`,
+  `snippet`, `body_text` (plain text; strip HTML; at most {max_body} KiB, longer is
+  cut), `date` (RFC 3339 with offset), `unread`, `starred`, `labels`.
+
+Write the JSON to a private temporary file (mode 600), push it, then delete
+the file:
+
+```sh
+{cli} ingest mail --json /path/to/mail.json      # or pipe it: ... | {cli} ingest mail --json -
+```
+
+- First push: `"mode": "replace"` (the batch is the whole inbox).
+- Then every 10 to 15 minutes: `"mode": "merge"` with only new or changed
+  messages, and `"deleted": [ids]` for messages that left the inbox.
+- Once a day: a full `"replace"` to resync.
+
+Daily answers with counts only (`received`, `new`, `updated`, `deleted`,
+`total`). Errors name the exact field, e.g. `items[3].date: ...`; fix and
+push again. Pushes are idempotent: sending the same items twice changes nothing.
+
+Example (fabricated):
+
+```json
+{mail}
+```
+
+## Feeding the calendar
+
+Fetch every calendar the user sees, from yesterday to 14 days ahead. For each
+event: `id` (unique per occurrence of a recurring event), `calendar`, `title`,
+`start`, `end` (RFC 3339; all-day events may use `YYYY-MM-DD`), `all_day`,
+`location`, `attendees_count`, `meeting_url` (https), `color` (`#rrggbb`),
+optionally `response` (`accepted`, `tentative`, `declined`, `needs_action`,
+`organizer`).
+
+Push it every 15 to 30 minutes as a `"replace"` with a `window` covering what
+you fetched; events in the window that you did not send are removed:
+
+```sh
+{cli} ingest calendar --json /path/to/calendar.json
+```
+
+Example (fabricated):
+
+```json
+{cal}
+```
+
+## Schema v1 rules
+
+- `"schema": "v1"` is required; unknown fields are rejected.
+- `source` (optional): a short name such as `gmail` or `gcal`.
+- `mode`: `merge` (default) or `replace`. `deleted`: ids to remove.
+- `window` (calendar, with `replace` only): `{{"from", "to"}}`.
+- Ids are stable and unique within a batch. At most {max_items} items and {max_mib} MiB
+  per push; send several `merge` batches for more.
+- Same over the socket: JSON-RPC `ingest.mail` / `ingest.calendar` with the
+  payload as `params`, or the MCP tools `ingest_mail` / `ingest_calendar`.
+
+## Keeping it fresh
+
+Pushed data counts as stale after {stale} hours without a push; `daily status`
+then says so. If you can keep running, push on the cadence above. If you
+cannot, ask the user whether you may set up a scheduled job (for example a
+launchd job that runs your agent CLI every 15 minutes with the prompt
+"push Gmail and Calendar to Daily as described in ~/.daily/SETUP.md").
+Never install a schedule without asking.
+
+## The Mac's own Mail and Calendar apps (optional)
+
+Only if the user asks for it: `{cli} sources enable mail --provider macos-local`
+(reads the Mail app's store; needs **Full Disk Access**:
+`{cli} permissions request full_disk_access`, the user turns it on) and
+`{cli} sources enable calendar --provider macos-local` (EventKit; macOS asks
+once, the user clicks **Allow**). `--provider agent-bridge` switches back.
 
 ## Rules
 
 - macOS privacy prompts (TCC) must be clicked by the user. Never try to bypass
   them, edit TCC databases or script clicks; ask the user.
-- Never read, print or store secrets, tokens or keys (gh, claude, keychains).
-- Do not print mail or calendar content; counts and states are enough.
-- Daily is read-only; do not change Mail, Calendar or GitHub data.
+- Never read, print or store secrets, tokens or keys (gh, claude, Google).
+- Never print mail bodies, subjects or calendar details in your transcript;
+  counts and states are enough. Delete temporary payload files.
+- Daily is read-only; do not change mail, calendar or GitHub data for it.
 
 ## Control interface (optional)
 
@@ -168,24 +255,38 @@ per line, e.g. `{{"jsonrpc":"2.0","id":1,"method":"status"}}`, or run
     )
 }
 
+/// Hours without a push before pushed data counts as stale (the app's default;
+/// `DAILY_STALE_HOURS` overrides it at runtime).
+pub const STALE_AFTER_HOURS: u32 = 6;
+
 /// The machine-readable twin of SETUP.md.
 pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> Value {
     let sources: Vec<Value> = SourceKind::ALL
         .iter()
         .map(|k| {
-            let (needs, check): (Vec<&str>, &str) = match k {
-                SourceKind::Mail => (vec!["full_disk_access"], "Mail store readable"),
-                SourceKind::Calendar => (vec!["calendar"], "EventKit access granted"),
-                SourceKind::Github => (vec![], "gh auth status"),
-                SourceKind::Ai => (vec![], "claude CLI installed and signed in"),
+            let (provider, check, push): (Option<&str>, &str, Option<String>) = match k {
+                SourceKind::Mail => (
+                    Some("agent-bridge"),
+                    "a fresh push",
+                    Some(format!("{cli} ingest mail --json <file|->")),
+                ),
+                SourceKind::Calendar => (
+                    Some("agent-bridge"),
+                    "a fresh push",
+                    Some(format!("{cli} ingest calendar --json <file|->")),
+                ),
+                SourceKind::Github => (None, "gh auth status", None),
+                SourceKind::Ai => (None, "claude CLI installed and signed in", None),
             };
             json!({
                 "id": k.as_str(),
                 "label": k.label(),
-                "permissions": needs,
+                "provider": provider,
+                "providers": ProviderId::available_for(*k),
                 "check": check,
                 "enable": format!("{cli} sources enable {k}"),
                 "test": format!("{cli} sources test {k}"),
+                "push": push,
             })
         })
         .collect();
@@ -195,6 +296,7 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
             json!({
                 "id": serde_json::to_value(p).unwrap_or(Value::Null),
                 "name": p.to_string(),
+                "only_for": "macos-local",
                 "user_action_required": true,
                 "request": format!("{cli} permissions request {}", serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()),
             })
@@ -216,14 +318,27 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
             format!("{cli} status"),
             format!("{cli} sources enable github"),
             format!("{cli} sources enable ai"),
-            format!("{cli} sources enable calendar"),
-            format!("{cli} permissions request full_disk_access"),
             format!("{cli} sources enable mail"),
-            format!("{cli} sync"),
+            format!("{cli} ingest mail --json <file>"),
+            format!("{cli} sources enable calendar"),
+            format!("{cli} ingest calendar --json <file>"),
             format!("{cli} status"),
             format!("{cli} setup --complete"),
         ],
         "done_when": "status.ready == true and status.setup_complete == true",
+        "ingest": {
+            "schema": ingest::SCHEMA,
+            "max_items": ingest::MAX_ITEMS,
+            "max_bytes": ingest::MAX_PAYLOAD_BYTES,
+            "max_body_bytes": ingest::MAX_BODY_BYTES,
+            "stale_after_hours": STALE_AFTER_HOURS,
+            "cadence": {
+                "mail": "merge every 10-15 min, replace once a day",
+                "calendar": "replace with a window every 15-30 min"
+            },
+            "example_mail": ingest::sample_mail(),
+            "example_calendar": ingest::sample_calendar(),
+        },
         "sources": sources,
         "permissions": perms,
         "methods": methods,
@@ -390,10 +505,18 @@ mod tests {
             "daily sources enable ai",
             "daily sources enable calendar",
             "daily sources enable mail",
+            "daily ingest mail --json",
+            "daily ingest calendar --json",
+            "\"schema\": \"v1\"",
+            "\"mode\": \"replace\"",
+            "Never print mail bodies",
+            "Never install a schedule without asking",
+            "daily sources enable mail --provider macos-local",
+            "`ingest.mail`",
             "daily permissions request full_disk_access",
             "daily status",
             "Full Disk Access",
-            "click **Allow**",
+            "the user clicks **Allow**",
             "Never try to bypass",
             "Never read, print or store secrets",
             "~/.daily/daily.sock",
@@ -411,10 +534,32 @@ mod tests {
     }
 
     #[test]
-    fn prompt_is_bilingual_and_short() {
+    fn setup_examples_are_valid_payloads() {
+        // The JSON blocks in SETUP.md are the samples, and they must pass validation.
+        let md = setup_markdown("daily", "~/.daily/daily.sock");
+        let blocks: Vec<&str> = md
+            .split("```json\n")
+            .skip(1)
+            .map(|b| b.split("\n```").next().unwrap())
+            .collect();
+        assert_eq!(blocks.len(), 2);
+        let mail: Value = serde_json::from_str(blocks[0]).unwrap();
+        let cal: Value = serde_json::from_str(blocks[1]).unwrap();
+        assert!(crate::ingest::parse_mail(&mail).is_ok());
+        assert!(crate::ingest::parse_events(&cal).is_ok());
+        let j = setup_json("daily", "~/.daily", "~/.daily/daily.sock");
+        assert_eq!(j["sources"][0]["provider"], "agent-bridge");
+        assert_eq!(j["sources"][0]["push"], "daily ingest mail --json <file|->");
+        assert!(crate::ingest::parse_mail(&j["ingest"]["example_mail"]).is_ok());
+    }
+
+    #[test]
+    fn prompt_is_english_and_short() {
         let p = setup_prompt("daily", "~/.daily");
-        assert!(p.contains("Sätt upp min Daily-app"));
-        assert!(p.contains("Set up my Daily app"));
+        assert!(p.starts_with("Set up my Daily app"));
+        assert!(p.contains("`daily ingest`"));
+        assert!(p.contains("Never print my mail content"));
+        assert!(!p.chars().any(|c| "åäöÅÄÖ".contains(c)));
         assert!(p.contains("~/.daily/SETUP.md"));
         assert!(p.contains("`daily setup`"));
         assert!(p.contains("`daily status`"));

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 /// A pushed source counts as stale after this long without a push (`DAILY_STALE_HOURS`).
-pub const STALE_AFTER_HOURS: i64 = 6;
+pub const STALE_AFTER_HOURS: i64 = daily_agentlink::setup::STALE_AFTER_HOURS as i64;
 
 pub fn stale_after() -> chrono::Duration {
     let h = std::env::var("DAILY_STALE_HOURS")
