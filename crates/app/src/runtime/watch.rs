@@ -175,14 +175,17 @@ mod tests {
     use daily_agentlink::ingest::sample_mail;
     use serde_json::json;
 
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
     fn temp_db() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!(
-            "daily-watch-{}-{}",
+            "daily-watch-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&d).unwrap();
         d.join("cache.db")
