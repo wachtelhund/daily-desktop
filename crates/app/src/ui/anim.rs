@@ -4,7 +4,7 @@
 //!
 //! - [`enter`]: fade + rise (card entrances; cascade with `motion::stagger`).
 //! - [`slide`]: shared-axis view transition (slide + fade).
-//! - [`stream_in`]: a new item sliding in with a decaying neon ring.
+//! - [`stream_in`]: a new item sliding in with a decaying hairline ring.
 //! - [`scale_in`]: palette open (scale + fade).
 //! - [`scanline`]: the boot sweep overlay.
 //! - [`count`]: count-up number text.
@@ -132,17 +132,17 @@ pub fn strike<'a>(el: impl Into<Element<'a, Message>>, p: f32, c: Color) -> Elem
     .into()
 }
 
-/// A streamed-in item: slide from the left, then a decaying neon ring.
-/// `p` = entrance progress, `glow` = `motion::pulse` value.
+/// A streamed-in item: slide from the left, then a decaying hairline ring.
+/// `p` = entrance progress, `ring` = `motion::pulse` value.
 pub fn stream_in<'a>(
     el: impl Into<Element<'a, Message>>,
     p: f32,
-    glow: f32,
+    ring: f32,
     accent: Color,
 ) -> Element<'a, Message> {
     let mut el = el.into();
-    if glow > 0.01 {
-        el = container(el).style(theme::pulse_ring(accent, glow)).into();
+    if ring > 0.01 {
+        el = container(el).style(theme::pulse_ring(accent, ring)).into();
     }
     if p >= DONE {
         return el;
@@ -215,7 +215,7 @@ pub fn flow_edge<'a>(body: impl Into<Element<'a, Message>>, phase: f32) -> Eleme
         .into()
 }
 
-/// A glowing ring around a dot (pulse while waiting, burst on ok).
+/// A hairline ring around a dot (pulse while waiting, burst on ok).
 /// `a` = intensity 0..1, `grow` = 0..1 expands the ring. The box is always
 /// the full ring size so the layout never moves.
 pub fn ring<'a>(dot: Element<'a, Message>, c: Color, a: f32, grow: f32) -> Element<'a, Message> {

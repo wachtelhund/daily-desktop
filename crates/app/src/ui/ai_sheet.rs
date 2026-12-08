@@ -594,7 +594,7 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                 container(iced::widget::space())
                     .width(Length::Fixed(theme::layout::DOT))
                     .height(Length::Fixed(theme::layout::DOT))
-                    .style(theme::status_dot(color::MAGENTA, true, true)),
+                    .style(theme::status_dot(color::MAGENTA, true)),
                 text("Reading your context…")
                     .size(size::SMALL)
                     .color(color::MAGENTA),
@@ -622,7 +622,7 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                     container(iced::widget::space())
                         .width(Length::Fixed(theme::layout::DOT))
                         .height(Length::Fixed(theme::layout::DOT))
-                        .style(theme::status_dot(color::MAGENTA, true, true)),
+                        .style(theme::status_dot(color::MAGENTA, true)),
                 );
             }
             let mut text_row = row![text(&s.stream).size(size::BODY)];

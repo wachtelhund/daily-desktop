@@ -1,24 +1,23 @@
-//! Daily design system (v0.2.0 "premium synthwave"): every design token lives
-//! here (COMMON.md, "v0.2.0 REDESIGN"). No other module may hard-code a colour,
-//! radius, spacing, font size or glow value; use these tokens, the style
-//! functions below and the widgets in `ui/widgets.rs`.
+//! Daily design system: every design token lives here (COMMON.md, theme
+//! section). No other module may hard-code a colour, radius, spacing, font
+//! size or line weight; use these tokens, the style functions below and the
+//! widgets in `ui/widgets.rs`.
 //!
-//! Rules encoded here:
-//! - Dark only: near-black purple base, panels a step lighter, gradient edges
-//!   (violet -> magenta -> cyan at low alpha). Hot orange only for urgent/errors.
-//! - Glow ONLY on focus, active/selected, status dots, key numbers and CTAs:
-//!   a soft outer shadow in the accent colour at low alpha. Never on body text
-//!   or whole cards.
+//! Rules encoded here (v0.5.1 "calm", replacing the v0.2.0 synthwave glow):
+//! - Dark only: near-black purple base, panels a step lighter, flat surfaces
+//!   with 1 px hairline borders ([`stroke`]). Hot orange only for urgent/errors.
+//! - No glow: no box shadows, no neon or gradient borders. Accent colours
+//!   carry meaning only (state, urgency) and tint at most [`tone::EDGE`] /
+//!   [`tone::FILL`]. The only lit accents: the selected nav item's bar and the
+//!   focus ring.
 //! - Hover is a discreet colour/border change. No lift, no scale, no stagger.
 //! - Numbers, times, dates, counters and shortcuts use [`MONO`]; UI text [`SANS`].
 //! - Text meets WCAG AA (>= 4.5:1) on every surface (tested below).
 //! - 8 px grid: spacing 4/8/12/16/24/32/48; card radius 14.
 
-#![allow(dead_code)] // design-system kit: pages adopt it progressively
-
 use iced::gradient::Linear;
 use iced::widget::{button, container};
-use iced::{Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, Vector, font};
+use iced::{Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, font};
 
 // ---------------------------------------------------------------------------
 // Colour tokens
@@ -35,6 +34,16 @@ const fn hex(rgb: u32) -> Color {
 
 pub const fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
+}
+
+/// `a` moved `t` (0..1) of the way to `b`, opaque (hover/press shades).
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: 1.0,
+    }
 }
 
 pub mod color {
@@ -65,7 +74,7 @@ pub mod color {
     /// Text on a magenta/cyan fill.
     pub const TEXT_ON_ACCENT: Color = hex(0x0a0414);
 
-    /// Neon magenta: primary action, key accent, "needs you".
+    /// Magenta: primary action, key accent, "needs you".
     pub const MAGENTA: Color = hex(0xff2bd6);
     /// Cyan: numbers, focus, ok/live.
     pub const CYAN: Color = hex(0x00f0ff);
@@ -80,10 +89,6 @@ pub mod color {
 
     /// Dimmed backdrop behind modal sheets (palette, AI sheet, help).
     pub const BACKDROP: Color = alpha(BG, 0.78);
-    /// Hour lines in the week grid.
-    pub const GRID: Color = alpha(BORDER, 0.7);
-    /// Half-hour lines in the week grid (fainter).
-    pub const GRID_HALF: Color = alpha(BORDER, 0.22);
 
     /// Per-calendar / per-sender accents (event blocks, avatars). Picked by a
     /// stable hash of the calendar or sender name; orange is never used here
@@ -97,55 +102,18 @@ pub mod color {
 pub mod layout {
     /// Strike-through line thickness over a ticked step.
     pub const STRIKE: f32 = 1.5;
-    /// One mail row in the virtualised list (px). Rows are exactly this tall.
-    pub const MAIL_ROW: f32 = 84.0;
-    /// Width of the mail list column.
-    pub const MAIL_LIST: f32 = 384.0;
-    /// Narrowest the mail list gets in the two-pane (narrow window) layout.
-    pub const MAIL_LIST_MIN: f32 = 280.0;
-    /// Narrowest reader column before the mail page drops to two panes.
-    pub const READ_MIN: f32 = 440.0;
-    /// Width of the AI insight panel (mail page, right).
-    pub const INSIGHT_W: f32 = 340.0;
     /// Readable measure for the mail body.
     pub const READ_W: f32 = 720.0;
-    /// Avatar circle (initials) in mail rows / thread header.
-    pub const AVATAR: f32 = 32.0;
     pub const AVATAR_LG: f32 = 40.0;
-    /// One hour in the week grid (px).
-    pub const HOUR: f32 = 56.0;
-    /// Width of the hour labels left of the week grid.
-    pub const HOUR_LABEL: f32 = 52.0;
-    /// Narrowest week grid (7 days) before the calendar shows one day.
-    pub const CAL_WEEK_MIN: f32 = 700.0;
-    /// Right column of the calendar page (mini month, agenda, detail).
-    pub const CAL_SIDE: f32 = 304.0;
-    /// One day cell in the mini month.
-    pub const MINI_CELL: f32 = 34.0;
-    /// Height of the "now" line in the week grid.
-    pub const NOW_LINE: f32 = 2.0;
-    /// Width of the accent bar on event blocks / unread rows.
-    pub const ACCENT_BAR: f32 = 3.0;
-    /// Fixed slot for the unread dot in mail rows (keeps its glow off the name).
-    pub const UNREAD_SLOT: f32 = 12.0;
     /// Fixed date/time column in the mail reader header.
     pub const DATE_COL: f32 = 132.0;
-    /// Command palette / AI sheet / help widths.
-    pub const PALETTE_W: f32 = 640.0;
-    pub const SHEET_W: f32 = 480.0;
     pub const HELP_W: f32 = 520.0;
-    /// Detail panel beside the week grid and the GitHub lists.
-    pub const DETAIL_W: f32 = 340.0;
     /// Rows shown in the palette at most.
     pub const PALETTE_ROWS: usize = 9;
     /// Width of the leading time/number column in item rows.
     pub const LEAD: f32 = 56.0;
-    /// Height of the reply-draft editor.
-    pub const EDITOR_H: f32 = 160.0;
-    /// Diameter of a neon status dot.
+    /// Diameter of a status dot.
     pub const DOT: f32 = 8.0;
-    /// Height of the AI sheet's "anything to add" editor.
-    pub const EXTRA_H: f32 = 96.0;
     /// Sidebar width.
     pub const SIDEBAR: f32 = 232.0;
     /// Top bar height.
@@ -162,16 +130,12 @@ pub mod layout {
     pub const STAT_BAR_H: f32 = 3.0;
     /// Gradient edge thickness of panels.
     pub const EDGE: f32 = 1.0;
-    /// Do-next source icon tile.
-    pub const KIND_ICON: f32 = 28.0;
     /// Matter progress bar height.
     pub const PROGRESS_H: f32 = 4.0;
     /// Next-step checkbox.
     pub const CHECK: f32 = 18.0;
     /// Empty-state copy width.
     pub const EMPTY_W: f32 = 460.0;
-    /// Do-next right-aligned time column.
-    pub const WHEN_W: f32 = 104.0;
     /// First-run logo tile.
     pub const HERO_LOGO: f32 = 64.0;
     /// Boot scanline thickness.
@@ -239,23 +203,23 @@ pub mod size_extra {
     pub const DAY_NUM: f32 = 22.0;
 }
 
-pub mod glow {
-    /// Tight glow for dots inside dense rows.
-    pub const BLUR_TIGHT: f32 = 5.0;
-    /// Outer glow blur radius for focus/active/key accents.
-    pub const BLUR: f32 = 16.0;
-    /// Small elements (dots, bars) glow tighter.
-    pub const BLUR_SM: f32 = 8.0;
-    /// Glow alpha (low; never loud).
-    pub const ALPHA: f32 = 0.35;
-    /// Stronger alpha for the single primary call to action.
-    pub const ALPHA_STRONG: f32 = 0.55;
-    /// Status dots and stat bars.
-    pub const ALPHA_DOT: f32 = 0.7;
-    /// Border width that carries the glow.
-    pub const BORDER_WIDTH: f32 = 1.0;
-    /// Alphas of the panel gradient edge (violet, magenta, cyan).
-    pub const EDGE_ALPHA: [f32; 3] = [0.45, 0.22, 0.35];
+/// Accent restraint (v0.5.1): how strongly a state colour may tint a
+/// border or fill. Accents are for meaning (state, urgency), never decoration.
+pub mod tone {
+    /// Tinted fill behind a state badge / pill.
+    pub const FILL: f32 = 0.10;
+    /// Border of a state badge / pill / chip.
+    pub const EDGE: f32 = 0.28;
+    /// Border of the element that is working right now (a live card).
+    pub const EDGE_LIVE: f32 = 0.45;
+}
+
+/// Lines. v0.5.1: no glow anywhere; surfaces are flat with 1 px borders.
+pub mod stroke {
+    /// Every border and outline.
+    pub const HAIRLINE: f32 = 1.0;
+    /// Checkbox outline (reads as a control, still thin).
+    pub const CONTROL: f32 = 1.5;
 }
 
 #[allow(dead_code)]
@@ -301,7 +265,7 @@ pub const MONO_BOLD: Font = Font {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Nod Synthwave",
+        "Nod Dark",
         iced::theme::Palette {
             background: color::BG,
             text: color::TEXT,
@@ -311,23 +275,6 @@ pub fn theme() -> Theme {
             danger: color::ORANGE,
         },
     )
-}
-
-/// A soft outer glow in an accent colour (focus, active, key accents only).
-pub fn glow(c: Color, a: f32) -> Shadow {
-    Shadow {
-        color: alpha(c, a),
-        offset: Vector::ZERO,
-        blur_radius: glow::BLUR,
-    }
-}
-
-fn glow_sm(c: Color) -> Shadow {
-    Shadow {
-        color: alpha(c, glow::ALPHA_DOT),
-        offset: Vector::ZERO,
-        blur_radius: glow::BLUR_SM,
-    }
 }
 
 fn border(c: Color, r: f32) -> Border {
@@ -346,50 +293,27 @@ fn none(r: f32) -> Border {
     }
 }
 
-/// The signature edge: violet -> magenta -> cyan at low alpha.
+/// The panel edge: a flat 1 px hairline (v0.5.1; was a neon gradient).
 pub fn edge_gradient() -> Background {
-    let [v, m, c] = glow::EDGE_ALPHA;
-    Background::Gradient(Gradient::Linear(
-        Linear::new(Radians(std::f32::consts::FRAC_PI_4 * 3.0))
-            .add_stop(0.0, alpha(color::VIOLET, v))
-            .add_stop(0.5, alpha(color::MAGENTA, m))
-            .add_stop(1.0, alpha(color::CYAN, c)),
-    ))
+    Background::Color(color::BORDER)
 }
 
-/// The edge gradient rotated by `phase` (0..1 = one turn): the active card.
-pub fn panel_edge_flow(phase: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let a = std::f32::consts::TAU * phase;
-        container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(
-                Linear::new(Radians(a))
-                    .add_stop(0.0, alpha(color::VIOLET, 0.9))
-                    .add_stop(0.5, alpha(color::MAGENTA, 0.8))
-                    .add_stop(1.0, alpha(color::CYAN, 0.9)),
-            ))),
-            border: none(radius::LG),
-            shadow: glow(color::MAGENTA, glow::ALPHA * 0.6),
-            ..Default::default()
-        }
+/// The active card's edge: a slightly brighter flat hairline (no motion,
+/// no colour sweep; `phase` is kept for callers).
+pub fn panel_edge_flow(_phase: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color::BORDER_HOVER)),
+        border: none(radius::LG),
+        ..Default::default()
     }
 }
 
-/// Rotating gradient edge with radius `r` (the first-run button).
-pub fn edge_flow(phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let a = std::f32::consts::TAU * phase;
-        container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(
-                Linear::new(Radians(a))
-                    .add_stop(0.0, color::VIOLET)
-                    .add_stop(0.5, color::MAGENTA)
-                    .add_stop(1.0, color::CYAN),
-            ))),
-            border: none(r),
-            shadow: glow(color::MAGENTA, glow::ALPHA_STRONG),
-            ..Default::default()
-        }
+/// Flat hairline edge with radius `r` (the first-run button).
+pub fn edge_flow(_phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color::BORDER_HOVER)),
+        border: none(r),
+        ..Default::default()
     }
 }
 
@@ -398,42 +322,48 @@ pub fn edge_flow(phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
 /// Top to bottom (gradient stops run from offset 0 at the top).
 const DOWN: Radians = Radians(std::f32::consts::PI);
 
-/// Sky above the horizon: base at the top, violet/magenta haze at the horizon.
+/// First-run backdrop tokens (v0.5.1: a quiet violet haze, no neon).
+pub mod horizon {
+    use super::*;
+    /// Floor grid line colour.
+    pub const GRID: Color = color::VIOLET;
+    /// Scales the grid's per-line alphas (1.0 was the v0.2.0 neon grid).
+    pub const GRID_ALPHA: f32 = 0.45;
+    /// The horizon line.
+    pub const LINE: Color = alpha(color::VIOLET, 0.45);
+}
+
+/// Sky above the horizon: base at the top, a faint violet haze at the horizon.
 pub fn horizon_sky(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
             Linear::new(DOWN)
                 .add_stop(0.0, color::BG)
-                .add_stop(0.55, hex(0x140828))
-                .add_stop(0.85, hex(0x2a0f4a))
-                .add_stop(1.0, hex(0x4a1260)),
+                .add_stop(0.55, hex(0x110724))
+                .add_stop(0.85, hex(0x190c32))
+                .add_stop(1.0, hex(0x23103f)),
         ))),
         ..Default::default()
     }
 }
 
-/// Floor below the horizon: a magenta wash that fades into the base.
+/// Floor below the horizon: a faint wash that fades into the base.
 pub fn horizon_floor(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
             Linear::new(DOWN)
-                .add_stop(0.0, hex(0x24082e))
-                .add_stop(0.5, hex(0x12051f))
+                .add_stop(0.0, hex(0x160a26))
+                .add_stop(0.5, hex(0x0f061c))
                 .add_stop(1.0, color::BG),
         ))),
         ..Default::default()
     }
 }
 
-/// The horizon line: hot magenta with a wide glow.
+/// The horizon line: a thin, muted violet line (first run; no glow).
 pub fn horizon_line(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::MAGENTA)),
-        shadow: Shadow {
-            color: alpha(color::MAGENTA, 0.8),
-            offset: Vector::ZERO,
-            blur_radius: glow::BLUR * 2.0,
-        },
+        background: Some(Background::Color(horizon::LINE)),
         ..Default::default()
     }
 }
@@ -447,11 +377,7 @@ pub fn logo_hero(_: &Theme) -> container::Style {
                 .add_stop(1.0, color::VIOLET),
         ))),
         border: none(radius::LG),
-        shadow: Shadow {
-            color: alpha(color::MAGENTA, glow::ALPHA_STRONG),
-            offset: Vector::ZERO,
-            blur_radius: glow::BLUR * 2.0,
-        },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
@@ -467,32 +393,24 @@ pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The boot scanline: bright cyan with a wide glow.
+/// The boot scanline: a thin cyan line (no glow).
 pub fn scanline(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::CYAN)),
-        shadow: Shadow {
-            color: alpha(color::CYAN, glow::ALPHA_STRONG),
-            offset: Vector::ZERO,
-            blur_radius: glow::BLUR * 1.5,
-        },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
 
-/// Decaying neon ring around a streamed-in item; `a` 0..1.
+/// Decaying hairline ring around a streamed-in item; `a` 0..1.
 pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: Border {
-            color: alpha(c, 0.9 * a),
-            width: glow::BORDER_WIDTH,
+            color: alpha(c, tone::EDGE_LIVE * a),
+            width: stroke::HAIRLINE,
             radius: radius::MD.into(),
         },
-        shadow: Shadow {
-            color: alpha(c, glow::ALPHA_STRONG * a),
-            offset: Vector::ZERO,
-            blur_radius: glow::BLUR,
-        },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
@@ -501,15 +419,11 @@ pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
 pub fn ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         border: Border {
-            color: alpha(c, 0.8 * a),
-            width: glow::BORDER_WIDTH,
+            color: alpha(c, tone::EDGE_LIVE * a),
+            width: stroke::HAIRLINE,
             radius: radius::PILL.into(),
         },
-        shadow: Shadow {
-            color: alpha(c, glow::ALPHA * a),
-            offset: Vector::ZERO,
-            blur_radius: glow::BLUR_SM,
-        },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
@@ -550,7 +464,7 @@ pub fn divider(_: &Theme) -> container::Style {
     }
 }
 
-/// The logo mark: a small magenta tile with a soft glow (key accent).
+/// The logo mark: a small magenta tile.
 pub fn logo_mark(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Gradient(Gradient::Linear(
@@ -559,23 +473,23 @@ pub fn logo_mark(_: &Theme) -> container::Style {
                 .add_stop(1.0, color::VIOLET),
         ))),
         border: none(radius::SM),
-        shadow: glow(color::MAGENTA, glow::ALPHA),
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
 
-/// The selected nav item's accent bar: magenta with a tight glow.
+/// The selected nav item's accent bar: one of the two lit accents (flat).
 pub fn accent_bar(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(c)),
         border: none(radius::PILL),
-        shadow: glow_sm(c),
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
 
 /// Navigation item; the selected one is active: raised fill, bright text
-/// (its glow is the accent bar next to it).
+/// (its accent is the bar next to it).
 pub fn nav_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
@@ -630,7 +544,7 @@ pub fn panel_edge(_: &Theme) -> container::Style {
     }
 }
 
-/// Inner layer of a panel. Never glows.
+/// Inner layer of a panel.
 pub fn panel_body(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE)),
@@ -640,7 +554,7 @@ pub fn panel_body(_: &Theme) -> container::Style {
     }
 }
 
-/// Card: surface + hairline border (plain panels). Never glows.
+/// Card: surface + hairline border.
 pub fn card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE)),
@@ -650,15 +564,11 @@ pub fn card(_: &Theme) -> container::Style {
     }
 }
 
-/// Hero card (AI brief): magenta-tinted surface + accent edge. No glow.
+/// Hero card (AI brief): a flat, slightly raised surface, hairline edge.
 pub fn card_accent(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-                .add_stop(0.0, color::SURFACE_2)
-                .add_stop(1.0, color::SURFACE),
-        ))),
-        border: border(alpha(color::MAGENTA, 0.45), radius::LG),
+        background: Some(Background::Color(color::SURFACE_2)),
+        border: border(color::BORDER, radius::LG),
         text_color: Some(color::TEXT),
         ..Default::default()
     }
@@ -693,44 +603,33 @@ pub fn skeleton(_: &Theme) -> container::Style {
 /// Status pill / badge; `c` is the accent for the state.
 pub fn pill(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(alpha(c, 0.12))),
-        border: border(alpha(c, 0.45), radius::PILL),
+        background: Some(Background::Color(alpha(c, tone::FILL))),
+        border: border(alpha(c, tone::EDGE), radius::PILL),
         text_color: Some(c),
         ..Default::default()
     }
 }
 
-/// The update indicator: a key accent, so it carries a soft glow.
-pub fn indicator(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(alpha(color::CYAN, 0.08))),
-        border: border(alpha(color::CYAN, 0.8), radius::MD),
-        shadow: glow(color::CYAN, glow::ALPHA),
-        text_color: Some(color::CYAN),
-        ..Default::default()
-    }
-}
-
-/// A neon status dot. `filled = false` draws a ring (waiting); `lit` adds the glow.
-pub fn status_dot(c: Color, filled: bool, lit: bool) -> impl Fn(&Theme) -> container::Style {
+/// A status dot. `filled = false` draws a ring (waiting).
+pub fn status_dot(c: Color, filled: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: filled.then_some(Background::Color(c)),
         border: Border {
             color: c,
-            width: glow::BORDER_WIDTH,
+            width: stroke::HAIRLINE,
             radius: radius::PILL.into(),
         },
-        shadow: if lit { glow_sm(c) } else { Shadow::default() },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
 
-/// Glowing counter chip ("0/4", key numbers).
+/// Counter chip ("0/4", key numbers): neutral chip, accent text.
 pub fn counter(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::CYAN, 0.08))),
-        border: border(alpha(color::CYAN, 0.8), radius::PILL),
-        shadow: glow(color::CYAN, glow::ALPHA),
+        background: Some(Background::Color(color::SURFACE_2)),
+        border: border(color::BORDER, radius::PILL),
+        shadow: Shadow::default(),
         text_color: Some(color::CYAN),
         ..Default::default()
     }
@@ -748,26 +647,26 @@ pub fn kbd(_: &Theme) -> container::Style {
 
 // --- Buttons ------------------------------------------------------------------
 
-/// The primary call to action (magenta fill, soft glow).
+/// The primary call to action (flat magenta fill).
 pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
-    let (bg, a) = match status {
-        button::Status::Active => (color::MAGENTA, glow::ALPHA),
-        button::Status::Hovered | button::Status::Pressed => (color::MAGENTA, glow::ALPHA_STRONG),
-        button::Status::Disabled => (alpha(color::MAGENTA, 0.35), 0.0),
+    // Flat fill; hover/press only shift the fill a little (no glow, no
+    // white outline).
+    let bg = match status {
+        button::Status::Active => color::MAGENTA,
+        button::Status::Hovered => mix(color::MAGENTA, color::TEXT, 0.12),
+        button::Status::Pressed => mix(color::MAGENTA, color::BG, 0.15),
+        button::Status::Disabled => alpha(color::MAGENTA, 0.35),
     };
-    let edge = match status {
-        button::Status::Hovered | button::Status::Pressed => alpha(color::TEXT, 0.8),
-        _ => color::MAGENTA,
-    };
+    let edge = bg;
     button::Style {
         background: Some(Background::Color(bg)),
         text_color: color::TEXT_ON_ACCENT,
         border: Border {
             color: edge,
-            width: glow::BORDER_WIDTH,
+            width: stroke::HAIRLINE,
             radius: radius::MD.into(),
         },
-        shadow: glow(color::MAGENTA, a),
+        shadow: Shadow::default(),
         snap: true,
     }
 }
@@ -789,8 +688,6 @@ pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// The per-item "Fix" button: neon magenta outline; fills and glows on hover.
-/// Next-step checkbox: outlined; filled magenta with a glow when done.
 /// The strike-through line over a ticked step.
 pub fn strike(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -799,6 +696,7 @@ pub fn strike(c: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// Next-step checkbox: outlined; filled magenta when done.
 pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: done.then_some(Background::Color(color::MAGENTA)),
@@ -808,37 +706,25 @@ pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
             } else {
                 color::BORDER_HOVER
             },
-            width: 1.5,
+            width: stroke::CONTROL,
             radius: radius::SM.into(),
         },
-        shadow: if done {
-            glow(color::MAGENTA, glow::ALPHA)
-        } else {
-            Shadow::default()
-        },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
 
+/// The per-item "Fix" button: a quiet magenta tint and hairline; hover deepens the tint.
 pub fn button_fix(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(if hovered {
-            color::MAGENTA
-        } else {
-            alpha(color::MAGENTA, 0.10)
-        })),
-        text_color: if hovered {
-            color::TEXT_ON_ACCENT
-        } else {
-            color::MAGENTA
-        },
-        border: border(alpha(color::MAGENTA, 0.7), radius::PILL),
-        shadow: if hovered {
-            glow(color::MAGENTA, glow::ALPHA)
-        } else {
-            Shadow::default()
-        },
+        background: Some(Background::Color(alpha(
+            color::MAGENTA,
+            if hovered { 0.18 } else { tone::FILL },
+        ))),
+        text_color: color::MAGENTA,
+        border: border(alpha(color::MAGENTA, tone::EDGE), radius::PILL),
+        shadow: Shadow::default(),
         snap: true,
     }
 }
@@ -860,15 +746,15 @@ pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
 }
 
 /// A clickable list row (mail, PRs, palette results). Selected = violet edge +
-/// soft glow (active element); hover = colour change only.
+/// raised surface (active element); hover = colour change only.
 pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, edge, shadow) = if selected {
             (
                 color::SURFACE_ACTIVE,
-                alpha(color::VIOLET, 0.9),
-                glow(color::VIOLET, glow::ALPHA),
+                color::BORDER_HOVER,
+                Shadow::default(),
             )
         } else if hovered {
             (color::SURFACE_HOVER, color::BORDER, Shadow::default())
@@ -885,39 +771,16 @@ pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
     }
 }
 
-/// A calendar block in the week grid, tinted by its calendar colour.
-pub fn event_block(c: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let fill = if selected || hovered { 0.30 } else { 0.16 };
-        button::Style {
-            background: Some(Background::Color(alpha(c, fill))),
-            text_color: color::TEXT,
-            border: Border {
-                color: if selected { c } else { alpha(c, 0.6) },
-                width: glow::BORDER_WIDTH,
-                radius: radius::SM.into(),
-            },
-            shadow: if selected {
-                glow(c, glow::ALPHA)
-            } else {
-                Shadow::default()
-            },
-            snap: true,
-        }
-    }
-}
-
-/// Segmented filter / tab chip; the selected one is lit cyan.
+/// Segmented filter / tab chip / source chip; selected = raised, no colour.
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, edge, text, shadow) = if selected {
             (
-                alpha(color::CYAN, 0.10),
-                alpha(color::CYAN, 0.8),
-                color::CYAN,
-                glow(color::CYAN, glow::ALPHA * 0.6),
+                color::SURFACE_ACTIVE,
+                color::BORDER_HOVER,
+                color::TEXT,
+                Shadow::default(),
             )
         } else if hovered {
             (
@@ -954,44 +817,7 @@ pub fn backdrop(_: &Theme) -> container::Style {
     }
 }
 
-/// A modal sheet (palette, AI sheet, help): glass surface; the sheet is the
-/// active element, so its edge carries the soft magenta glow.
-pub fn sheet(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(alpha(color::BG_RAISED, 0.97))),
-        border: border(alpha(color::MAGENTA, 0.55), radius::XL),
-        shadow: glow(color::MAGENTA, glow::ALPHA),
-        text_color: Some(color::TEXT),
-        ..Default::default()
-    }
-}
-
 // --- Calendar -------------------------------------------------------------------
-
-/// The "now" line in the week grid.
-pub fn now_line(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::CYAN)),
-        shadow: glow_sm(color::CYAN),
-        ..Default::default()
-    }
-}
-
-/// A grid hour line.
-pub fn grid_line(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::GRID)),
-        ..Default::default()
-    }
-}
-
-/// Today's column in the week grid: a faint cyan wash.
-pub fn today_column(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(alpha(color::CYAN, 0.04))),
-        ..Default::default()
-    }
-}
 
 // --- Fields -----------------------------------------------------------------------
 
@@ -1075,29 +901,6 @@ pub fn scrollbar(
 
 // --- Domain colours -----------------------------------------------------------------
 
-/// Calendar colour for a calendar name (stable: same name, same colour).
-pub fn calendar_color(name: &str) -> Color {
-    const PALETTE: [Color; 4] = [
-        color::CYAN,
-        color::MAGENTA,
-        color::VIOLET_LIGHT,
-        color::MINT,
-    ];
-    let h = name
-        .bytes()
-        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    PALETTE[(h % PALETTE.len() as u32) as usize]
-}
-
-/// Accent colour for a calendar event by attendance.
-pub fn attendance_color(a: &daily_core::Attendance) -> Color {
-    match a {
-        daily_core::Attendance::NeedsAction => color::MAGENTA,
-        daily_core::Attendance::Tentative | daily_core::Attendance::Declined => color::TEXT_MUTED,
-        daily_core::Attendance::Accepted | daily_core::Attendance::Organizer => color::CYAN,
-    }
-}
-
 /// Accent colour for an AI priority.
 pub fn priority_color(p: daily_core::Priority) -> Color {
     match p {
@@ -1121,12 +924,10 @@ pub mod overlay {
     pub const GLASS: Color = hex(0x170a2e);
     /// Inner field of the palette input.
     pub const FIELD: Color = alpha(hex(0x0a0414), 0.85);
-    /// Gradient edge stops (violet -> magenta -> cyan) at low alpha.
-    pub const EDGE_ALPHA: f32 = 0.55;
-    /// Width of the gradient edge.
+    /// Edge alpha (kept for callers; the edge is a flat hairline).
+    pub const EDGE_ALPHA: f32 = 1.0;
+    /// Width of the panel edge.
     pub const EDGE_W: f32 = 1.0;
-    /// Skeleton bar fill (loading state, no spinner).
-    pub const SKELETON: Color = alpha(hex(0x3a2370), 0.55);
     /// Skeleton bar height.
     pub const SKELETON_H: f32 = 10.0;
     /// Height of a list section rule.
@@ -1137,29 +938,19 @@ pub mod overlay {
     pub const PROMPT_H: f32 = 84.0;
     /// Width of the tab count badge column.
     pub const ICON_W: f32 = 28.0;
-    /// Width of the PR number column.
-    pub const NUMBER_W: f32 = 52.0;
     /// Palette panel width.
     pub const PALETTE_W: f32 = 680.0;
-    /// Page title size (28-32 px per the redesign spec).
-    pub const PAGE_TITLE: f32 = 30.0;
     /// Top offset of the palette from the window edge.
     pub const PALETTE_TOP: f32 = 120.0;
 }
 
-fn edge_gradient_a(a: f32) -> Background {
-    Background::Gradient(iced::Gradient::Linear(
-        iced::gradient::Linear::new(iced::Radians(0.35))
-            .add_stop(0.0, alpha(color::VIOLET, a))
-            .add_stop(0.5, alpha(color::MAGENTA, a))
-            .add_stop(1.0, alpha(color::CYAN, a)),
-    ))
+fn edge_gradient_a(_a: f32) -> Background {
+    Background::Color(color::BORDER_HOVER)
 }
 
-/// Outer shell that paints a violet->magenta->cyan gradient edge: wrap the
-/// panel in a container with this style and `padding(overlay::EDGE_W)`.
-/// `glow` adds the soft magenta outer glow (active overlays only).
-pub fn gradient_edge(r: f32, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
+/// Outer shell that paints a flat 1 px edge: wrap the panel in a container
+/// with this style and `padding(overlay::EDGE_W)`. No glow (v0.5.1).
+pub fn gradient_edge(r: f32, _active: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(edge_gradient_a(overlay::EDGE_ALPHA)),
         border: Border {
@@ -1167,11 +958,7 @@ pub fn gradient_edge(r: f32, glow_on: bool) -> impl Fn(&Theme) -> container::Sty
             width: 0.0,
             radius: r.into(),
         },
-        shadow: if glow_on {
-            glow(color::MAGENTA, glow::ALPHA * 0.8)
-        } else {
-            Shadow::default()
-        },
+        shadow: Shadow::default(),
         ..Default::default()
     }
 }
@@ -1190,12 +977,13 @@ pub fn glass(r: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The palette's search field: a focused input, so it glows cyan.
-pub fn input_glow(_: &Theme) -> container::Style {
+/// The palette's search field: focused, so it carries the focus ring (a
+/// thin cyan hairline; the one accent besides the selected nav item).
+pub fn input_focus(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(overlay::FIELD)),
-        border: border(alpha(color::CYAN, 0.85), radius::MD),
-        shadow: glow(color::CYAN, glow::ALPHA),
+        border: border(alpha(color::CYAN, 0.6), radius::MD),
+        shadow: Shadow::default(),
         text_color: Some(color::TEXT),
         ..Default::default()
     }
@@ -1209,97 +997,11 @@ pub fn section_rule(_: &Theme) -> container::Style {
     }
 }
 
-/// A page tab with a count. Active: cyan underline-free pill with soft glow.
-pub fn tab(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let (bg, edge, text, shadow) = if selected {
-            (
-                color::SURFACE_ACTIVE,
-                color::VIOLET,
-                color::TEXT,
-                glow(color::VIOLET, glow::ALPHA),
-            )
-        } else if hovered {
-            (
-                color::SURFACE_HOVER,
-                color::BORDER_HOVER,
-                color::TEXT,
-                Shadow::default(),
-            )
-        } else {
-            (
-                alpha(color::SURFACE, 0.0),
-                alpha(color::BORDER, 0.0),
-                color::TEXT_MUTED,
-                Shadow::default(),
-            )
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: text,
-            border: border(edge, radius::MD),
-            shadow,
-            snap: true,
-        }
-    }
-}
-
-/// The track that holds the tabs.
-pub fn tab_track(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::BG_RAISED)),
-        border: border(color::BORDER, radius::MD + space::XS),
-        ..Default::default()
-    }
-}
-
-/// Count badge inside a tab; `hot` (the active tab) is cyan.
-pub fn count_badge(hot: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let c = if hot { color::CYAN } else { color::TEXT_MUTED };
-        container::Style {
-            background: Some(Background::Color(alpha(c, 0.12))),
-            border: border(alpha(c, 0.35), radius::PILL),
-            text_color: Some(c),
-            ..Default::default()
-        }
-    }
-}
-
-/// CI state colour. Failing is the one urgent colour on the page.
-pub fn ci_color(ci: &daily_core::CiState) -> Color {
-    match ci {
-        daily_core::CiState::Passing => color::CYAN,
-        daily_core::CiState::Failing => color::ORANGE,
-        daily_core::CiState::Pending => color::MAGENTA,
-        daily_core::CiState::None => color::TEXT_MUTED,
-    }
-}
-
-/// Whether a CI dot glows: only failing (urgent) and running (active).
-pub fn ci_glows(ci: &daily_core::CiState) -> bool {
-    matches!(
-        ci,
-        daily_core::CiState::Failing | daily_core::CiState::Pending
-    )
-}
-
-/// A row group card (repo group in the GitHub list): quiet, never glows.
-pub fn group_card(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::SURFACE)),
-        border: border(color::BORDER, radius::LG),
-        text_color: Some(color::TEXT),
-        ..Default::default()
-    }
-}
-
 /// Empty-state glyph ring (designed empty state).
 pub fn empty_ring(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, 0.08))),
-        border: border(alpha(c, 0.45), radius::PILL),
+        border: border(alpha(c, tone::EDGE), radius::PILL),
         text_color: Some(c),
         ..Default::default()
     }
@@ -1311,23 +1013,19 @@ pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
         background: Some(Background::Color(alpha(color::BG, 0.65))),
         border: border(
             if active {
-                alpha(color::MAGENTA, 0.7)
+                alpha(color::MAGENTA, tone::EDGE_LIVE)
             } else {
                 color::BORDER
             },
             radius::MD,
         ),
-        shadow: if active {
-            glow(color::MAGENTA, glow::ALPHA * 0.6)
-        } else {
-            Shadow::default()
-        },
+        shadow: Shadow::default(),
         text_color: Some(color::TEXT),
         ..Default::default()
     }
 }
 
-/// One proposed action card in the AI sheet (never glows: nothing is active).
+/// One proposed action card in the AI sheet.
 pub fn action_card(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE)),
@@ -1347,16 +1045,16 @@ pub fn action_card_dim(_: &Theme) -> container::Style {
     }
 }
 
-/// Update pill by state accent; `glow_on` for the actionable "ready" state.
-pub fn update_pill(c: Color, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
+/// Update pill by state accent; `live` (the actionable "ready" state) gets
+/// the stronger hairline.
+pub fn update_pill(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, 0.10))),
-        border: border(alpha(c, if glow_on { 1.0 } else { 0.5 }), radius::MD),
-        shadow: if glow_on {
-            glow(c, glow::ALPHA)
-        } else {
-            Shadow::default()
-        },
+        border: border(
+            alpha(c, if live { tone::EDGE_LIVE } else { tone::EDGE }),
+            radius::MD,
+        ),
+        shadow: Shadow::default(),
         text_color: Some(c),
         ..Default::default()
     }
@@ -1380,11 +1078,6 @@ pub fn button_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style
 // Mail & Calendar pages
 // ---------------------------------------------------------------------------
 
-/// A token colour at another alpha (fades of accents in views).
-pub fn alpha_of(c: Color, a: f32) -> Color {
-    alpha(c, a)
-}
-
 /// Stable accent for a name (sender, calendar): same name, same colour.
 pub fn accent_for(name: &str) -> Color {
     // FNV-1a: tiny, stable across runs and platforms.
@@ -1400,103 +1093,8 @@ pub fn accent_for(name: &str) -> Color {
 pub fn avatar(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, 0.16))),
-        border: border(alpha(c, 0.55), radius::PILL),
+        border: border(alpha(c, tone::EDGE), radius::PILL),
         text_color: Some(c),
-        ..Default::default()
-    }
-}
-
-/// A mail list row. Unread rows get a faint lift in surface colour; the
-/// selected one is the active element (violet edge + soft glow).
-pub fn mail_row(selected: bool, unread: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |t, status| {
-        let mut s = row_item(selected)(t, status);
-        if !selected
-            && unread
-            && !matches!(status, button::Status::Hovered | button::Status::Pressed)
-        {
-            s.background = Some(Background::Color(alpha(color::SURFACE, 0.55)));
-        }
-        s
-    }
-}
-
-/// Thin vertical accent bar (unread marker, event edge).
-pub fn bar(c: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(c)),
-        border: Border {
-            radius: radius::PILL.into(),
-            ..Default::default()
-        },
-        shadow: glow(c, glow::ALPHA),
-        ..Default::default()
-    }
-}
-
-/// Small glowing status dot (key accent).
-pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(c)),
-        border: border(c, radius::PILL),
-        shadow: glow(c, glow::ALPHA_STRONG),
-        ..Default::default()
-    }
-}
-
-/// Status dot for dense rows: small, tight glow that stays inside its slot.
-pub fn dot_soft(c: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(c)),
-        border: border(c, radius::PILL),
-        shadow: Shadow {
-            color: alpha(c, glow::ALPHA),
-            offset: Vector::ZERO,
-            blur_radius: glow::BLUR_TIGHT,
-        },
-        ..Default::default()
-    }
-}
-
-/// AI priority badge. Urgent/high are key accents and carry the glow.
-pub fn priority_badge(p: daily_core::Priority) -> impl Fn(&Theme) -> container::Style {
-    move |_| {
-        let c = priority_color(p);
-        let loud = p >= daily_core::Priority::High;
-        container::Style {
-            background: Some(Background::Color(alpha(c, if loud { 0.16 } else { 0.10 }))),
-            border: border(alpha(c, if loud { 0.9 } else { 0.5 }), radius::PILL),
-            shadow: if loud {
-                glow(c, glow::ALPHA)
-            } else {
-                Shadow::default()
-            },
-            text_color: Some(c),
-            ..Default::default()
-        }
-    }
-}
-
-/// Side panel (AI insight, calendar side column): raised, hairline left edge.
-pub fn side_panel(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::BG_RAISED)),
-        border: Border {
-            color: color::BORDER,
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        text_color: Some(color::TEXT),
-        ..Default::default()
-    }
-}
-
-/// The AI insight card: inset surface with a magenta hairline (key accent).
-pub fn insight_card(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::SURFACE)),
-        border: border(alpha(color::MAGENTA, 0.45), radius::LG),
-        text_color: Some(color::TEXT),
         ..Default::default()
     }
 }
@@ -1537,166 +1135,22 @@ pub fn thread_stub(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Inline code chip (`daily ingest mail`).
-pub fn code(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::BG)),
-        border: border(alpha(color::CYAN, 0.35), radius::SM),
-        text_color: Some(color::CYAN),
-        ..Default::default()
-    }
-}
-
-/// Empty-state emblem: a ringed glyph with a soft glow (key accent).
-pub fn emblem(c: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(alpha(c, 0.08))),
-        border: border(alpha(c, 0.7), radius::PILL),
-        shadow: glow(c, glow::ALPHA),
-        text_color: Some(c),
-        ..Default::default()
-    }
-}
-
-/// A timed event block: tinted fill, accent edge; selected glows. Declined /
-/// tentative events are drawn quieter.
-pub fn event_card(
-    c: Color,
-    selected: bool,
-    quiet: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let fill = match (selected, hovered, quiet) {
-            (true, _, _) => 0.30,
-            (_, true, _) => 0.24,
-            (_, _, true) => 0.07,
-            _ => 0.16,
-        };
-        let edge = if selected {
-            c
-        } else if quiet {
-            alpha(c, 0.35)
-        } else {
-            alpha(c, 0.55)
-        };
-        button::Style {
-            background: Some(Background::Color(alpha(c, fill))),
-            text_color: color::TEXT,
-            border: Border {
-                color: edge,
-                width: glow::BORDER_WIDTH,
-                radius: radius::SM.into(),
-            },
-            shadow: if selected {
-                glow(c, glow::ALPHA)
-            } else {
-                Shadow::default()
-            },
-            snap: true,
-        }
-    }
-}
-
-/// The today marker behind the day number in the week header.
-pub fn today_badge(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(alpha(color::CYAN, 0.14))),
-        border: border(color::CYAN, radius::MD),
-        shadow: glow(color::CYAN, glow::ALPHA),
-        text_color: Some(color::CYAN),
-        ..Default::default()
-    }
-}
-
-/// The "now" time label in the hour gutter.
-pub fn now_tag(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::CYAN)),
-        border: border(color::CYAN, radius::SM),
-        shadow: glow(color::CYAN, glow::ALPHA),
-        text_color: Some(color::TEXT_ON_ACCENT),
-        ..Default::default()
-    }
-}
-
-/// Half-hour grid line.
-pub fn grid_line_half(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::GRID_HALF)),
-        ..Default::default()
-    }
-}
-
-/// A day in the mini month. Today = cyan ring with glow; the agenda day =
-/// violet fill; days outside the month are dimmed.
-pub fn mini_day(
-    today: bool,
-    selected: bool,
-    in_month: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let (bg, edge, text, shadow) = if selected {
-            (
-                alpha(color::VIOLET, 0.35),
-                color::VIOLET,
-                color::TEXT,
-                glow(color::VIOLET, glow::ALPHA),
-            )
-        } else if today {
-            (
-                alpha(color::CYAN, 0.10),
-                color::CYAN,
-                color::CYAN,
-                glow(color::CYAN, glow::ALPHA),
-            )
-        } else if hovered {
-            (
-                color::SURFACE_HOVER,
-                color::BORDER_HOVER,
-                color::TEXT,
-                Shadow::default(),
-            )
-        } else {
-            (
-                alpha(color::SURFACE, 0.0),
-                alpha(color::BORDER, 0.0),
-                if in_month {
-                    color::TEXT
-                } else {
-                    alpha(color::TEXT_MUTED, 0.55)
-                },
-                Shadow::default(),
-            )
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: text,
-            border: border(edge, radius::SM),
-            shadow,
-            snap: true,
-        }
-    }
-}
-
-/// Fix proposal card: accent hairline in the state colour; `live` glows
+/// Fix proposal card: accent hairline in the state colour; `live` (the agent
+/// is working) uses the stronger hairline.
 /// (the agent is working or an action is running).
 pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(color::SURFACE)),
-        border: border(alpha(c, if live { 0.75 } else { 0.35 }), radius::LG),
-        shadow: if live {
-            glow(c, glow::ALPHA * 0.7)
-        } else {
-            Shadow::default()
-        },
+        border: border(
+            alpha(c, if live { tone::EDGE_LIVE } else { tone::EDGE }),
+            radius::LG,
+        ),
+        shadow: Shadow::default(),
         text_color: Some(color::TEXT),
         ..Default::default()
     }
 }
 
-/// The agent "working" track and its travelling neon segment.
 /// The filled part of an action's progress track (flat, no glow).
 pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -1715,6 +1169,7 @@ pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// The agent "working" track and its travelling segment.
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(alpha(color::VIOLET, 0.18))),
@@ -1723,16 +1178,11 @@ pub fn agent_track(_: &Theme) -> container::Style {
     }
 }
 
+/// Progress / working fill: one flat, calm accent (no neon sweep).
 pub fn agent_segment(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Gradient(iced::Gradient::Linear(
-            iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2)
-                .add_stop(0.0, alpha(color::MAGENTA, 0.0))
-                .add_stop(0.5, color::MAGENTA)
-                .add_stop(1.0, color::CYAN),
-        ))),
+        background: Some(Background::Color(color::VIOLET)),
         border: border(Color::TRANSPARENT, radius::PILL),
-        shadow: glow(color::MAGENTA, glow::ALPHA),
         ..Default::default()
     }
 }
@@ -1754,15 +1204,11 @@ pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Sty
         button::Style {
             background: Some(Background::Color(alpha(
                 c,
-                if hovered { 0.20 } else { 0.10 },
+                if hovered { 0.16 } else { tone::FILL },
             ))),
             text_color: color::TEXT,
-            border: border(alpha(c, 0.55), radius::PILL),
-            shadow: if hovered {
-                glow(c, glow::ALPHA * 0.6)
-            } else {
-                Shadow::default()
-            },
+            border: border(alpha(c, tone::EDGE), radius::PILL),
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -1782,8 +1228,7 @@ pub fn tooltip(_: &Theme) -> container::Style {
 pub fn activity_badge(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::MAGENTA)),
-        border: border(color::MAGENTA, radius::PILL),
-        shadow: glow(color::MAGENTA, glow::ALPHA),
+        border: none(radius::PILL),
         text_color: Some(color::TEXT_ON_ACCENT),
         ..Default::default()
     }
@@ -1847,11 +1292,30 @@ mod tests {
         assert_eq!(color::MAGENTA, hex(0xff2bd6));
         assert_eq!(color::CYAN, hex(0x00f0ff));
         assert_eq!(color::TEXT, hex(0xf2eaff));
-        const { assert!(glow::ALPHA < 0.5) };
     }
 
     #[test]
-    fn calendar_colours_are_stable() {
-        assert_eq!(calendar_color("Work"), calendar_color("Work"));
+    fn accent_colours_are_stable() {
+        assert_eq!(accent_for("Work"), accent_for("Work"));
+    }
+
+    #[test]
+    fn accents_stay_restrained() {
+        const { assert!(tone::EDGE < tone::EDGE_LIVE && tone::EDGE_LIVE < 0.5) };
+        const { assert!(tone::FILL <= 0.12) };
+        // State styles draw no shadow.
+        let t = theme();
+        assert_eq!(pill(color::ORANGE)(&t).shadow, Shadow::default());
+        assert_eq!(card(&t).shadow, Shadow::default());
+        let b = button_primary(&t, button::Status::Hovered);
+        assert_eq!(b.shadow, Shadow::default());
+        // Every border is a hairline; motion rings never outshine a live edge.
+        assert_eq!(card(&t).border.width, stroke::HAIRLINE);
+        assert!(pulse_ring(color::MAGENTA, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
+        assert!(ring(color::CYAN, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
+        assert!(matches!(
+            card_accent(&t).background,
+            Some(Background::Color(_))
+        ));
     }
 }

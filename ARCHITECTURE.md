@@ -554,10 +554,10 @@ directory with fixture sources. It then checks:
 - the agent flow: enable, sync, then `setup --complete`;
 - that the median first frame over 5 runs is under `M1_STARTUP_BUDGET_MS` (150).
 
-## Theme: CYBERPUNK
+## Theme: calm dark (v0.5.1; was CYBERPUNK)
 
 Every design token lives in **one module: `crates/app/src/theme.rs`**. No colour, radius, spacing, font size
-or glow value is hard-coded anywhere else.
+or line weight is hard-coded anywhere else.
 
 | Token group | Values |
 | --- | --- |
@@ -567,14 +567,16 @@ or glow value is hard-coded anywhere else.
 | Radius | `SM 6`, `MD 10`, `LG 16`, `PILL` |
 | Spacing | `XXS 2` … `XXL 32`, `RAIL 200` |
 | Type sizes | `CAPTION 12`, `SMALL 13`, `BODY 15`, `TITLE 18`, `HEADLINE 26`, `DISPLAY 34`, `KPI 30` |
-| Glow | `BLUR 14`, `ALPHA 0.35`, `ALPHA_STRONG 0.55` (only the primary call to action) |
+| Lines (`stroke`) | `HAIRLINE 1` (every border), `CONTROL 1.5` (checkbox outline) |
+| Accent restraint (`tone`) | `FILL 0.10` (state badge fill), `EDGE 0.28` (state badge / chip border), `EDGE_LIVE 0.45` (the card that is working) |
 | Motion | `HOVER_MS 100` |
 
 Rules:
 
-- Glow (a soft outer shadow in the accent colour, low alpha) appears **only** on focus, on active/selected
-  elements (the selected nav item), and on key accents (the primary button, the update indicator). It never
-  goes on body text or whole cards.
+- No glow (v0.5.1): no box shadows, no neon or gradient borders. Surfaces are flat with 1 px hairline borders.
+  Accent colours carry meaning only (state, urgency) and tint borders and fills at most `tone::EDGE` /
+  `tone::FILL`. The only lit accents are the selected nav item's bar and the focus ring (a thin cyan hairline).
+  Progress and "working" fills are one flat colour. A unit test checks that state styles draw no shadow.
 - Hover is a discreet colour/border change. No lift, no scale, no stagger.
 - Fonts are bundled under the SIL Open Font License (`crates/app/assets/fonts/`). Inter is used for UI text.
   JetBrains Mono (`theme::MONO`) is used for numbers, times, timestamps, counts, versions and shortcuts.
@@ -595,7 +597,7 @@ the Cmd+K hint, sync indicator) and the content area. A page is a module under
 - `view(app) -> Element<Message>`: the body.
 
 Page state lives on `App`, page messages are `Message` variants. Bodies are
-built from `ui/widgets.rs` (panel/section with gradient edge, label, stat,
+built from `ui/widgets.rs` (panel/section with a hairline edge, label, stat,
 dot, pill, buttons, rows, skeletons) and theme tokens only; no ad-hoc colours.
 To add a page: add a `Page` variant (label, icon, shortcut), a module with
 `header`/`view`, and one line in `page::parts`. `scripts/snap.sh` renders every

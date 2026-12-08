@@ -146,7 +146,7 @@ fn state_chip<'a>(s: MatterState) -> Element<'a, Message> {
     .into()
 }
 
-/// Thin progress bar (gradient fill) with the phase label before it.
+/// Thin progress bar (flat fill) with the phase label before it.
 fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Message>> {
     if phase.is_none() && p.is_none() {
         return None;
@@ -283,7 +283,7 @@ fn step_row<'a>(
     r.into()
 }
 
-/// The primary neon "Do it for me" (animated edge) and Act.
+/// The primary "Do it for me" and Act.
 fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(d) = &m.do_it {

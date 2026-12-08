@@ -809,7 +809,7 @@ impl Fixes {
 
 // --- View -------------------------------------------------------------------------------
 
-/// The synthwave "working" sweep: a neon segment travelling along a track.
+/// The "working" sweep: a flat segment travelling along a track.
 /// Static (centered, dimmer) when motion is reduced.
 pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     let p = if motion::reduced() {
@@ -1289,7 +1289,7 @@ fn run_again(f: &Fix, fi: usize) -> Element<'static, Message> {
     r.into()
 }
 
-/// The primary neon "Do it for me" button (matters, steps).
+/// The primary "Do it for me" button (matters, steps).
 #[allow(dead_code, reason = "used by the Ongoing matter cards (dd-ui)")]
 pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Message> {
     iced::widget::button(

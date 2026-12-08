@@ -534,7 +534,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             container(iced::widget::Space::new())
                 .width(Length::Fixed(theme::layout::DOT))
                 .height(Length::Fixed(theme::layout::DOT))
-                .style(theme::status_dot(e.state.color(), true, true)),
+                .style(theme::status_dot(e.state.color(), true)),
         );
     }
     let mut col = column![head].spacing(space::SM);

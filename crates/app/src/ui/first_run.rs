@@ -165,7 +165,7 @@ pub struct Mark {
     pub color: iced::Color,
     /// Filled dot (done / needs action / error) or ring (waiting).
     pub filled: bool,
-    /// Syncing right now: the active row, its dot glows.
+    /// Syncing right now: the active row.
     pub active: bool,
 }
 
@@ -230,7 +230,7 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
                 container(iced::widget::space())
                     .width(Length::Fixed(layout::DOT))
                     .height(Length::Fixed(layout::DOT))
-                    .style(theme::status_dot(m.color, m.filled, m.active)),
+                    .style(theme::status_dot(m.color, m.filled)),
                 text(kind.label())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
@@ -260,7 +260,7 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
             container(iced::widget::space())
                 .width(Length::Fixed(layout::DOT))
                 .height(Length::Fixed(layout::DOT))
-                .style(theme::status_dot(m.color, m.filled, m.active)),
+                .style(theme::status_dot(m.color, m.filled)),
             text("Agent")
                 .size(size::BODY)
                 .width(Length::Fixed(space::CHECKLIST_LABEL)),
@@ -414,7 +414,7 @@ mod tests {
             message: "x".into(),
         };
         assert_eq!(checklist_mark(&err).color, color::ORANGE);
-        // Only the syncing dot glows.
+        // Only the syncing row is active.
         assert!(!checklist_mark(&perm).active && !checklist_mark(&err).active);
     }
 }

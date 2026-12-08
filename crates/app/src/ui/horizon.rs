@@ -1,10 +1,10 @@
-//! Ambient synthwave background: a perspective floor grid under a glowing
+//! Ambient background: a quiet perspective floor grid under a faint
 //! horizon. A few dozen stroked lines, redrawn only while the drift runs (the
 //! motion clock pauses it when unfocused or under Reduce motion, where
 //! `phase` stays 0 and the grid is static).
 
 use super::Message;
-use crate::theme::{self, alpha, color};
+use crate::theme::{self, alpha, horizon};
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::{Space, column, container, stack};
 use iced::{Element, Length, Point, Rectangle, Renderer, Theme, mouse};
@@ -46,7 +46,7 @@ impl canvas::Program<Message> for Grid {
             f.stroke(
                 &Path::line(top, bottom),
                 Stroke::default()
-                    .with_color(alpha(color::MAGENTA, a.max(0.05)))
+                    .with_color(alpha(horizon::GRID, a.max(0.05) * horizon::GRID_ALPHA))
                     .with_width(1.0),
             );
         }
@@ -58,7 +58,7 @@ impl canvas::Program<Message> for Grid {
             f.stroke(
                 &Path::line(Point::new(0.0, y), Point::new(w, y)),
                 Stroke::default()
-                    .with_color(alpha(color::MAGENTA, a))
+                    .with_color(alpha(horizon::GRID, a * horizon::GRID_ALPHA))
                     .with_width(1.0),
             );
         }
@@ -66,7 +66,7 @@ impl canvas::Program<Message> for Grid {
     }
 }
 
-/// The full background: sky glow, horizon line, drifting floor grid.
+/// The full background: sky haze, horizon line, drifting floor grid.
 pub fn view<'a>(phase: f32) -> Element<'a, Message> {
     let above = (HORIZON * 1000.0) as u16;
     let below = 1000 - above;
@@ -85,7 +85,7 @@ pub fn view<'a>(phase: f32) -> Element<'a, Message> {
         canvas::Canvas::new(Grid { phase })
             .width(Length::Fill)
             .height(Length::Fill),
-        // The horizon line itself, with a soft glow.
+        // The horizon line itself (thin, muted).
         column![
             Space::new()
                 .width(Length::Fill)

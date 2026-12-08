@@ -7,8 +7,8 @@
 //! - Surfaces: [`panel`] (gradient-edged card), [`section`] (panel with a
 //!   label header and an optional action), [`card`]/[`card_with`] (titled
 //!   panels), [`inset`].
-//! - Accents: [`dot`] (neon status dot), [`pill`] (badge), [`stat`] (big
-//!   mono number with a glowing underline), [`keys`] (key caps), [`ci_dot`].
+//! - Accents: [`dot`] (status dot), [`pill`] (badge), [`stat`] (big
+//!   mono number with an accent underline), [`keys`] (key caps), [`ci_dot`].
 //! - Actions: [`primary`], [`ghost`], [`link`], [`ai_button`].
 //! - Lists: [`item_row`], [`rows`], [`empty`], [`skeleton_rows`].
 //! - Layout: [`divider_h`], [`divider_v`], [`page_title`].
@@ -184,12 +184,12 @@ pub fn inset<'a>(content: impl Into<Element<'a, Message>>) -> container::Contain
 
 // --- Accents -------------------------------------------------------------------------
 
-/// Neon status dot; `lit` adds the glow (status dots glow, per the spec).
-pub fn dot<'a>(c: Color, lit: bool) -> Element<'a, Message> {
+/// A flat status dot.
+pub fn dot<'a>(c: Color) -> Element<'a, Message> {
     container(Space::new())
         .width(Length::Fixed(layout::DOT))
         .height(Length::Fixed(layout::DOT))
-        .style(theme::status_dot(c, true, lit))
+        .style(theme::status_dot(c, true))
         .into()
 }
 
@@ -197,13 +197,13 @@ pub fn dot<'a>(c: Color, lit: bool) -> Element<'a, Message> {
 pub fn ci_dot<'a>(ci: &daily_core::CiState) -> Element<'a, Message> {
     use daily_core::CiState;
     match ci {
-        CiState::Passing => dot(color::CYAN, true),
-        CiState::Failing => dot(color::ORANGE, true),
-        CiState::Pending => dot(color::MAGENTA, true),
+        CiState::Passing => dot(color::CYAN),
+        CiState::Failing => dot(color::ORANGE),
+        CiState::Pending => dot(color::MAGENTA),
         CiState::None => container(Space::new())
             .width(Length::Fixed(layout::DOT))
             .height(Length::Fixed(layout::DOT))
-            .style(theme::status_dot(color::TEXT_FAINT, false, false))
+            .style(theme::status_dot(color::TEXT_FAINT, false))
             .into(),
     }
 }
@@ -215,7 +215,7 @@ pub fn pill<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
         .into()
 }
 
-/// A big stat: mono number, glowing accent underline, small label.
+/// A big stat: mono number, flat accent underline, small label.
 pub fn stat<'a>(value: String, label_text: &'a str, accent: Color) -> Element<'a, Message> {
     column![
         mono(value)

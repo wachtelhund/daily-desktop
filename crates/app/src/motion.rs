@@ -13,7 +13,7 @@
 //!
 //! Building blocks: [`ease`] curves, [`Spring`] (closed-form damped spring),
 //! [`Tween`] (start + duration + curve), [`Animated<T>`] (a value that moves
-//! to new targets), [`stagger`] (cascades), [`pulse`] (decaying neon pulse),
+//! to new targets), [`stagger`] (cascades), [`pulse`] (decaying pulse),
 //! [`Clock`] (frame clock and keep-alive deadline). Widgets that apply them
 //! (enter, veil, scanline...) are in `ui/anim.rs`.
 
@@ -50,7 +50,7 @@ pub mod dur {
     pub const DONE_HOLD: Duration = ms(1400);
     /// Boot scanline sweep, total (spec: <= 600 ms).
     pub const BOOT: Duration = ms(560);
-    /// New-item neon pulse decay.
+    /// New-item pulse decay.
     pub const PULSE: Duration = ms(900);
     /// Count-up of stats.
     pub const COUNT: Duration = ms(700);
@@ -378,7 +378,7 @@ pub fn stagger_end(start: Instant, n: usize) -> Instant {
         .end()
 }
 
-/// Decaying neon pulse: 1 at `start`, 0 after `dur::PULSE` (0 when reduced).
+/// Decaying pulse: 1 at `start`, 0 after `dur::PULSE` (0 when reduced).
 pub fn pulse(start: Instant, now: Instant) -> f32 {
     if reduced() {
         return 0.0;

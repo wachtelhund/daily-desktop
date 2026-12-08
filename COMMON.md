@@ -27,7 +27,11 @@ Read-only against the user's data by default; no writes to Mail/Calendar/GitHub 
 - UI screenshots only if the screen is unlocked; otherwise skip and say so.
 - End with a concise summary: what changed, gate result, open issues.
 
-## Theme: CYBERPUNK (Hampus, 2026-12-08 09:52) – supersedes the web app's "Vision UI navy" look and its no-glow rule
+## Theme: calm dark (v0.5.1, Hampus 16:17) – SUPERSEDES every glow / neon / gradient-border rule below (CYBERPUNK, v0.2.0 REDESIGN, MOTION items 3, 4, 7)
+- No glow: no box shadows, no neon or gradient borders on cards, badges, pills, chips or buttons. Flat surfaces, 1 px hairline borders, restrained accents (state colours tint borders/fills at low alpha only; tokens `theme::tone`, `theme::stroke`). The only lit accents: the selected nav item's bar and the focus ring.
+- Motion stays (owner daily-ui3, v0.5.1): 150-300 ms ease-out springs, shared motion tokens, reduce motion honoured.
+
+## Theme: CYBERPUNK (Hampus, 2026-12-08 09:52) – palette still current; its glow rules are superseded by v0.5.1 above
 - Dark mode only, deep purple base (backgrounds ~#0d0221 / #150734 / surfaces ~#1f0f45), synthwave accents: neon magenta/pink (~#ff2bd6), cyan (~#00f0ff), electric violet (~#8a2bff), a hint of hot orange (~#ff7a1a) for warnings/urgent.
 - Subtle neon glow ONLY on focus and active/selected elements and key accents (soft outer glow in the accent colour, low alpha); never on body text or whole cards. Hover = discreet colour/border change ~100 ms. No lift, no scale, no stagger.
 - Numbers, times, timestamps, counts and shortcuts use a monospace/techno font (bundle one open-licence mono, e.g. JetBrains Mono or Space Mono; UI text a clean sans, e.g. Inter). Body text must keep strong contrast (WCAG AA at least).
