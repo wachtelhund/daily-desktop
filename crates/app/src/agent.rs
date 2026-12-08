@@ -2819,4 +2819,334 @@ mod tests {
         assert!(a.validate().is_err());
         let _ = std::fs::remove_dir_all(d);
     }
+
+    /// The real case (structure only, fabricated names): Do it for me -> proposal of 3 actions,
+    /// approve a2 + a3, dismiss a1, results arrive per action on the original request and on
+    /// the approve/dismiss requests. The tray must end "done" and the card must show
+    /// dismissed / sent / done.
+    #[test]
+    fn replay_do_it_with_three_actions() {
+        use daily_core::ActionStatus as A;
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let t0 = Utc::now() - chrono::Duration::minutes(30);
+        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        // The agent pushes the matter in MERGE mode.
+        push_matters(
+            &mut store,
+            json!({"schema": "v1", "mode": "merge", "items": [{
+                "id": "m-example-fuse", "title": "Example site: fuse upgrade", "status": "Waiting on the grid operator",
+                "state": "waiting", "priority": 1, "updated_at": t0.to_rfc3339(),
+                "next_steps": [{"id": "s1", "text": "Order the meter change"}, {"id": "s2", "text": "Book the electrician"}],
+                "do_it": {"label": "Do it for me", "preview": "Mail the grid operator and note it in Arc"}}]}),
+        );
+        let matter = MatterRef {
+            id: "m-example-fuse".into(),
+            step_id: None,
+        };
+        let a = request_in(
+            &store,
+            Request::DoIt {
+                matter: matter.clone(),
+                prompt: None,
+            },
+            at(0),
+        )
+        .unwrap();
+        store.outbox_delivered(&a, at(0).timestamp()).unwrap();
+        let state = |store: &Store, id: &str| {
+            activity_in(store, Utc::now())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .unwrap()
+        };
+        agent_push(
+            &store,
+            json!([{"request_id": a, "kind": "do_it", "status": "running"}]),
+            at(1),
+        );
+        assert_eq!(state(&store, &a).state, ActivityState::Running);
+        agent_push(
+            &store,
+            json!([{"request_id": a, "kind": "do_it", "status": "needs_you", "matter_id": "m-example-fuse",
+                "proposal": {"summary": "Three steps", "actions": [
+                    {"action_id": "a1", "type": "reply_mail", "title": "Reply to the installer", "preview": "Reply",
+                     "to": [{"email": "installer@example.invalid"}], "editable_text": "Thanks", "status": "proposed"},
+                    {"action_id": "a2", "type": "send_mail", "title": "Mail the grid operator", "preview": "Send",
+                     "to": [{"email": "grid@example.invalid"}], "editable_text": "Hello", "status": "proposed",
+                     "exec": {"subject": "Fuse upgrade"}},
+                    {"action_id": "a3", "type": "arc_note", "title": "Note in Arc", "preview": "Add a note",
+                     "status": "proposed", "exec": {"entity": "site", "id": "site-1", "note": "Requested"}}]}}]),
+            at(2),
+        );
+        assert_eq!(state(&store, &a).state, ActivityState::NeedsYou);
+        // Reopening Do it for me on the same matter shows this request.
+        assert_eq!(
+            existing_request_in(
+                &store,
+                AgentKind::DoIt,
+                &Target::Matter(matter.clone()),
+                at(3)
+            ),
+            Some(a.clone())
+        );
+        let approve = |id: &str| {
+            request_in(
+                &store,
+                Request::Approve {
+                    request_id: a.clone(),
+                    action_id: id.into(),
+                    edited_text: None,
+                },
+                at(4),
+            )
+            .unwrap()
+        };
+        let b2 = approve("a2");
+        let b3 = approve("a3");
+        let dm = request_in(
+            &store,
+            Request::Dismiss {
+                request_id: a.clone(),
+                action_id: Some("a1".into()),
+            },
+            at(4),
+        )
+        .unwrap();
+        let actions = |store: &Store| -> Vec<(String, A, Option<String>)> {
+            stored_result(store, &a)
+                .unwrap()
+                .proposal
+                .unwrap()
+                .actions
+                .into_iter()
+                .map(|x| (x.action_id, x.status, x.link))
+                .collect()
+        };
+        // Optimistic, before the agent says anything.
+        let s: Vec<A> = actions(&store).into_iter().map(|x| x.1).collect();
+        assert_eq!(s, [A::Dismissed, A::Approved, A::Approved]);
+        assert_eq!(state(&store, &a).state, ActivityState::Running);
+        for id in [&b2, &b3, &dm] {
+            store.outbox_delivered(id, at(4).timestamp()).unwrap();
+        }
+        // Per-action upserts on the original request; the request-level status stays needs_you,
+        // and the agent re-pushes a1 as proposed (it never saw the dismiss).
+        agent_push(
+            &store,
+            json!([{"request_id": a, "kind": "do_it", "status": "needs_you",
+                "proposal": {"actions": [{"action_id": "a1", "status": "proposed"},
+                                         {"action_id": "a2", "status": "sending"}]}}]),
+            at(5),
+        );
+        assert_eq!(actions(&store)[0].1, A::Dismissed, "never back to proposed");
+        assert_eq!(actions(&store)[1].1, A::Sending);
+        agent_push(
+            &store,
+            json!([{"request_id": a, "kind": "do_it", "status": "needs_you",
+                "proposal": {"actions": [{"action_id": "a2", "status": "sent", "link": "https://mail.example.invalid/t/2"}]}}]),
+            at(6),
+        );
+        // a3 is only reported through its approve request; it completes step s1.
+        agent_push(
+            &store,
+            json!([{"request_id": b3, "kind": "approve", "status": "done", "link": "https://arc.example.invalid/site-1",
+                    "matter_id": "m-example-fuse", "step_id": "s1"}]),
+            at(7),
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": b2, "kind": "approve", "status": "done"}]),
+            at(7),
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": dm, "kind": "dismiss", "status": "ok"}]),
+            at(7),
+        );
+        let final_actions = actions(&store);
+        assert_eq!(
+            final_actions,
+            [
+                ("a1".into(), A::Dismissed, None),
+                (
+                    "a2".into(),
+                    A::Sent,
+                    Some("https://mail.example.invalid/t/2".into())
+                ),
+                (
+                    "a3".into(),
+                    A::Done,
+                    Some("https://arc.example.invalid/site-1".into())
+                ),
+            ]
+        );
+        assert_eq!(state(&store, &a).state, ActivityState::Done);
+        for id in [&b2, &b3, &dm] {
+            assert_eq!(state(&store, id).state, ActivityState::Done, "{id}");
+        }
+        // Matter progress: s1 ticked locally (the agent did it), s2 untouched; no request queued.
+        let m = store.matters().unwrap().pop().unwrap();
+        assert!(m.next_steps[0].done && !m.next_steps[1].done);
+        assert!(m.updated_at > t0, "the sent mail marked the matter updated");
+        assert!(store.step_marks_since().unwrap().is_none());
+        // Still shown on reopen within 24 h; a day later a new request starts.
+        assert_eq!(
+            existing_request_in(
+                &store,
+                AgentKind::DoIt,
+                &Target::Matter(matter.clone()),
+                at(60)
+            ),
+            Some(a.clone())
+        );
+        assert_eq!(
+            existing_request_in(
+                &store,
+                AgentKind::DoIt,
+                &Target::Matter(matter),
+                at(7) + chrono::Duration::hours(25)
+            ),
+            None
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn rejected_results_are_visible() {
+        let d = temp_dir();
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        let t0 = Utc::now();
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "status?".into(),
+                item: None,
+            },
+            t0,
+        )
+        .unwrap();
+        // Wrong kind: ignored with a warning on that request.
+        agent_push(
+            &store,
+            json!([{"request_id": ask, "kind": "fix", "status": "done"}]),
+            t0,
+        );
+        // Invalid payload: rejected, also shown on the request it named.
+        let bad = json!({"schema": "v1", "items": [{"request_id": ask, "kind": "ask", "status": "finished"}]});
+        assert!(crate::ingest::ingest_agent(&store, &bad, &|_| {}).is_err());
+        let e = activity_in(&store, Utc::now())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.request_id == ask)
+            .unwrap();
+        assert!(
+            e.warning.as_deref().is_some_and(|w| w.contains("rejected")),
+            "{e:?}"
+        );
+        assert_eq!(ingest_warnings_in(&store, Utc::now()).len(), 2);
+        assert_eq!(ActivityCounts::of(&[e]).warnings, 1);
+        // Every documented value parses, at both levels.
+        for s in [
+            "pending",
+            "running",
+            "needs_you",
+            "done",
+            "ok",
+            "failed",
+            "error",
+            "sent",
+            "sending",
+            "dismissed",
+        ] {
+            let v = json!({"schema": "v1", "items": [{"request_id": "r", "kind": "fix", "status": s,
+                "proposal": {"actions": [{"action_id": "a", "status": s}]}}]});
+            assert!(daily_agentlink::ingest::parse_agent(&v).is_ok(), "{s}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn sync_state_for_the_button_and_tray() {
+        let d = temp_dir();
+        let db = d.join("cache.db");
+        let store = Store::open(&db).unwrap();
+        let t0 = Utc::now() - chrono::Duration::hours(1);
+        let secs = chrono::Duration::seconds;
+        assert_eq!(sync_state_in(&store, t0), SyncState::Idle);
+        let id = sync_now_in(&store, t0).unwrap();
+        assert_eq!(
+            sync_state_in(&store, t0 + secs(10)),
+            SyncState::Running {
+                request_id: id.clone(),
+                since: t0
+            }
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": id, "kind": "sync", "status": "running"}]),
+            t0 + secs(5),
+        );
+        drop(store);
+        let store = Store::open(&db).unwrap(); // survives a restart
+        assert!(matches!(
+            sync_state_in(&store, t0 + secs(200)),
+            SyncState::Running { .. }
+        ));
+        agent_push(
+            &store,
+            json!([{"request_id": id, "kind": "sync", "status": "done"}]),
+            t0 + secs(300),
+        );
+        assert_eq!(
+            sync_state_in(&store, t0 + secs(301)),
+            SyncState::Done {
+                request_id: id,
+                at: t0 + secs(300)
+            }
+        );
+        let id2 = sync_now_in(&store, t0 + secs(400)).unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": id2, "kind": "sync", "status": "failed", "error": "Mail connector offline"}]),
+            t0 + secs(420),
+        );
+        assert!(matches!(
+            sync_state_in(&store, t0 + secs(421)),
+            SyncState::Failed { ref error, .. } if error == "Mail connector offline"
+        ));
+        // No answer at all: failed after 30 minutes, with a retry.
+        let id3 = sync_now_in(&store, t0 + secs(600)).unwrap();
+        assert!(matches!(
+            sync_state_in(&store, t0 + secs(600 + SYNC_STALE_SECS)),
+            SyncState::Failed { ref request_id, .. } if *request_id == id3
+        ));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn matters_merge_upserts_and_deletes() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let mut extra = daily_agentlink::ingest::sample_matters()["items"][0].clone();
+        extra["id"] = json!("m-two");
+        extra["status"] = json!("Second");
+        push_matters(
+            &mut store,
+            json!({"schema": "v1", "mode": "merge", "items": [extra]}),
+        );
+        assert_eq!(store.matters().unwrap().len(), 2);
+        let mut upd = daily_agentlink::ingest::sample_matters()["items"][0].clone();
+        upd["status"] = json!("Connection date confirmed");
+        push_matters(
+            &mut store,
+            json!({"schema": "v1", "mode": "merge", "items": [upd], "deleted": ["m-two"]}),
+        );
+        let v = store.matters().unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].status, "Connection date confirmed");
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
