@@ -168,11 +168,14 @@ impl Cols {
         let wide = w >= 900.0;
         let owner = wide.then_some(OWNER_W);
         let gaps = space::LG * if wide { 5.0 } else { 4.0 };
-        let flex = (w - ROW_PAD - DUE_W - PHASE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(160.0);
+        let flex = (w - ROW_PAD - DUE_W - owner.unwrap_or(0.0) - FIX_W - gaps).max(240.0);
+        // Name and next step share the room; phase gets a fifth, capped.
+        let phase = (flex * 0.2).clamp(90.0, PHASE_W);
+        let rest = flex - phase;
         Self {
-            name: flex * 0.5,
-            phase: PHASE_W,
-            next: flex * 0.5,
+            name: rest * 0.5,
+            phase,
+            next: rest * 0.5,
             owner,
         }
     }
