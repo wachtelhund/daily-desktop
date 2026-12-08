@@ -125,9 +125,11 @@ pub fn actionable(app: &App, m: &Matter) -> bool {
 
 /// Home split: (actionable, the rest), both in display order.
 pub fn split(app: &App) -> (Vec<u32>, Vec<u32>) {
+    // Indices can outlive a snapshot swap until the next rebuild: skip those.
     app.derived
         .ongoing
         .iter()
+        .filter(|&&i| (i as usize) < app.snap.matters.len())
         .partition(|&&i| actionable(app, &app.snap.matters[i as usize]))
 }
 
@@ -440,10 +442,9 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
             actions: Some(back.into()),
         });
     }
-    let n = split(app).0.len();
-    let needs = app
-        .derived
-        .ongoing
+    let mine = split(app).0;
+    let n = mine.len();
+    let needs = mine
         .iter()
         .filter(|&&i| app.snap.matters[i as usize].state == MatterState::Blocked)
         .count();

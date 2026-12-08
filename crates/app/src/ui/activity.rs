@@ -419,6 +419,7 @@ pub mod tests {
             error_code: None,
             exec: None,
             wire: None,
+            reply_guard: None,
         }
     }
 
@@ -434,6 +435,7 @@ pub mod tests {
         r.proposal = Some(Proposal {
             summary: "s".into(),
             actions: vec![action("a", "Forward", ActionStatus::Running, None)],
+            proposed_at: None,
         });
         f.on_result(r.clone(), now);
         assert_eq!(

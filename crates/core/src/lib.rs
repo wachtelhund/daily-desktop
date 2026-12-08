@@ -664,6 +664,61 @@ pub struct ProposalAction {
     /// `approve.action`, so each agent run can execute it without seeing the proposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Set by Daily (never by the agent): this reply must not be sent; the views show
+    /// "Already replied" (disabled) instead of "Approve & send", and approve is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_guard: Option<ReplyGuard>,
+}
+
+/// Why a proposed reply is blocked ("Already replied").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyGuard {
+    /// The thread's latest known message is from the user (an address in the local "me" list).
+    RepliedByYou,
+    /// The thread has a message newer than the proposal: it was written without seeing it.
+    NewerMessage,
+}
+
+impl ReplyGuard {
+    /// The label the views show on the disabled action.
+    pub fn label(self) -> &'static str {
+        "Already replied"
+    }
+
+    /// A one-line explanation (tooltip / secondary text).
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::RepliedByYou => "You already sent the latest message in this thread.",
+            Self::NewerMessage => "The thread has a newer message than this proposal.",
+        }
+    }
+
+    /// The dedupe check for a reply/send action on a thread: `latest` is the thread's newest
+    /// known message, `me` the user's own addresses (lowercase), `proposed_at` when the proposal
+    /// arrived.
+    pub fn check(
+        latest: Option<&MailItem>,
+        me: &[String],
+        proposed_at: DateTime<Utc>,
+    ) -> Option<Self> {
+        let m = latest?;
+        let from = m.from_addr.trim().to_ascii_lowercase();
+        if !from.is_empty() && me.contains(&from) {
+            Some(Self::RepliedByYou)
+        } else if m.received > proposed_at {
+            Some(Self::NewerMessage)
+        } else {
+            None
+        }
+    }
+}
+
+impl ProposalActionType {
+    /// Replies to an existing thread (the dedupe guard applies).
+    pub fn replies(self) -> bool {
+        matches!(self, Self::ReplyMail | Self::SendMail)
+    }
 }
 
 /// `error_code` for an approve the agent can no longer execute: Daily offers "Run Fix again".
@@ -680,6 +735,9 @@ pub fn is_expired_error(code: Option<&str>, text: Option<&str>) -> bool {
 pub struct Proposal {
     pub summary: String,
     pub actions: Vec<ProposalAction>,
+    /// When Daily first received this proposal (for the reply dedupe guard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_at: Option<DateTime<Utc>>,
 }
 
 /// The agent's answer to one request (`daily ingest agent`), merged over earlier pushes for the
@@ -1225,5 +1283,51 @@ mod tests {
         let e = SyncEvent::SetupChanged { complete: true };
         let j = serde_json::to_string(&e).unwrap();
         assert_eq!(j, r#"{"event":"setup_changed","complete":true}"#);
+    }
+}
+
+#[cfg(test)]
+mod reply_guard_tests {
+    use super::*;
+
+    fn mail(from: &str, at: DateTime<Utc>) -> MailItem {
+        MailItem {
+            id: "m".into(),
+            thread_id: Some("t".into()),
+            from_name: String::new(),
+            from_addr: from.into(),
+            subject: "s".into(),
+            snippet: String::new(),
+            received: at,
+            unread: false,
+            flagged: false,
+            needs_reply: false,
+            mailbox: "INBOX".into(),
+        }
+    }
+
+    #[test]
+    fn already_replied_check() {
+        let t = Utc::now();
+        let me = vec!["you@example.invalid".to_owned()];
+        let older = t - chrono::Duration::minutes(5);
+        let newer = t + chrono::Duration::minutes(5);
+        assert_eq!(ReplyGuard::check(None, &me, t), None);
+        assert_eq!(
+            ReplyGuard::check(Some(&mail("sam@example.invalid", older)), &me, t),
+            None
+        );
+        assert_eq!(
+            ReplyGuard::check(Some(&mail(" You@Example.invalid ", older)), &me, t),
+            Some(ReplyGuard::RepliedByYou)
+        );
+        assert_eq!(
+            ReplyGuard::check(Some(&mail("sam@example.invalid", newer)), &me, t),
+            Some(ReplyGuard::NewerMessage)
+        );
+        assert_eq!(ReplyGuard::RepliedByYou.label(), "Already replied");
+        assert!(
+            ProposalActionType::SendMail.replies() && !ProposalActionType::ForwardMail.replies()
+        );
     }
 }

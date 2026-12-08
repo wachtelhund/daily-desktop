@@ -1327,6 +1327,16 @@ pub fn action_card(_: &Theme) -> container::Style {
     }
 }
 
+/// An action that must not be approved ("Already replied"): dimmed.
+pub fn action_card_dim(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::SURFACE, 0.5))),
+        border: border(alpha(color::BORDER, 0.5), radius::MD),
+        text_color: Some(color::TEXT_FAINT),
+        ..Default::default()
+    }
+}
+
 /// Update pill by state accent; `glow_on` for the actionable "ready" state.
 pub fn update_pill(c: Color, glow_on: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -1705,6 +1715,38 @@ pub fn preview(_: &Theme) -> container::Style {
         background: Some(Background::Color(alpha(color::BG, 0.7))),
         border: border(color::BORDER, radius::MD),
         text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+/// The activity pill in the top bar, tinted by the most urgent state.
+pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(alpha(
+                c,
+                if hovered { 0.20 } else { 0.10 },
+            ))),
+            text_color: color::TEXT,
+            border: border(alpha(c, 0.55), radius::PILL),
+            shadow: if hovered {
+                glow(c, glow::ALPHA * 0.6)
+            } else {
+                Shadow::default()
+            },
+            snap: true,
+        }
+    }
+}
+
+/// Unseen-count badge on the activity pill.
+pub fn activity_badge(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::MAGENTA)),
+        border: border(color::MAGENTA, radius::PILL),
+        shadow: glow(color::MAGENTA, glow::ALPHA),
+        text_color: Some(color::TEXT_ON_ACCENT),
         ..Default::default()
     }
 }

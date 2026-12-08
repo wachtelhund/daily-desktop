@@ -286,20 +286,19 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .padding([space::XS, space::SM + space::XXS])
         .style(theme::button_ghost)
         .on_press(Message::HelpOpen);
-    container(
-        row![
-            search,
-            Space::new().width(Length::Fill),
-            sync_indicator(app),
-            help
-        ]
-        .spacing(space::LG)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(layout::TOPBAR))
-    .padding([0.0, space::XL])
-    .center_y(Length::Fixed(layout::TOPBAR))
-    .width(Length::Fill)
-    .style(theme::topbar)
-    .into()
+    let mut bar = row![
+        search,
+        Space::new().width(Length::Fill),
+        sync_indicator(app)
+    ];
+    if let Some(p) = super::tray::pill(app) {
+        bar = bar.push(p);
+    }
+    container(bar.push(help).spacing(space::LG).align_y(Alignment::Center))
+        .height(Length::Fixed(layout::TOPBAR))
+        .padding([0.0, space::XL])
+        .center_y(Length::Fixed(layout::TOPBAR))
+        .width(Length::Fill)
+        .style(theme::topbar)
+        .into()
 }
