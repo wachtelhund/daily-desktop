@@ -61,8 +61,8 @@ pub async fn ai(job: AiJob) -> Result<AiOutcome, String> {
                 .unwrap_or_else(|_| m.snippet.clone())
         });
         let text = match (&mail, &body, task.action) {
-            (Some(m), Some(b), AiAction::DraftReply) if task.extra.trim().is_empty() => {
-                src.ai.draft_reply(m, b)
+            (Some(m), Some(b), AiAction::DraftReply) => {
+                src.ai.draft_reply(m, &with_instructions(b, &task.extra))
             }
             _ => {
                 if let Some(b) = &body {
@@ -89,6 +89,16 @@ fn save_draft(item: &ItemRef, draft: &str) -> Option<Insight> {
     ins.draft = Some(draft.to_owned());
     store.put_insights(std::slice::from_ref(&ins)).ok()?;
     Some(ins)
+}
+
+/// The user's extra words ride along with the body `draft_reply` gets.
+fn with_instructions(body: &str, extra: &str) -> String {
+    let extra = extra.trim();
+    if extra.is_empty() {
+        body.to_owned()
+    } else {
+        format!("{body}\n\n[Instruktion från användaren till svarsutkastet: {extra}]")
+    }
 }
 
 fn truncate(s: &str, max: usize) -> &str {
@@ -132,6 +142,12 @@ mod tests {
         assert!(!is_openable("file:///etc/passwd"));
         assert!(!is_openable("https://x y"));
         assert!(!is_openable("-a Calculator"));
+    }
+
+    #[test]
+    fn draft_instructions_are_appended() {
+        assert_eq!(with_instructions("Hej", "  "), "Hej");
+        assert!(with_instructions("Hej", "kort").ends_with("kort]"));
     }
 
     #[test]
