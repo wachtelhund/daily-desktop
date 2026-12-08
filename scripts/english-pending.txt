@@ -6,8 +6,6 @@ crates/app/src/runtime/sync/mail.rs
 crates/app/src/ui/keys.rs
 crates/app/src/ui/mod.rs
 crates/app/src/ui/overview.rs
-crates/calendar/src/lib.rs
-crates/calendar/src/memory.rs
 crates/core/src/fixtures.rs
 crates/github/fixtures/overview.json
 crates/mail/src/emlx.rs
