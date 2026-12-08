@@ -35,6 +35,8 @@ pub const FIRST_FRAME_MAX_WAIT: Duration = Duration::from_secs(3);
 pub enum Bus {
     Sync(SyncEvent),
     Update(UpdateState),
+    /// An agent talked to the control socket (drives the first-run screen).
+    AgentContact,
 }
 
 /// `DAILY_FIXTURES=1` makes every source serve fictional demo data.
@@ -42,8 +44,9 @@ pub fn fixtures_mode() -> bool {
     std::env::var("DAILY_FIXTURES").is_ok_and(|v| v == "1")
 }
 
+/// `~/.daily/daily.sock` (follows `DAILY_HOME`).
 pub fn socket_path() -> PathBuf {
-    daily_store::data_dir().join(daily_agentlink::SOCKET_NAME)
+    daily_agentlink::socket_path()
 }
 
 /// Show paths under the home directory as `~/…` (never print absolute home paths).
@@ -77,15 +80,19 @@ pub fn status_json(
     update: &UpdateState,
     app_running: bool,
 ) -> Result<serde_json::Value> {
-    Ok(json!({
+    let sources = store.source_statuses()?;
+    let setup_complete = store.setup_complete()?;
+    let mut v = json!({
         "version": daily_updater::CURRENT_VERSION,
         "app_running": app_running,
-        "setup_complete": store.setup_complete()?,
+        "setup_complete": setup_complete,
         "fixtures": fixtures_mode(),
         "data_dir": tilde(&daily_store::data_dir()),
-        "sources": store.source_statuses()?,
+        "sources": sources,
         "update": update,
-    }))
+    });
+    crate::link::augment_status(&mut v, &sources, setup_complete);
+    Ok(v)
 }
 
 // ---------------------------------------------------------------------------
