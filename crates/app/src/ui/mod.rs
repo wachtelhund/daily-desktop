@@ -203,6 +203,10 @@ pub struct App {
     /// `--bench-anim` state.
     anim_bench: Option<bench::AnimBench>,
     mail_body: Option<(String, Result<String, String>)>,
+    /// The loaded body, rendered once (links, quotes, signature) for the reader.
+    mail_render: Option<(String, pages::mail_body::Rendered)>,
+    /// Quoted history expanded in the reader.
+    show_quoted: bool,
     draft: text_editor::Content,
     draft_for: Option<String>,
 
@@ -263,6 +267,10 @@ pub enum Message {
     MailBody(String, Result<String, String>),
     DraftEdit(text_editor::Action),
     CopyDraft,
+    /// Show / hide quoted history in the reader.
+    ToggleQuoted,
+    /// A link in a mail body (opened only if https).
+    OpenLink(String),
 
     GhTab(github::Tab),
 
@@ -365,6 +373,8 @@ impl App {
             scroll_bench: None,
             anim_bench: None,
             mail_body: None,
+            mail_render: None,
+            show_quoted: false,
             draft: text_editor::Content::new(),
             draft_for: None,
             week_start,
@@ -482,6 +492,8 @@ impl App {
                     text_editor::Content::with_text(&daily_core::text::decode_entities(draft));
                 self.draft_for = Some(id.clone());
                 self.mail_body = None;
+                self.mail_render = None;
+                self.show_quoted = false;
                 let scroll = self.mail_scroll_offset_to_show(i);
                 let fetch = Task::perform(jobs::mail_body(id.clone()), move |r| {
                     Message::MailBody(id.clone(), r)
@@ -876,10 +888,18 @@ impl App {
             Message::BenchFrame(t) => return bench::frame(self, t),
             Message::MailBody(id, r) => {
                 if self.sel_mail.as_deref() == Some(id.as_str()) {
+                    self.mail_render = match &r {
+                        Ok(b) if !b.trim().is_empty() => {
+                            Some((id.clone(), pages::mail_body::render(b)))
+                        }
+                        _ => None,
+                    };
                     self.mail_body = Some((id, r));
                 }
             }
             Message::DraftEdit(a) => self.draft.perform(a),
+            Message::ToggleQuoted => self.show_quoted = !self.show_quoted,
+            Message::OpenLink(u) => jobs::open_url(&u),
             Message::CopyDraft => {
                 let t = self.draft.text();
                 if !t.trim().is_empty() {

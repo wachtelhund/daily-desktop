@@ -1425,6 +1425,19 @@ pub fn insight_card(_: &Theme) -> container::Style {
     }
 }
 
+/// Quoted history in the reader: a violet hairline on the left only.
+pub fn quote_rail(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(color::VIOLET, 0.06))),
+        border: Border {
+            color: alpha(color::VIOLET, 0.4),
+            width: 1.0,
+            radius: radius::SM.into(),
+        },
+        ..Default::default()
+    }
+}
+
 /// Collapsed earlier message in a thread.
 pub fn thread_stub(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);

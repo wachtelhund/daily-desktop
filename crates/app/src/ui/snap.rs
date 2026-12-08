@@ -97,6 +97,18 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "mail-reader",
+            "Mail reader: rendered body (links, bold, signature), quoted history collapsed",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Mail;
+                let _ = a.select(Sel::Mail(0));
+                let _ = a.update(Message::MailBody(
+                    a.sel_mail.clone().unwrap_or_default(),
+                    Ok(demo::mail_body()),
+                ));
+            }),
+        ),
+        (
             "calendar",
             "Week calendar with an event selected",
             with(demo_app(demo::snapshot()), |a| {

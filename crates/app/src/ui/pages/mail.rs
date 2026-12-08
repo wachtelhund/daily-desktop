@@ -7,6 +7,7 @@
 //!
 //! Daily never sends mail; the draft is copied into the user's mail client.
 
+use super::mail_body::{Rendered, Seg};
 use super::{avatar, dec, dot_soft, empty_state, fit, hline, label, priority_badge};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::derived::MailFilter;
@@ -353,6 +354,76 @@ fn thread_stub(app: &App, j: usize) -> Element<'_, Message> {
     .into()
 }
 
+/// One paragraph as rich text: bold spans, clickable links (https only).
+fn para_view(p: &[Seg], c: iced::Color) -> Element<'_, Message> {
+    let spans: Vec<iced::widget::text::Span<'_, String>> = p
+        .iter()
+        .map(|s| match s {
+            Seg::Text(t) => iced::widget::span(t.as_str()).color(c),
+            Seg::Bold(b) => iced::widget::span(b.as_str())
+                .font(theme::SANS_BOLD)
+                .color(c),
+            Seg::Link { label, url } => iced::widget::span(label.as_str())
+                .color(color::CYAN)
+                .underline(true)
+                .link(url.clone()),
+        })
+        .collect();
+    iced::widget::rich_text(spans)
+        .on_link_click(Message::OpenLink)
+        .size(size::BODY)
+        .line_height(1.6)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The rendered body: paragraphs, dimmed signature, collapsible quotes.
+fn rendered_body(r: &Rendered, show_quoted: bool) -> Element<'_, Message> {
+    let mut c = Column::new().spacing(space::MD).width(Length::Fill);
+    for p in &r.main {
+        c = c.push(para_view(p, color::TEXT));
+    }
+    if !r.signature.is_empty() {
+        let mut sig = Column::new().spacing(space::XS);
+        for p in &r.signature {
+            sig = sig.push(para_view(p, color::TEXT_MUTED));
+        }
+        c = c.push(column![label("--"), sig].spacing(space::XS));
+    }
+    if r.has_quoted() {
+        c = c.push(
+            button(
+                row![
+                    mono("···").size(size::SMALL).color(color::TEXT_MUTED),
+                    text(if show_quoted {
+                        "Hide quoted text"
+                    } else {
+                        "Show quoted text"
+                    })
+                    .size(size::SMALL),
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center),
+            )
+            .padding([space::XS, space::MD])
+            .style(theme::thread_stub)
+            .on_press(Message::ToggleQuoted),
+        );
+        if show_quoted {
+            let mut q = Column::new().spacing(space::SM);
+            for p in &r.quoted {
+                q = q.push(para_view(p, color::TEXT_MUTED));
+            }
+            c = c.push(
+                container(q)
+                    .padding(Padding::ZERO.left(space::MD))
+                    .style(theme::quote_rail),
+            );
+        }
+    }
+    c.into()
+}
+
 /// The reader. `fill`: the message card takes the remaining height and its
 /// body scrolls (wide layout); otherwise everything flows in an outer scroll.
 fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
@@ -435,7 +506,12 @@ fn thread_pane(app: &App, fill: bool) -> Element<'_, Message> {
             .width(Length::Fill)
     };
     let body: Element<'_, Message> = match &app.mail_body {
-        Some((id, Ok(b))) if *id == m.id && !b.trim().is_empty() => para(b).into(),
+        Some((id, Ok(_)))
+            if *id == m.id && app.mail_render.as_ref().is_some_and(|(r, _)| r == id) =>
+        {
+            let (_, rd) = app.mail_render.as_ref().expect("checked");
+            rendered_body(rd, app.show_quoted)
+        }
         Some((id, Err(_))) if *id == m.id => column![
             para(&m.snippet),
             muted("Showing the preview; the full message could not be read."),
