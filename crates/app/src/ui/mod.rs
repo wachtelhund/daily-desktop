@@ -234,6 +234,8 @@ pub struct App {
     fixes: fix::Fixes,
     /// `agent_name` from the local agent config ("Your agent" when unset).
     agent_name: Option<String>,
+    /// No usable agent config: AI features show "Connect your agent".
+    agent_missing: bool,
     /// Requests for the agent outbox (dd-link drains this; tests read it).
     agent_out: Vec<fix::Outgoing>,
 
@@ -355,7 +357,16 @@ fn boot() -> (App, Task<Message>) {
     };
     // Spawns threads only; they idle until the first frame.
     let handles = runtime::start();
-    let app = App::new(snap, load_error, handles);
+    let mut app = App::new(snap, load_error, handles);
+    // Only the display name is kept; the webhook URL never reaches the UI.
+    let cfg = daily_agentlink::webhook::load_config(&daily_agentlink::setup::setup_dir())
+        .ok()
+        .flatten();
+    app.agent_missing = cfg.is_none();
+    app.agent_name = cfg
+        .and_then(|c| c.agent_name)
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty());
     startup::mark("boot done");
     (app, Task::none())
 }
@@ -401,6 +412,7 @@ impl App {
             gh_tab: github::Tab::default(),
             fixes: fix::Fixes::default(),
             agent_name: None,
+            agent_missing: false,
             agent_out: Vec::new(),
             query: String::new(),
             results: Vec::new(),

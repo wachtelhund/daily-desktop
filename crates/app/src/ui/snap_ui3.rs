@@ -339,6 +339,14 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             fix_app(false, None),
         ),
         (
+            "ai-panel-no-agent",
+            "AI panel before agent.json exists: Connect your agent",
+            with(base(), |a| {
+                a.agent_missing = true;
+                let _ = a.open_ai(None);
+            }),
+        ),
+        (
             "fix-proposal",
             "Fix: summary and three proposed actions",
             fix_app(false, Some(0)),

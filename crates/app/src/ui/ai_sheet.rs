@@ -331,6 +331,25 @@ impl Sheet {
     }
 }
 
+/// Shown while no agent is configured: requests wait in the outbox.
+pub fn connect_hint<'a>() -> Element<'a, Message> {
+    container(
+        column![
+            text("Connect your agent")
+                .size(size::BODY)
+                .font(theme::SANS_SEMIBOLD)
+                .color(color::ORANGE),
+            muted("Daily sends questions and fixes to your own agent over a signed webhook. Add ~/.daily/agent.json with your webhook_url; until then requests wait in the outbox.")
+                .size(size::SMALL),
+        ]
+        .spacing(space::XS),
+    )
+    .padding(space::LG)
+    .width(Length::Fill)
+    .style(theme::update_pill(color::ORANGE, false))
+    .into()
+}
+
 /// Map the agent's free-form action tag onto a chip.
 fn tag_kind(tag: &str) -> ActionKind {
     let t = tag.to_ascii_lowercase();
@@ -716,6 +735,9 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
         c = c.push(context_block(s));
     }
     c = c.push(prompt_block(s));
+    if app.agent_missing && s.mode == Mode::Plan {
+        c = c.push(connect_hint());
+    }
     if let Some(r) = result_block(app, s) {
         c = c.push(r);
     }
