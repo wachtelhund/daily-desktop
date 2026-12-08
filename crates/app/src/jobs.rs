@@ -108,11 +108,7 @@ pub fn ai_stream(
     (token, stream)
 }
 
-fn run_request(
-    req: AiRequest,
-    cancel: daily_ai::CancelToken,
-    send: &dyn Fn(AiEvent),
-) -> AiEvent {
+fn run_request(req: AiRequest, cancel: daily_ai::CancelToken, send: &dyn Fn(AiEvent)) -> AiEvent {
     let job = match req {
         AiRequest::Draft { mail, instructions } => {
             let body = mail_source()

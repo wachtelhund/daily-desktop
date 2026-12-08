@@ -130,7 +130,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         list = list.push(
             container(
                 column![
-                    text("No matches").size(size::BODY).font(theme::SANS_SEMIBOLD),
+                    text("No matches")
+                        .size(size::BODY)
+                        .font(theme::SANS_SEMIBOLD),
                     muted("Try fewer letters, a sender, a repo or a PR number."),
                 ]
                 .spacing(space::XS)

@@ -210,7 +210,7 @@ impl Sheet {
                     words
                 };
                 let mut mail = snap.mail.clone();
-                mail.sort_by(|a, b| b.received.cmp(&a.received));
+                mail.sort_by_key(|m| std::cmp::Reverse(m.received));
                 mail.truncate(CONTEXT_MAIL);
                 AiRequest::Fix {
                     task,
@@ -317,7 +317,12 @@ fn skeleton<'a>() -> Element<'a, Message> {
             .height(Length::Fixed(overlay::SKELETON_H))
             .style(theme::skeleton)
     };
-    let line = |w: f32| row![bar(w), iced::widget::space().width(Length::FillPortion(((1.0 - w) * 100.0) as u16))];
+    let line = |w: f32| {
+        row![
+            bar(w),
+            iced::widget::space().width(Length::FillPortion(((1.0 - w) * 100.0) as u16))
+        ]
+    };
     column![line(0.92), line(0.78), line(0.85), line(0.4)]
         .spacing(space::MD)
         .into()
@@ -367,7 +372,10 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     let mut c = Column::new().spacing(space::SM);
     if s.mail.is_some() {
         let mut modes = row![].spacing(space::SM);
-        for (m, label) in [(Mode::Draft, "Draft a reply"), (Mode::Plan, "Plan next steps")] {
+        for (m, label) in [
+            (Mode::Draft, "Draft a reply"),
+            (Mode::Plan, "Plan next steps"),
+        ] {
             modes = modes.push(
                 button(text(label).size(size::SMALL))
                     .padding([space::XS, space::MD])
@@ -410,7 +418,7 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
                 .on_press(Message::AiSuggest(i)),
         );
     }
-    c = c.push(iced::widget::Row::from(sugg).wrap());
+    c = c.push(sugg.wrap());
 
     let (label, msg) = match s.status {
         Status::Idle => (

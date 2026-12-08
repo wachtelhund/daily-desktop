@@ -7,6 +7,7 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
+mod ai_page;
 mod ai_sheet;
 mod bench;
 mod calendar;
@@ -19,7 +20,9 @@ mod github;
 mod keys;
 mod mail;
 mod overview;
+mod page;
 mod palette;
+mod shell;
 #[cfg(test)]
 mod snap;
 #[cfg(test)]
@@ -30,18 +33,17 @@ mod widgets;
 use crate::jobs;
 use crate::runtime::{self, Bus, Handles, SyncRequest};
 use crate::startup;
-use crate::theme::{self, color, size, space};
+use crate::theme::{self, space};
 use crate::vlist;
 use chrono::{DateTime, Local, NaiveDate};
 use daily_agentlink::UpdateAction;
 use daily_core::{ItemRef, Snapshot, SyncEvent};
 use daily_updater::UpdateState;
 use derived::{Derived, MailFilter, Target};
-use iced::widget::{Column, button, container, mouse_area, opaque, row, stack, text};
+use iced::widget::{container, mouse_area, opaque, stack};
 use iced::widget::{operation, text_editor};
-use iced::{Alignment, Element, Length, Subscription, Task, keyboard};
+use iced::{Element, Length, Subscription, Task, keyboard};
 use std::time::{Duration, Instant};
-use widgets::{mono, muted};
 
 /// How often the clock ticks (now line, relative times, day change).
 const CLOCK_TICK: Duration = Duration::from_secs(60);
@@ -52,17 +54,36 @@ pub enum Page {
     Mail,
     Calendar,
     Github,
+    Ai,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Overview, Page::Mail, Page::Calendar, Page::Github];
+    const ALL: [Page; 5] = [
+        Page::Overview,
+        Page::Mail,
+        Page::Calendar,
+        Page::Github,
+        Page::Ai,
+    ];
 
     fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Översikt",
-            Page::Mail => "Mejl",
-            Page::Calendar => "Kalender",
+            Page::Overview => "Overview",
+            Page::Mail => "Mail",
+            Page::Calendar => "Calendar",
             Page::Github => "GitHub",
+            Page::Ai => "AI",
+        }
+    }
+
+    /// Sidebar glyph.
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Overview => "◈",
+            Page::Mail => "✉",
+            Page::Calendar => "▦",
+            Page::Github => "⑂",
+            Page::Ai => "✦",
         }
     }
 
@@ -72,6 +93,7 @@ impl Page {
             Page::Mail => "g m",
             Page::Calendar => "g k",
             Page::Github => "g p",
+            Page::Ai => "g a",
         }
     }
 }
@@ -312,7 +334,7 @@ impl App {
             Page::Mail => self.resolve(&ItemRef::Mail(self.sel_mail.clone()?)),
             Page::Calendar => self.resolve(&ItemRef::Event(self.sel_event.clone()?)),
             Page::Github => self.resolve(self.sel_gh.as_ref()?),
-            Page::Overview => self
+            Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(MailFilter::Important)
                 .first()
@@ -386,7 +408,7 @@ impl App {
     /// `j` / `k` on the current page.
     fn step(&mut self, delta: i32) -> Task<Message> {
         let order: Vec<Sel> = match self.page {
-            Page::Mail | Page::Overview => self
+            Page::Mail | Page::Overview | Page::Ai => self
                 .derived
                 .mail_list(self.mail_filter)
                 .iter()
@@ -398,7 +420,7 @@ impl App {
         if order.is_empty() {
             return Task::none();
         }
-        if self.page == Page::Overview {
+        if matches!(self.page, Page::Overview | Page::Ai) {
             self.page = Page::Mail;
         }
         let cur = self
@@ -500,6 +522,7 @@ impl App {
                     Go::Mail => Page::Mail,
                     Go::Calendar => Page::Calendar,
                     Go::Github => Page::Github,
+                    Go::Ai => Page::Ai,
                 };
                 Task::none()
             }
@@ -991,7 +1014,7 @@ fn view(app: &App) -> Element<'_, Message> {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
         first_run::view(&app.first_run, &app.snap)
     } else {
-        shell(app)
+        shell::view(app)
     };
     let base = container(body)
         .width(Length::Fill)
@@ -1028,125 +1051,6 @@ fn view(app: &App) -> Element<'_, Message> {
         )
     ]
     .into()
-}
-
-fn shell(app: &App) -> Element<'_, Message> {
-    let mut nav = Column::new()
-        .spacing(space::XS)
-        .padding(space::MD)
-        .width(Length::Fixed(space::RAIL));
-    nav = nav.push(
-        container(
-            mono("DAILY")
-                .size(size::TITLE)
-                .font(theme::MONO_BOLD)
-                .color(color::CYAN),
-        )
-        .padding([space::SM, space::MD]),
-    );
-    for p in Page::ALL {
-        nav = nav.push(
-            button(
-                row![
-                    text(p.label()).size(size::BODY),
-                    iced::widget::space::horizontal(),
-                    mono(p.shortcut())
-                        .size(size::CAPTION)
-                        .color(color::TEXT_MUTED)
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([space::SM, space::MD])
-            .style(theme::nav_item(app.page == p))
-            .on_press(Message::Navigate(p)),
-        );
-    }
-    nav = nav.push(iced::widget::space().height(space::MD));
-    nav = nav.push(
-        button(
-            row![
-                text("Sök").size(size::SMALL),
-                iced::widget::space::horizontal(),
-                widgets::keys("⌘ K")
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([space::SM, space::MD])
-        .style(theme::button_ghost)
-        .on_press(Message::PaletteOpen),
-    );
-    nav = nav.push(
-        button(
-            row![
-                text("Kortkommandon").size(size::SMALL),
-                iced::widget::space::horizontal(),
-                widgets::keys("?")
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([space::SM, space::MD])
-        .style(theme::button_ghost)
-        .on_press(Message::HelpOpen),
-    );
-    nav = nav.push(iced::widget::space::vertical());
-    nav = nav.push(rail_footer(app));
-    let rail = container(nav).height(Length::Fill).style(theme::rail);
-
-    let content = match app.page {
-        Page::Overview => overview::view(app),
-        Page::Mail => mail::view(app),
-        Page::Calendar => calendar::view(app),
-        Page::Github => github::view(app),
-    };
-    row![
-        rail,
-        container(content).width(Length::Fill).height(Length::Fill)
-    ]
-    .into()
-}
-
-fn rail_footer(app: &App) -> Element<'_, Message> {
-    let mut col = Column::new().spacing(space::XS);
-    if let Some(n) = app.notice {
-        col = col.push(text(n).size(size::CAPTION).color(color::CYAN));
-    }
-    if let Some(e) = &app.load_error {
-        col = col.push(text(e).size(size::CAPTION).color(color::ORANGE));
-    }
-    for s in &app.snap.sources {
-        let (dot, c) = first_run::state_mark(&s.state);
-        col = col.push(
-            row![
-                mono(dot).size(size::CAPTION).color(c),
-                muted(s.kind.label_sv()),
-                iced::widget::space::horizontal(),
-                mono(s.item_count.to_string())
-                    .size(size::CAPTION)
-                    .color(color::TEXT_MUTED)
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center),
-        );
-        if s.state.needs_action() {
-            col = col.push(
-                text(s.state.describe_sv())
-                    .size(size::CAPTION)
-                    .color(color::ORANGE),
-            );
-        }
-    }
-    if let Some(ind) = update_pill::view(&app.update) {
-        col = col.push(ind);
-    }
-    col = col.push(
-        mono(format!("v{}", daily_updater::CURRENT_VERSION))
-            .size(size::CAPTION)
-            .color(color::TEXT_MUTED),
-    );
-    col.into()
 }
 
 #[cfg(test)]
@@ -1189,7 +1093,7 @@ mod tests {
         let mut a = app();
         let _ = a.update(Message::PaletteOpen);
         assert!(matches!(a.modal, Some(Modal::Palette)));
-        let _ = a.update(Message::PaletteQuery("kalender".into()));
+        let _ = a.update(Message::PaletteQuery("calendar".into()));
         let _ = a.update(Message::PaletteSubmit);
         assert!(a.modal.is_none());
         assert_eq!(a.page, Page::Calendar);
@@ -1283,7 +1187,10 @@ mod tests {
         assert_eq!(a.page, page);
         assert!(matches!(a.modal, Some(Modal::Ai(_))));
         // A stale event from an older run is ignored.
-        let _ = a.update(Message::AiEvent(seq - 1, jobs::AiEvent::Failed("old".into())));
+        let _ = a.update(Message::AiEvent(
+            seq - 1,
+            jobs::AiEvent::Failed("old".into()),
+        ));
         let Some(Modal::Ai(sheet)) = &a.modal else {
             panic!()
         };

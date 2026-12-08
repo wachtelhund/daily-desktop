@@ -30,7 +30,14 @@ fn look(s: &UpdateState) -> Option<Look> {
     };
     Some(match s {
         UpdateState::Idle | UpdateState::UpToDate { .. } => return None,
-        UpdateState::Checking => l(color::VIOLET, false, "Checking for updates", None, None, false),
+        UpdateState::Checking => l(
+            color::VIOLET,
+            false,
+            "Checking for updates",
+            None,
+            None,
+            false,
+        ),
         UpdateState::Available { version } => l(
             color::CYAN,
             false,
@@ -96,9 +103,12 @@ pub fn view<'a>(s: &UpdateState) -> Option<Element<'a, Message>> {
         .width(Length::Fixed(layout::DOT))
         .height(Length::Fixed(layout::DOT))
         .style(theme::status_dot(lk.c, true, lk.glow));
-    let mut head = row![dot, text(lk.title).size(size::SMALL).font(theme::SANS_SEMIBOLD)]
-        .spacing(space::SM)
-        .align_y(Alignment::Center);
+    let mut head = row![
+        dot,
+        text(lk.title).size(size::SMALL).font(theme::SANS_SEMIBOLD)
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
     if let Some(v) = lk.version {
         head = head.push(iced::widget::space::horizontal());
         head = head.push(mono(v).size(size::CAPTION).font(theme::MONO_BOLD));

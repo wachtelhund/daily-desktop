@@ -484,7 +484,16 @@ fn detail(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
-fn header(app: &App) -> Element<'_, Message> {
+/// Shell header: title, subtitle and the stat row on the right.
+pub fn header(app: &App) -> Option<super::page::Header<'_>> {
+    Some(super::page::Header {
+        title: "GitHub",
+        subtitle: "Pull requests and issues".into(),
+        actions: Some(stats(app)),
+    })
+}
+
+fn stats(app: &App) -> Element<'_, Message> {
     let d = &app.derived;
     let failing = app
         .snap
@@ -516,14 +525,6 @@ fn header(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
     };
     row![
-        column![
-            small_caps("PULL REQUESTS AND ISSUES"),
-            text("GitHub")
-                .size(overlay::PAGE_TITLE)
-                .font(theme::SANS_BOLD),
-        ]
-        .spacing(space::XS),
-        iced::widget::space::horizontal(),
         stat(d.prs_review.len(), "to review", color::MAGENTA),
         stat(
             failing,
@@ -568,14 +569,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .style(theme::inset),
         );
     }
-    container(
-        column![header(app), tabs(app), body]
-            .spacing(space::XL)
-            .height(Length::Fill),
-    )
-    .padding(space::XXL)
-    .height(Length::Fill)
-    .into()
+    column![tabs(app), body]
+        .spacing(space::XL)
+        .height(Length::Fill)
+        .into()
 }
 
 #[cfg(test)]

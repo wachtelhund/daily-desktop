@@ -135,11 +135,11 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                 let _ = a.open_ai(Some(Sel::Mail(0)));
                 let _ = a.update(Message::AiSubmit);
                 let seq = a.ai_seq;
-                let cut = DRAFT.char_indices().nth(190).map_or(DRAFT.len(), |(i, _)| i);
-                let _ = a.update(Message::AiEvent(
-                    seq,
-                    AiEvent::Partial(DRAFT[..cut].into()),
-                ));
+                let cut = DRAFT
+                    .char_indices()
+                    .nth(190)
+                    .map_or(DRAFT.len(), |(i, _)| i);
+                let _ = a.update(Message::AiEvent(seq, AiEvent::Partial(DRAFT[..cut].into())));
             }),
         ),
         (

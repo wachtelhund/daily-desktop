@@ -34,7 +34,7 @@ pub fn mail_time(t: DateTime<Local>, now: DateTime<Local>) -> String {
 pub fn ago(t: DateTime<Local>, now: DateTime<Local>) -> String {
     let m = (now - t).num_minutes();
     match m {
-        ..=0 => "now".to_owned(),
+        ..=0 => "just now".to_owned(),
         1..=59 => format!("{m}m ago"),
         60..=1439 => format!("{}h ago", m / 60),
         1440..=2879 => "yesterday".to_owned(),
@@ -111,6 +111,7 @@ pub struct GhRow {
 
 #[derive(Default)]
 pub struct Kpis {
+    pub unread: usize,
     pub meetings: usize,
     pub to_answer: usize,
     pub reviews: usize,
@@ -459,6 +460,7 @@ impl Derived {
         let prs_authored = by_role(PrRole::Authored);
 
         let kpi = Kpis {
+            unread: snap.mail.iter().filter(|m| m.unread).count(),
             meetings: today_events
                 .iter()
                 .filter(|&&i| !snap.events[i as usize].all_day)
@@ -731,7 +733,7 @@ mod tests {
         assert!(empty.len() >= Page::ALL.len() + 2);
         let hits = d.search("avtal");
         assert_eq!(d.palette[hits[0] as usize].target, Target::Mail(0));
-        let hits = d.search("kal");
+        let hits = d.search("cal");
         assert_eq!(
             d.palette[hits[0] as usize].target,
             Target::Page(Page::Calendar),

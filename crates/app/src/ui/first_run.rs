@@ -125,18 +125,6 @@ impl State {
     }
 }
 
-/// Dot and colour for a source state (rail footer, first-run checklist).
-pub fn state_mark(s: &SourceState) -> (&'static str, iced::Color) {
-    match s {
-        SourceState::Ok => ("●", color::CYAN),
-        SourceState::Syncing => ("◌", color::VIOLET),
-        SourceState::Off => ("○", color::TEXT_MUTED),
-        SourceState::PermissionNeeded { .. }
-        | SourceState::SetupNeeded { .. }
-        | SourceState::Error { .. } => ("●", color::ORANGE),
-    }
-}
-
 /// How a source looks in the first-run checklist.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mark {
