@@ -59,6 +59,8 @@ pub enum Request {
     IngestArc { batch: Value },
     /// The agent's results for requests Daily sent over the webhook (schema `v1`).
     IngestAgent { batch: Value },
+    /// What is going on: matters abstracted by the agent (schema `v1`).
+    IngestMatters { batch: Value },
     /// Agent webhook config, secret presence and outbox counts (never the URL or secret).
     AgentStatus,
 }
@@ -168,10 +170,26 @@ fn ingest_arc_params() -> Value {
     })
 }
 
+fn ingest_matters_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 matters: {schema:\"v1\", source?: \"agent\", mode?: merge|replace, generated_at?, items: [{id, title, status, state: active|waiting|blocked|done, priority (1 = most important), phase?, progress? (0..1), blocking?, waiting_on?, next_steps?: [{id, text, done, do_it?}], do_it?: {label, preview}, due?, updated_at, sources?: [{type: mail|thread|pr|issue|arc|event|discord|doc|other, ref, label, url?}], tags?}], deleted?: [id]}",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source": { "type": "string" },
+            "mode": { "enum": ["merge", "replace"] },
+            "generated_at": { "type": "string" },
+            "items": { "type": "array", "items": { "type": "object" } },
+            "deleted": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["schema", "items"]
+    })
+}
+
 fn ingest_agent_params() -> Value {
     json!({
         "type": "object",
-        "description": "Schema v1 agent results: {schema:\"v1\", source?: \"agent\", items: [{request_id, kind, status: pending|running|done|failed|ok|error, summary?, draft?, error?, link?, actions?: [{title, detail, tag}], proposal?: {summary, actions: [{action_id, type, title, preview, editable_text?, to?, target?, status, link?, error?}]}}]}",
+        "description": "Schema v1 agent results: {schema:\"v1\", source?: \"agent\", items: [{request_id, kind, status: pending|running|needs_you|done|failed|ok|error, matter_id?, summary?, draft?, error?, link?, actions?: [{title, detail, tag}], proposal?: {summary, actions: [{action_id, type, title, preview, editable_text?, to?, target?, status, link?, error?}]}}]}",
         "properties": {
             "schema": { "const": "v1" },
             "source": { "const": "agent" },
@@ -294,6 +312,14 @@ pub const METHODS: &[Method] = &[
         wrap: Some("batch"),
         description: "Report results for requests Daily sent to the agent's webhook (draft_reply, ask, fix/act proposals and action status, including mail sending/sent). Upserts by request_id and action_id; absent fields keep their value.",
         params_schema: ingest_agent_params,
+    },
+    Method {
+        name: "ingest.matters",
+        cmd: "ingest_matters",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Push what is going on: matters abstracted from your research (title, one-line status, state, priority, next steps for the user, Do it for me, source references). Daily's home shows these instead of raw mails or issues. replace = the whole set.",
+        params_schema: ingest_matters_params,
     },
     Method {
         name: "agent.status",
@@ -425,6 +451,7 @@ impl Request {
             Request::IngestCalendar { .. } => "ingest.calendar",
             Request::IngestArc { .. } => "ingest.arc",
             Request::IngestAgent { .. } => "ingest.agent",
+            Request::IngestMatters { .. } => "ingest.matters",
             Request::AgentStatus => "agent.status",
         }
     }
@@ -563,6 +590,7 @@ mod tests {
             (json!({"schema": "v1"}), "ingest.calendar"),
             (json!({"schema": "v1"}), "ingest.arc"),
             (json!({"schema": "v1"}), "ingest.agent"),
+            (json!({"schema": "v1"}), "ingest.matters"),
             (json!({}), "agent.status"),
             (json!({}), "update.status"),
             (json!({}), "update.check"),
