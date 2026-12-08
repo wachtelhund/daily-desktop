@@ -84,9 +84,10 @@ struct AiTask {
 /// Do agent-pushed matters exist? Checked once per run, on the sync thread.
 type MattersProbe = Box<dyn Fn(&Store) -> bool + Send>;
 
-/// The one wiring point to the matters store (owned by daily-link).
-fn matters_present(_store: &Store) -> bool {
-    false
+/// Any agent-pushed matter in the store (done ones included: while the agent
+/// keeps a matter list, it owns the home view). Errors count as "none".
+fn matters_present(store: &Store) -> bool {
+    store.count(Collection::Matters).is_ok_and(|n| n > 0)
 }
 
 pub fn task(fixtures: bool, changes: Option<&Changes>) -> Box<dyn SyncTask> {
@@ -278,6 +279,8 @@ impl SyncTask for AiTask {
                             | Collection::Events
                             | Collection::PullRequests
                             | Collection::Issues
+                            // Matters pushed or cleared: re-check whether a local brief is wanted.
+                            | Collection::Matters
                     )
                 {
                     self.input_dirty = true;
@@ -533,6 +536,24 @@ mod tests {
         t.input_dirty = true;
         run_once(&mut t, &mut store, &events).unwrap();
         assert!(store.brief().unwrap().is_some());
+    }
+
+    /// The real probe reads the matters collection.
+    #[test]
+    fn probe_reads_the_matters_store() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert!(!matters_present(&store));
+        let m: daily_core::matters::Matter = serde_json::from_value(serde_json::json!({
+            "id": "m-test",
+            "title": "Fabricated matter",
+            "status": "Waiting on a reply",
+            "state": "waiting",
+            "priority": 1,
+            "updated_at": "2026-12-08T08:00:00Z"
+        }))
+        .unwrap();
+        store.upsert(&[m]).unwrap();
+        assert!(matters_present(&store));
     }
 
     /// A brief already being written when matters arrive is thrown away.
