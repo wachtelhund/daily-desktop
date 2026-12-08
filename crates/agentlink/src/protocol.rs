@@ -1,0 +1,493 @@
+//! Wire protocol: [`Request`] / [`Response`], plus the JSON-RPC 2.0 method names that map onto them.
+//!
+//! Two framings share one socket, one JSON object per line:
+//!
+//! - **Command form** (what the `daily` CLI sends): `{"cmd":"set_source","source":"github","enabled":true}`
+//!   answered with `{"ok":true,"data":…}` or `{"ok":false,"error":"…"}`.
+//! - **JSON-RPC 2.0** (for agents that speak it):
+//!   `{"jsonrpc":"2.0","id":1,"method":"sources.configure","params":{"source":"github"}}`
+//!   answered with `{"jsonrpc":"2.0","id":1,"result":…}` or `{"jsonrpc":"2.0","id":1,"error":{…}}`.
+//!
+//! Both decode to the same [`Request`], so the app handles one enum.
+
+use daily_core::{Permission, SourceKind};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Requests the `daily` CLI, an MCP client or an agent speaking JSON directly can send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Request {
+    /// App + sources + permissions + update status, with the next setup steps.
+    Status,
+    /// List sources with their state.
+    Sources,
+    /// Enable/disable a source (the agent does this during setup).
+    SetSource {
+        source: SourceKind,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+    /// Check that a source can work right now (tool signed in, permission granted, store present).
+    /// Reads nothing but metadata and exit codes; never prints source content.
+    TestSource { source: SourceKind },
+    /// Report the macOS privacy permissions Daily needs and whether they are granted.
+    Permissions,
+    /// Bring up the macOS prompt or the System Settings pane for one permission.
+    /// The user still has to click; TCC is never bypassed.
+    RequestPermission { permission: Permission },
+    /// Sync one source now, or all when `source` is `None`.
+    Sync {
+        #[serde(default)]
+        source: Option<SourceKind>,
+    },
+    /// The agent finished setup: leave the first-run screen.
+    SetupComplete,
+    /// Self-update control (`daily update check|install|status|rollback`).
+    Update { action: UpdateAction },
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateAction {
+    Check,
+    Install,
+    Status,
+    Rollback,
+}
+
+/// One JSON-RPC method, with a short description (shared by `daily mcp` and SETUP.md).
+#[derive(Debug, Clone, Copy)]
+pub struct Method {
+    /// JSON-RPC method name, e.g. `sources.configure`.
+    pub name: &'static str,
+    /// The `cmd` tag it maps to.
+    cmd: &'static str,
+    /// Fixed params merged in (used for `update.*`).
+    fixed: Option<(&'static str, &'static str)>,
+    pub description: &'static str,
+    /// JSON schema of the params object.
+    pub params_schema: fn() -> Value,
+}
+
+fn no_params() -> Value {
+    json!({ "type": "object", "properties": {}, "additionalProperties": false })
+}
+
+fn source_param() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "source": { "type": "string", "enum": ["mail", "calendar", "github", "ai"] } },
+        "required": ["source"],
+        "additionalProperties": false
+    })
+}
+
+fn configure_params() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "source": { "type": "string", "enum": ["mail", "calendar", "github", "ai"] },
+            "enabled": { "type": "boolean", "default": true }
+        },
+        "required": ["source"],
+        "additionalProperties": false
+    })
+}
+
+fn optional_source() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "source": { "type": "string", "enum": ["mail", "calendar", "github", "ai"] } },
+        "additionalProperties": false
+    })
+}
+
+fn permission_param() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "permission": { "type": "string", "enum": ["calendar", "full_disk_access", "automation"] } },
+        "required": ["permission"],
+        "additionalProperties": false
+    })
+}
+
+/// Every JSON-RPC method the control socket (and `daily mcp`) accepts.
+pub const METHODS: &[Method] = &[
+    Method {
+        name: "status",
+        cmd: "status",
+        fixed: None,
+        description: "Daily's version, whether setup is complete, each source's state, the macOS permissions, and the next setup steps. `ready` is true when every source is green.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "sources.list",
+        cmd: "sources",
+        fixed: None,
+        description: "List the sources (mail, calendar, github, ai) with enabled flag, state, last sync and item count.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "sources.configure",
+        cmd: "set_source",
+        fixed: None,
+        description: "Enable (default) or disable one source. Enabling queues a sync of that source.",
+        params_schema: configure_params,
+    },
+    Method {
+        name: "sources.test",
+        cmd: "test_source",
+        fixed: None,
+        description: "Check that one source can work now: gh signed in, claude CLI present, Mail store readable (Full Disk Access), Calendar access. Returns ok plus a short detail; never returns mail or calendar content.",
+        params_schema: source_param,
+    },
+    Method {
+        name: "permissions.check",
+        cmd: "permissions",
+        fixed: None,
+        description: "Which macOS privacy permissions Daily needs (Calendar, Full Disk Access, Automation), which binary must hold each, and whether it is granted.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "permissions.request",
+        cmd: "request_permission",
+        fixed: None,
+        description: "Show the macOS prompt or open the right System Settings pane for one permission. The user must click Allow / toggle it themselves; ask them to.",
+        params_schema: permission_param,
+    },
+    Method {
+        name: "sync.now",
+        cmd: "sync",
+        fixed: None,
+        description: "Sync all enabled sources now, or only `source`.",
+        params_schema: optional_source,
+    },
+    Method {
+        name: "setup.complete",
+        cmd: "setup_complete",
+        fixed: None,
+        description: "Finish setup: the app leaves the first-run screen and shows the overview.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "update.status",
+        cmd: "update",
+        fixed: Some(("action", "status")),
+        description: "Self-update state.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "update.check",
+        cmd: "update",
+        fixed: Some(("action", "check")),
+        description: "Check for a newer Daily release.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "update.install",
+        cmd: "update",
+        fixed: Some(("action", "install")),
+        description: "Install the newer release (the app restarts).",
+        params_schema: no_params,
+    },
+    Method {
+        name: "update.rollback",
+        cmd: "update",
+        fixed: Some(("action", "rollback")),
+        description: "Restore the previous Daily version.",
+        params_schema: no_params,
+    },
+];
+
+/// Look up a JSON-RPC method by name.
+pub fn method(name: &str) -> Option<&'static Method> {
+    METHODS.iter().find(|m| m.name == name)
+}
+
+/// JSON-RPC error codes (subset of the spec).
+pub mod code {
+    pub const PARSE_ERROR: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    /// The app handled the request and reported a failure.
+    pub const APP_ERROR: i64 = -32000;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl RpcError {
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl Request {
+    /// Decode a JSON-RPC method + params into a [`Request`].
+    pub fn from_rpc(method_name: &str, params: Option<&Value>) -> Result<Self, RpcError> {
+        let m = method(method_name).ok_or_else(|| {
+            RpcError::new(
+                code::METHOD_NOT_FOUND,
+                format!("unknown method: {method_name}"),
+            )
+        })?;
+        let mut obj = match params {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(o)) => o.clone(),
+            Some(_) => {
+                return Err(RpcError::new(
+                    code::INVALID_PARAMS,
+                    "params must be an object",
+                ));
+            }
+        };
+        if obj.contains_key("cmd") {
+            return Err(RpcError::new(code::INVALID_PARAMS, "unexpected param: cmd"));
+        }
+        obj.insert("cmd".into(), Value::String(m.cmd.into()));
+        if let Some((k, v)) = m.fixed {
+            obj.insert(k.into(), Value::String(v.into()));
+        }
+        serde_json::from_value(Value::Object(obj))
+            .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("{method_name}: {e}")))
+    }
+
+    /// The JSON-RPC method name for this request.
+    pub fn method_name(&self) -> &'static str {
+        match self {
+            Request::Status => "status",
+            Request::Sources => "sources.list",
+            Request::SetSource { .. } => "sources.configure",
+            Request::TestSource { .. } => "sources.test",
+            Request::Permissions => "permissions.check",
+            Request::RequestPermission { .. } => "permissions.request",
+            Request::Sync { .. } => "sync.now",
+            Request::SetupComplete => "setup.complete",
+            Request::Update { action } => match action {
+                UpdateAction::Check => "update.check",
+                UpdateAction::Install => "update.install",
+                UpdateAction::Status => "update.status",
+                UpdateAction::Rollback => "update.rollback",
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Response {
+    pub fn ok(data: Value) -> Self {
+        Self {
+            ok: true,
+            data,
+            error: None,
+        }
+    }
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            data: Value::Null,
+            error: Some(msg.into()),
+        }
+    }
+}
+
+/// Handle one line from the socket (either framing). Returns the reply line, or `None` for a
+/// JSON-RPC notification (no `id`), which gets no reply.
+pub fn handle_line(line: &str, handle: &dyn Fn(Request) -> Response) -> Option<Value> {
+    let v: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => return Some(json!(Response::err(format!("bad request: {e}")))),
+    };
+    if v.get("jsonrpc").is_none() {
+        let resp = match serde_json::from_value::<Request>(v) {
+            Ok(req) => handle(req),
+            Err(e) => Response::err(format!("bad request: {e}")),
+        };
+        return Some(json!(resp));
+    }
+    let id = v.get("id").cloned();
+    let result = rpc_dispatch(&v, handle);
+    let id = id?;
+    Some(match result {
+        Ok(data) => json!({ "jsonrpc": "2.0", "id": id, "result": data }),
+        Err(e) => {
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": e.code, "message": e.message } })
+        }
+    })
+}
+
+fn rpc_dispatch(v: &Value, handle: &dyn Fn(Request) -> Response) -> Result<Value, RpcError> {
+    if v.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(RpcError::new(
+            code::INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"",
+        ));
+    }
+    let name = v
+        .get("method")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::new(code::INVALID_REQUEST, "missing method"))?;
+    let req = Request::from_rpc(name, v.get("params"))?;
+    let resp = handle(req);
+    if resp.ok {
+        Ok(resp.data)
+    } else {
+        Err(RpcError::new(
+            code::APP_ERROR,
+            resp.error.unwrap_or_else(|| "failed".into()),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn echo(req: Request) -> Response {
+        match req {
+            Request::Sources => Response::err("boom"),
+            other => Response::ok(json!({ "method": other.method_name() })),
+        }
+    }
+
+    #[test]
+    fn command_json_shape() {
+        let j = serde_json::to_string(&Request::SetSource {
+            source: SourceKind::Github,
+            enabled: true,
+        })
+        .unwrap();
+        assert_eq!(
+            j,
+            r#"{"cmd":"set_source","source":"github","enabled":true}"#
+        );
+        let r: Request = serde_json::from_str(r#"{"cmd":"update","action":"rollback"}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::Update {
+                action: UpdateAction::Rollback
+            }
+        );
+        let r: Request = serde_json::from_str(r#"{"cmd":"sync"}"#).unwrap();
+        assert_eq!(r, Request::Sync { source: None });
+        let r: Request =
+            serde_json::from_str(r#"{"cmd":"request_permission","permission":"full_disk_access"}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::RequestPermission {
+                permission: Permission::FullDiskAccess
+            }
+        );
+    }
+
+    #[test]
+    fn every_method_roundtrips() {
+        let samples = [
+            (json!({}), "status"),
+            (json!({}), "sources.list"),
+            (json!({"source": "mail"}), "sources.configure"),
+            (json!({"source": "ai"}), "sources.test"),
+            (json!({}), "permissions.check"),
+            (json!({"permission": "calendar"}), "permissions.request"),
+            (json!({}), "sync.now"),
+            (json!({}), "setup.complete"),
+            (json!({}), "update.status"),
+            (json!({}), "update.check"),
+            (json!({}), "update.install"),
+            (json!({}), "update.rollback"),
+        ];
+        assert_eq!(samples.len(), METHODS.len());
+        for (params, name) in samples {
+            let req = Request::from_rpc(name, Some(&params)).unwrap();
+            assert_eq!(req.method_name(), name);
+        }
+    }
+
+    #[test]
+    fn configure_defaults_to_enabled() {
+        let r = Request::from_rpc("sources.configure", Some(&json!({"source": "github"}))).unwrap();
+        assert_eq!(
+            r,
+            Request::SetSource {
+                source: SourceKind::Github,
+                enabled: true
+            }
+        );
+        let r = Request::from_rpc(
+            "sources.configure",
+            Some(&json!({"source": "github", "enabled": false})),
+        )
+        .unwrap();
+        assert!(matches!(r, Request::SetSource { enabled: false, .. }));
+    }
+
+    #[test]
+    fn rpc_errors() {
+        let e = Request::from_rpc("nope", None).unwrap_err();
+        assert_eq!(e.code, code::METHOD_NOT_FOUND);
+        let e = Request::from_rpc("sources.test", Some(&json!({}))).unwrap_err();
+        assert_eq!(e.code, code::INVALID_PARAMS);
+        let e = Request::from_rpc("sources.test", Some(&json!({"source": "fax"}))).unwrap_err();
+        assert_eq!(e.code, code::INVALID_PARAMS);
+        let e = Request::from_rpc("status", Some(&json!([1]))).unwrap_err();
+        assert_eq!(e.code, code::INVALID_PARAMS);
+        let e = Request::from_rpc("status", Some(&json!({"cmd": "sync"}))).unwrap_err();
+        assert_eq!(e.code, code::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn handle_line_both_framings() {
+        let r = handle_line(r#"{"cmd":"status"}"#, &echo).unwrap();
+        assert_eq!(r, json!({"ok": true, "data": {"method": "status"}}));
+
+        let r = handle_line(
+            r#"{"jsonrpc":"2.0","id":7,"method":"sync.now","params":{"source":"github"}}"#,
+            &echo,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"method": "sync.now"}})
+        );
+
+        let r = handle_line(
+            r#"{"jsonrpc":"2.0","id":"a","method":"sources.list"}"#,
+            &echo,
+        )
+        .unwrap();
+        assert_eq!(r["error"]["code"], code::APP_ERROR);
+        assert_eq!(r["error"]["message"], "boom");
+
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"x"}"#, &echo).unwrap();
+        assert_eq!(r["error"]["code"], code::METHOD_NOT_FOUND);
+
+        // Notification: handled, no reply.
+        assert!(handle_line(r#"{"jsonrpc":"2.0","method":"status"}"#, &echo).is_none());
+
+        let r = handle_line("not json", &echo).unwrap();
+        assert_eq!(r["ok"], false);
+        let r = handle_line(r#"{"cmd":"fly"}"#, &echo).unwrap();
+        assert_eq!(r["ok"], false);
+    }
+}
