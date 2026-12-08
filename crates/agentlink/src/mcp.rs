@@ -156,9 +156,9 @@ mod tests {
 
     fn dispatch(req: Request) -> Response {
         match req {
-            Request::SetSource { source, enabled } => {
-                Response::ok(json!({ "kind": source, "enabled": enabled }))
-            }
+            Request::SetSource {
+                source, enabled, ..
+            } => Response::ok(json!({ "kind": source, "enabled": enabled })),
             Request::Status => Response::ok(json!({ "ready": false })),
             _ => Response::err("not here"),
         }

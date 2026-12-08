@@ -181,7 +181,7 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
             };
             json!({
                 "id": k.as_str(),
-                "label": k.label_sv(),
+                "label": k.label(),
                 "permissions": needs,
                 "check": check,
                 "enable": format!("{cli} sources enable {k}"),

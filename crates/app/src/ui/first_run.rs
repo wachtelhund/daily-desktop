@@ -157,12 +157,12 @@ fn setup_checklist(snap: &Snapshot) -> Element<'_, Message> {
         let detail = if state == SourceState::Off {
             "waiting".to_owned()
         } else {
-            state.describe_en()
+            state.describe()
         };
         col = col.push(
             row![
                 mono(dot).size(size::SMALL).color(c),
-                text(kind.label_en())
+                text(kind.label())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
                 text(detail)

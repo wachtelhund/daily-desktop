@@ -1,0 +1,368 @@
+//! Data providers for mail and calendar: which backend feeds a source, chosen per source and
+//! kept in the cache (`provider.<source>`).
+//!
+//! - `agent-bridge` (default): the user's agent pushes data (`daily ingest`, `ingest.*`). The
+//!   app never polls anything; the sync task only checks freshness. Bodies and the extra v1
+//!   fields live in the kv table next to the items.
+//! - `macos-local` (opt-in): the Mac's Mail store / EventKit, polled by the existing tasks.
+//!
+//! Demo mode (`DAILY_FIXTURES=1`) always uses the fixture sources.
+
+use crate::runtime::sync::{Ctx, SyncTask};
+use chrono::{DateTime, Utc};
+use daily_core::{
+    CalendarEvent, CalendarProvider, CalendarSource, Error, MailItem, MailProvider, MailSource,
+    ProviderId, Result, SourceKind, Window,
+};
+use daily_store::{Collection, Store};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// A pushed source counts as stale after this long without a push (`DAILY_STALE_HOURS`).
+pub const STALE_AFTER_HOURS: i64 = 6;
+
+pub fn stale_after() -> chrono::Duration {
+    let h = std::env::var("DAILY_STALE_HOURS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|h| *h > 0)
+        .unwrap_or(STALE_AFTER_HOURS);
+    chrono::Duration::hours(h)
+}
+
+fn provider_key(kind: SourceKind) -> String {
+    format!("provider.{kind}")
+}
+
+pub fn body_key(id: &str) -> String {
+    format!("bridge.body.mail.{id}")
+}
+
+pub fn meta_key(c: Collection, id: &str) -> String {
+    format!("bridge.meta.{}.{id}", c.as_str())
+}
+
+fn stats_key(kind: SourceKind) -> String {
+    format!("bridge.stats.{kind}")
+}
+
+/// The provider a source uses now (`None` for sources without a choice: github, ai).
+pub fn provider_for(store: &Store, kind: SourceKind) -> Result<Option<ProviderId>> {
+    let Some(default) = ProviderId::default_for(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        store
+            .get_kv(&provider_key(kind))?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default),
+    ))
+}
+
+/// Choose a provider. Returns whether it changed; on a change the source's cached items and
+/// push statistics are cleared so two providers' data never mix.
+pub fn set_provider(store: &mut Store, kind: SourceKind, p: ProviderId) -> Result<bool> {
+    if !ProviderId::available_for(kind).contains(&p) {
+        return Err(Error::Parse(format!("{kind} has no provider {p}")));
+    }
+    if provider_for(store, kind)? == Some(p) {
+        store.set_kv(&provider_key(kind), p.as_str())?;
+        return Ok(false);
+    }
+    store.set_kv(&provider_key(kind), p.as_str())?;
+    store.delete_kv_many(&[stats_key(kind)])?;
+    match kind {
+        SourceKind::Mail => store.replace::<MailItem>(&[])?,
+        SourceKind::Calendar => store.replace::<CalendarEvent>(&[])?,
+        SourceKind::Github | SourceKind::Ai => {}
+    }
+    Ok(true)
+}
+
+/// What the last pushes did, kept per source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestStats {
+    pub last_ingest: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub batches: u64,
+    pub last_received: usize,
+    pub last_new: usize,
+    pub last_deleted: usize,
+    pub total: usize,
+}
+
+pub fn stats(store: &Store, kind: SourceKind) -> Option<IngestStats> {
+    store
+        .get_kv(&stats_key(kind))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+}
+
+pub fn put_stats(store: &Store, kind: SourceKind, s: &IngestStats) -> Result<()> {
+    store.set_kv(&stats_key(kind), &serde_json::to_string(s)?)
+}
+
+/// Freshness of a pushed source: the item count, or `SetupNeeded` telling the agent what to do.
+pub fn bridge_check(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Result<u32> {
+    let what = if kind == SourceKind::Mail {
+        "mail"
+    } else {
+        "calendar"
+    };
+    let Some(s) = stats(store, kind) else {
+        return Err(Error::SetupNeeded {
+            tool: ProviderId::AgentBridge.as_str().into(),
+            hint: format!(
+                "waiting for the agent's first push: fetch {what} with your own connection and run `daily ingest {what} --json <file>` (see ~/.daily/SETUP.md)"
+            ),
+        });
+    };
+    let age = now - s.last_ingest;
+    if age > stale_after() {
+        return Err(Error::SetupNeeded {
+            tool: ProviderId::AgentBridge.as_str().into(),
+            hint: format!(
+                "stale: no {what} pushed for {} h; push fresh data with `daily ingest {what}`",
+                age.num_hours()
+            ),
+        });
+    }
+    Ok(s.total as u32)
+}
+
+/// Provider details for `daily status`.
+pub fn info_json(store: &Store, kind: SourceKind, now: DateTime<Utc>) -> Value {
+    let Ok(Some(p)) = provider_for(store, kind) else {
+        return Value::Null;
+    };
+    let available: Vec<&str> = ProviderId::available_for(kind)
+        .iter()
+        .map(|p| p.as_str())
+        .collect();
+    if !p.is_push() {
+        return json!({ "provider": p, "available": available });
+    }
+    match stats(store, kind) {
+        None => {
+            json!({ "provider": p, "available": available, "last_ingest": null, "stale": false })
+        }
+        Some(s) => json!({
+            "provider": p,
+            "available": available,
+            "last_ingest": s.last_ingest,
+            "age_minutes": (now - s.last_ingest).num_minutes(),
+            "stale": now - s.last_ingest > stale_after(),
+            "stale_after_hours": stale_after().num_hours(),
+            "source": s.source,
+            "batches": s.batches,
+            "last_batch": { "received": s.last_received, "new": s.last_new, "deleted": s.last_deleted },
+            "items": s.total,
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// agent-bridge providers (serve what was pushed)
+// ---------------------------------------------------------------------------
+
+fn open_store() -> Result<Store> {
+    Store::open(&daily_store::default_path())
+}
+
+/// Mail pushed by the agent, read from the cache.
+pub struct BridgeMail;
+
+impl MailSource for BridgeMail {
+    fn recent(&self, limit: usize) -> Result<Vec<MailItem>> {
+        open_store()?.mail_page(None, limit)
+    }
+
+    fn body(&self, id: &str) -> Result<String> {
+        open_store()?
+            .get_kv(&body_key(id))?
+            .ok_or_else(|| Error::Parse(format!("no body was pushed for mail {id}")))
+    }
+}
+
+impl MailProvider for BridgeMail {
+    fn provider(&self) -> ProviderId {
+        ProviderId::AgentBridge
+    }
+}
+
+/// Events pushed by the agent, read from the cache.
+#[expect(
+    dead_code,
+    reason = "the CalendarProvider for agent-bridge; the UI still reads events from the snapshot"
+)]
+pub struct BridgeCalendar;
+
+impl CalendarSource for BridgeCalendar {
+    fn events(&self, window: Window) -> Result<Vec<CalendarEvent>> {
+        open_store()?.events_between(window, usize::MAX)
+    }
+}
+
+impl CalendarProvider for BridgeCalendar {
+    fn provider(&self) -> ProviderId {
+        ProviderId::AgentBridge
+    }
+}
+
+/// The mail provider for one-shot jobs (reading pane, AI drafts).
+pub fn mail_source(fixtures: bool) -> Box<dyn MailProvider> {
+    struct Fixture;
+    impl MailSource for Fixture {
+        fn recent(&self, limit: usize) -> Result<Vec<MailItem>> {
+            daily_mail::FixtureMail.recent(limit)
+        }
+        fn body(&self, id: &str) -> Result<String> {
+            daily_mail::FixtureMail.body(id)
+        }
+    }
+    impl MailProvider for Fixture {
+        fn provider(&self) -> ProviderId {
+            ProviderId::AgentBridge
+        }
+    }
+    if fixtures {
+        return Box::new(Fixture);
+    }
+    let p = open_store()
+        .and_then(|s| provider_for(&s, SourceKind::Mail))
+        .ok()
+        .flatten();
+    match p {
+        Some(ProviderId::MacosLocal) => Box::new(daily_mail::LocalMail::discover()),
+        _ => Box::new(BridgeMail),
+    }
+}
+
+/// Stored extra fields of one item (labels, colour, attendees, source). Readers outside
+/// tests (the UI) can use the same key: [`meta_key`].
+#[cfg(test)]
+pub fn meta(store: &Store, c: Collection, id: &str) -> Option<daily_agentlink::ingest::Meta> {
+    store
+        .get_kv(&meta_key(c, id))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+}
+
+// ---------------------------------------------------------------------------
+// Sync routing
+// ---------------------------------------------------------------------------
+
+/// Wraps a source's pull task: runs it only when the source uses `macos-local` (or in demo
+/// mode); with `agent-bridge` it only checks freshness. Reads the provider on every run, so a
+/// switch takes effect without a restart.
+pub struct Routed {
+    kind: SourceKind,
+    pull: Box<dyn SyncTask>,
+    fixtures: bool,
+}
+
+pub fn routed(kind: SourceKind, pull: Box<dyn SyncTask>, fixtures: bool) -> Box<dyn SyncTask> {
+    Box::new(Routed {
+        kind,
+        pull,
+        fixtures,
+    })
+}
+
+impl Routed {
+    fn pulls(&self, store: &Store) -> bool {
+        self.fixtures
+            || provider_for(store, self.kind).ok().flatten() == Some(ProviderId::MacosLocal)
+    }
+}
+
+impl SyncTask for Routed {
+    fn kind(&self) -> SourceKind {
+        self.kind
+    }
+
+    fn interval(&self) -> Duration {
+        self.pull.interval()
+    }
+
+    fn wants_run(&mut self) -> bool {
+        self.pull.wants_run()
+    }
+
+    fn run(&mut self, ctx: &mut Ctx<'_>) -> Result<u32> {
+        if self.pulls(ctx.store) {
+            self.pull.run(ctx)
+        } else {
+            bridge_check(ctx.store, self.kind, Utc::now())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_and_switch() {
+        let mut s = Store::open_in_memory().unwrap();
+        assert_eq!(
+            provider_for(&s, SourceKind::Mail).unwrap(),
+            Some(ProviderId::AgentBridge)
+        );
+        assert_eq!(provider_for(&s, SourceKind::Github).unwrap(), None);
+        s.put_mail(&daily_core::fixtures::mail()).unwrap();
+        assert!(!set_provider(&mut s, SourceKind::Mail, ProviderId::AgentBridge).unwrap());
+        assert!(
+            s.count(Collection::Mail).unwrap() > 0,
+            "no change keeps data"
+        );
+        assert!(set_provider(&mut s, SourceKind::Mail, ProviderId::MacosLocal).unwrap());
+        assert_eq!(
+            s.count(Collection::Mail).unwrap(),
+            0,
+            "a switch clears the cache"
+        );
+        assert_eq!(
+            provider_for(&s, SourceKind::Mail).unwrap(),
+            Some(ProviderId::MacosLocal)
+        );
+        assert!(set_provider(&mut s, SourceKind::Github, ProviderId::MacosLocal).is_err());
+    }
+
+    #[test]
+    fn freshness() {
+        let s = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let e = bridge_check(&s, SourceKind::Mail, now).unwrap_err();
+        assert!(
+            e.to_string().contains("waiting for the agent's first push"),
+            "{e}"
+        );
+        let st = IngestStats {
+            last_ingest: now - chrono::Duration::hours(1),
+            source: Some("gmail".into()),
+            batches: 1,
+            last_received: 3,
+            last_new: 3,
+            last_deleted: 0,
+            total: 3,
+        };
+        put_stats(&s, SourceKind::Mail, &st).unwrap();
+        assert_eq!(bridge_check(&s, SourceKind::Mail, now).unwrap(), 3);
+        let later = now + chrono::Duration::hours(STALE_AFTER_HOURS + 1);
+        let e = bridge_check(&s, SourceKind::Mail, later).unwrap_err();
+        assert!(
+            e.to_string().contains("stale: no mail pushed for 8 h"),
+            "{e}"
+        );
+        let info = info_json(&s, SourceKind::Mail, later);
+        assert_eq!(info["provider"], "agent-bridge");
+        assert_eq!(info["stale"], true);
+        assert_eq!(info["items"], 3);
+        assert_eq!(info["source"], "gmail");
+    }
+}
