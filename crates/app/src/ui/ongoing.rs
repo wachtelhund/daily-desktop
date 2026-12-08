@@ -146,7 +146,7 @@ fn state_chip<'a>(s: MatterState) -> Element<'a, Message> {
     .into()
 }
 
-/// Thin progress bar (gradient fill) with the phase label before it.
+/// Thin progress bar (flat fill) with the phase label before it.
 fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Message>> {
     if phase.is_none() && p.is_none() {
         return None;
