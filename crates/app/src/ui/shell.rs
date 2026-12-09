@@ -29,20 +29,28 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => body,
     };
     let content = super::anim::slide(content, app.view_progress(), color::BG.get());
-    let content = if theme::quest() && !page::windowed(app) {
-        // Quest: the page is textured parchment (burnt rim) in the stone frame.
-        super::quest_draw::frame(super::quest_draw::parchment(content))
+    let main: Element<'_, Message> = if theme::quest() {
+        // Quest: the top bar is part of the stone frame (a sunken seam under
+        // it), the page is textured parchment with a burnt rim. An open
+        // matter is a window of its own: it sits on the stone instead.
+        use super::quest_draw as qd;
+        let page: Element<'_, Message> = if page::windowed(app) {
+            content
+        } else {
+            qd::parchment(content)
+        };
+        qd::frame(
+            column![topbar(app), qd::seam(), page]
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
     } else {
-        content
-    };
-    row![
-        sidebar(app),
-        divider_v(),
         column![topbar(app), divider_h(), content]
             .width(Length::Fill)
-            .height(Length::Fill),
-    ]
-    .into()
+            .height(Length::Fill)
+            .into()
+    };
+    row![sidebar(app), divider_v(), main].into()
 }
 
 pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
@@ -90,10 +98,16 @@ pub(crate) fn footer_label() -> String {
 
 fn logo<'a>() -> Element<'a, Message> {
     row![
-        container(text("◆").size(size::SMALL).color(color::TEXT_ON_ACCENT))
-            .center_x(Length::Fixed(26.0))
-            .center_y(Length::Fixed(26.0))
-            .style(theme::logo_mark),
+        // Quest: the mark is a red plate on stone, so the glyph is the
+        // button gold (not the stone accent text).
+        container(text("◆").size(size::SMALL).color(if theme::quest() {
+            theme::quest::GOLD
+        } else {
+            color::TEXT_ON_ACCENT.get()
+        }))
+        .center_x(Length::Fixed(26.0))
+        .center_y(Length::Fixed(26.0))
+        .style(theme::logo_mark),
         text(daily_core::APP_NAME)
             .size(size::BODY)
             .font(theme::SANS_BOLD),
@@ -265,6 +279,15 @@ fn topbar(app: &App) -> Element<'_, Message> {
     .padding([space::SM, space::MD])
     .style(theme::search_trigger)
     .on_press(Message::PaletteOpen);
+    // Quest: the bar is stone (the search field an inset of parchment).
+    if theme::quest() {
+        theme::on_stone(|| topbar_bar(app, search))
+    } else {
+        topbar_bar(app, search)
+    }
+}
+
+fn topbar_bar<'a>(app: &'a App, search: button::Button<'a, Message>) -> Element<'a, Message> {
     let help = button(mono("?").size(size::SMALL))
         .padding([space::XS, space::SM + space::XXS])
         .style(theme::button_ghost)

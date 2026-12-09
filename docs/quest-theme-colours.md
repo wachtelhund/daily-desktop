@@ -46,12 +46,13 @@ Not in the reference (kept from spec A): quest markers `#ffd100` (yellow),
 | `color::SURFACE_ACTIVE` | `#d09f62` | parchment, 3 % toward black |
 | `color::BORDER` | `#9a7648` | parchment, 35 % toward the body ink |
 | `color::TEXT_MUTED` | `#36260f` | between the ink and the heading browns, AA everywhere |
-| `color::TEXT_FAINT` | `#4c3519` | as above, lighter |
+| `color::TEXT_FAINT` | `#3f2c14` | as above, a little lighter (darkened in round 4: small text on the grain) |
+| `color::TEXT_ON_ACCENT` on stone | `#1f1c18` | stone dark: the stone accent is the gold, so its text is dark |
 | `color::OK` / `color::URGENT` | `#0a360b` / `#5a1800` | darkened state colours, AA on every Quest surface |
 | `quest::STONE_LIGHT` | `#44403a` | stone, 30 % toward the bevel light (selected sidebar plate) |
 | `quest::GOLD_TRIM_DARK` | `#6a5200` | button gold, 55 % toward black |
 | Text field fill | `#e4c49b` | parchment, 35 % toward white |
-| Parchment texture | | sampled centre with a lighter warm middle `#e6bf86`, blotches `#b88048`, rim `#845542` and burnt `#5a341f` |
+| Parchment texture | | smooth base from the sampled centre with a lighter warm middle `#e6bf86` and blotches `#b88048`; a tiled grain overlay `#4a2c14`; burnt rim drawn from `#895642` to `#5a341f` |
 
 ## Nudges and choices
 

@@ -48,6 +48,10 @@ pub enum Paint {
     Footer,
     /// The metal rim around a button or the close plate.
     Rim,
+    /// A thin metal frame over the stone texture (cards, a window that
+    /// already sits in the app's frame): black outline, 2 px grey bevel,
+    /// a dark inner line.
+    ThinFrame,
 }
 
 /// A quad: `bounds` filled with `fill`, with an optional ring `border`.
@@ -157,6 +161,13 @@ pub fn plan(p: Paint, b: Rectangle) -> Vec<Quad> {
                 1.0,
                 alpha(rc::RIM_LIGHT, 0.7),
             ));
+        }
+        Paint::ThinFrame => {
+            outline(&mut q, b, rc::OUTLINE);
+            let i = shrink(b, 1.0);
+            bevel(&mut q, i, 2.0, quest::BEVEL_LIGHT, quest::BEVEL_DARK);
+            let j = shrink(b, THIN_FRAME - 1.0);
+            outline(&mut q, j, alpha(rc::OUTLINE, 0.85));
         }
         Paint::Rim => {
             bevel(&mut q, b, 1.0, rc::RIM_LIGHT, rc::RIM_DARK);
@@ -324,6 +335,26 @@ pub fn window<'a>(
     footer: Option<Element<'a, Message>>,
     fill: bool,
 ) -> Element<'a, Message> {
+    framed(banner, body, footer, fill, false)
+}
+
+/// [`window`] in the thin frame: for a window that already sits inside the
+/// app's stone frame (the matter view), so the frames don't stack up.
+pub fn inner_window<'a>(
+    banner: Element<'a, Message>,
+    body: impl Into<Element<'a, Message>>,
+    footer: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    framed(banner, body, footer, true, true)
+}
+
+fn framed<'a>(
+    banner: Element<'a, Message>,
+    body: impl Into<Element<'a, Message>>,
+    footer: Option<Element<'a, Message>>,
+    fill: bool,
+    thin: bool,
+) -> Element<'a, Message> {
     let h = if fill { Length::Fill } else { Length::Shrink };
     let sheet = quest_draw::parchment(
         container(body)
@@ -335,7 +366,11 @@ pub fn window<'a>(
     if let Some(f) = footer {
         col = col.push(f);
     }
-    quest_draw::frame(container(col).width(Length::Fill).height(h))
+    if thin {
+        thin_frame(col, h)
+    } else {
+        quest_draw::frame(container(col).width(Length::Fill).height(h))
+    }
 }
 
 /// A card as a small window (Ongoing): `body` on the parchment, the
@@ -352,7 +387,7 @@ pub fn card_window<'a>(
     if let Some(f) = footer {
         col = col.push(f);
     }
-    quest_draw::frame(container(col).width(Length::Fill))
+    thin_frame(col, Length::Shrink)
 }
 
 /// The title plate: `title` centred in light text, rivets at the ends; the
@@ -413,6 +448,19 @@ pub fn footer<'a>(
     ))
 }
 
+/// The thin frame's width (cards, nested windows).
+pub const THIN_FRAME: f32 = 5.0;
+
+fn thin_frame<'a>(content: impl Into<Element<'a, Message>>, h: Length) -> Element<'a, Message> {
+    quest_draw::stone(painted(
+        Paint::ThinFrame,
+        container(content)
+            .padding(THIN_FRAME)
+            .width(Length::Fill)
+            .height(h),
+    ))
+}
+
 /// The footer bar's height (a button and its rim, with a little room).
 pub const FOOTER_H: f32 = 40.0;
 
@@ -447,7 +495,7 @@ pub fn action<'a>(label: impl Into<String>, on_press: Option<Message>) -> Elemen
     painted(
         Paint::Rim,
         container(
-            button(container(gold_label(label, enabled, size::BODY)).center_x(Length::Fixed(w)))
+            button(container(gold_label(label, enabled, BUTTON_TEXT)).center_x(Length::Fixed(w)))
                 .padding([space::XS, space::MD])
                 .style(|_, s| theme::quest_style::window_button(s))
                 .on_press_maybe(on_press),
@@ -460,8 +508,12 @@ pub fn action<'a>(label: impl Into<String>, on_press: Option<Message>) -> Elemen
 /// reference's Accept / Decline): at least [`BUTTON_MIN`], more for long
 /// labels (estimated from the label length).
 pub fn button_width(label: &str) -> f32 {
-    (label.chars().count() as f32 * size::BODY * 0.56).max(BUTTON_MIN)
+    (label.chars().count() as f32 * BUTTON_TEXT * 0.56).max(BUTTON_MIN)
 }
+
+/// Window button label size (gold, with a shadow): fixed, like the
+/// reference's buttons, whatever the body text scale.
+pub const BUTTON_TEXT: f32 = 15.0;
 
 /// The narrowest window button's label area.
 pub const BUTTON_MIN: f32 = 84.0;
@@ -617,7 +669,7 @@ mod tests {
         }
     }
 
-    const ALL: [Paint; 3] = [Paint::Banner, Paint::Footer, Paint::Rim];
+    const ALL: [Paint; 4] = [Paint::Banner, Paint::Footer, Paint::Rim, Paint::ThinFrame];
 
     fn inside(q: &Quad, b: Rectangle) -> bool {
         q.bounds.x >= b.x - 0.01

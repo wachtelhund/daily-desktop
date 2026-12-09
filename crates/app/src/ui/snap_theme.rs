@@ -116,6 +116,7 @@ fn sheet<'a>() -> Element<'a, Message> {
     };
     let field = |v: &'a str| -> Element<'a, Message> {
         text_input("Placeholder", v)
+            .font(crate::theme::SANS.get())
             .on_input(|_| Message::CloseModal)
             .padding(space::SM)
             .style(theme::field)

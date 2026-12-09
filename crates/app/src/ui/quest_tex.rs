@@ -1,21 +1,28 @@
-//! Quest textures (v0.9.1), generated in code, once, then cached: parchment
-//! (mottling, fibres, blotches, a ragged burnt rim) and stone (grain, specks,
-//! faint cracks). No image file, no third-party asset: value noise from an
-//! integer hash, mixed with the sampled Quest colours (`theme::quest`).
+//! Quest textures (v0.9.1), generated in code, once, then cached. No image
+//! file, no third-party asset: value noise from an integer hash, mixed with
+//! the sampled Quest colours (`theme::quest`).
 //!
-//! Each texture is one RGBA buffer behind an `image::Handle` (a `OnceLock`),
-//! stretched over the panel it backs; drawing it is a single textured quad.
+//! - Parchment base: the smooth large-scale part (warm centre, mottling,
+//!   blotches). Smooth, so it may stretch over a page.
+//! - Grain tile: seamless fine grain and fibres as a darkening overlay, drawn
+//!   tiled at a fixed scale ([`TILE`] logical px), never stretched.
+//! - Stone tile: seamless grain, specks and faint cracks, tiled the same way.
+//!
+//! The parchment's ragged burnt rim is drawn as geometry at a fixed width
+//! (`ui/quest_draw.rs`). Each buffer sits behind an `image::Handle` in a
+//! `OnceLock`: generated on first use, then only drawn.
 
 use crate::theme::quest as q;
 use iced::Color;
 use iced::widget::image;
 use std::sync::OnceLock;
 
-/// Parchment texture size (px). Stretched over a page; the grain is sized
-/// for that.
-pub const PARCHMENT: (u32, u32) = (768, 576);
-/// Stone texture size (px); stone grain is fine, so a smaller buffer.
-pub const STONE: (u32, u32) = (384, 384);
+/// Parchment base size (px); smooth, stretched.
+pub const PARCHMENT: (u32, u32) = (384, 288);
+/// Tile buffers (px, square) and the logical size they are drawn at (2 px
+/// per logical px: crisp on Retina).
+pub const TILE_PX: u32 = 512;
+pub const TILE: f32 = 256.0;
 
 fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6_b343)
@@ -33,16 +40,41 @@ fn smooth(t: f32) -> f32 {
 
 /// Value noise in 0..1 at (x, y) (cells of 1.0).
 fn noise(x: f32, y: f32, seed: u32) -> f32 {
+    noise_p(x, y, (0, 0), seed)
+}
+
+/// Value noise that repeats every `period` cells (0 = never), so a tile
+/// built from it is seamless.
+fn noise_p(x: f32, y: f32, period: (i32, i32), seed: u32) -> f32 {
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (smooth(x - x0), smooth(y - y0));
     let (ix, iy) = (x0 as i32, y0 as i32);
+    let wrap = |v: i32, p: i32| if p > 0 { v.rem_euclid(p) } else { v };
+    let (px, py) = period;
+    let (x1, y1) = (wrap(ix + 1, px), wrap(iy + 1, py));
+    let (ix, iy) = (wrap(ix, px), wrap(iy, py));
     let a = hash(ix, iy, seed);
-    let b = hash(ix + 1, iy, seed);
-    let c = hash(ix, iy + 1, seed);
-    let d = hash(ix + 1, iy + 1, seed);
+    let b = hash(x1, iy, seed);
+    let c = hash(ix, y1, seed);
+    let d = hash(x1, y1, seed);
     let top = a + (b - a) * fx;
     let bottom = c + (d - c) * fx;
     top + (bottom - top) * fy
+}
+
+/// Seamless fractal noise over the unit square: `cells` across at the first
+/// octave (each octave doubles it), repeating at 1.0.
+fn fbm_tile(u: f32, v: f32, cells: (i32, i32), octaves: u32, seed: u32) -> f32 {
+    let (mut sum, mut amp, mut norm) = (0.0, 1.0, 0.0);
+    let (mut cx, mut cy) = cells;
+    for o in 0..octaves {
+        sum += noise_p(u * cx as f32, v * cy as f32, (cx, cy), seed + o) * amp;
+        norm += amp;
+        amp *= 0.5;
+        cx *= 2;
+        cy *= 2;
+    }
+    sum / norm
 }
 
 /// Fractal noise, `octaves` layers, in 0..1.
@@ -80,73 +112,92 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     smooth(((x - e0) / (e1 - e0)).clamp(0.0, 1.0))
 }
 
-/// The parchment colour at (u, v) in 0..1 (no rim: see [`rim`]).
+/// The parchment base colour at (u, v) in 0..1: warm centre, mottling,
+/// blotches (the grain is the tile on top, the rim is drawn).
 fn parchment_at(u: f32, v: f32) -> Color {
-    // Derived from the sampled centre: a lighter warm highlight toward the
-    // middle and darker orange-brown blotches.
+    // Derived from the sampled centre: a lighter warm middle and darker
+    // orange-brown blotches.
     let light = Color::from_rgb8(0xe6, 0xbf, 0x86);
     let blotch = Color::from_rgb8(0xb8, 0x80, 0x48);
     let (dx, dy) = (u - 0.5, v - 0.5);
     let centre = 1.0 - (dx * dx + dy * dy).sqrt() * 1.6;
     let mottle = fbm(u * 5.0, v * 4.0, 3, 11);
-    let mut c = lerp(
+    let c = lerp(
         q::PARCHMENT,
         light,
         centre.max(0.0) * 0.55 + (mottle - 0.5) * 0.5,
     );
     let b = smoothstep(0.60, 0.78, fbm(u * 3.2 + 7.0, v * 2.6 + 3.0, 3, 29));
-    c = lerp(c, blotch, b * 0.32);
-    // Grain and fibres (fibres: noise stretched along the sheet).
-    let grain = noise(u * 260.0, v * 200.0, 41);
-    let fibre = fbm(u * 90.0, v * 9.0, 2, 53);
-    scale(c, 1.0 + (grain - 0.5) * 0.07 + (fibre - 0.5) * 0.10)
+    lerp(c, blotch, b * 0.30)
 }
 
-/// How burnt the sheet is at (u, v): 0 inside, 1 at the ragged rim.
-fn rim(u: f32, v: f32) -> f32 {
-    let d = u.min(1.0 - u).min(v.min(1.0 - v));
-    let ragged = d + (fbm(u * 26.0, v * 26.0, 3, 67) - 0.5) * 0.03;
-    1.0 - smoothstep(0.0, 0.04, ragged)
+/// The grain tile's darkening at (u, v) in 0..1 (seamless): 0..~0.2.
+fn grain_at(u: f32, v: f32) -> f32 {
+    let grain = fbm_tile(u, v, (96, 96), 2, 41);
+    // Fibres run along the sheet (horizontal), long and faint.
+    let fibre = fbm_tile(u, v, (4, 40), 3, 53);
+    let speck = noise_p(u * 160.0, v * 160.0, (160, 160), 59);
+    let dark_speck = smoothstep(0.88, 0.97, speck) * 0.18;
+    ((0.5 - grain) * 0.18 + (0.5 - fibre) * 0.12 + dark_speck).clamp(0.0, 0.22)
 }
+
+/// The grain overlay colour (alpha = how much it darkens).
+pub const GRAIN: Color = Color::from_rgb(
+    0x4a as f32 / 255.0,
+    0x2c as f32 / 255.0,
+    0x14 as f32 / 255.0,
+);
 
 fn parchment_rgba() -> Vec<u8> {
     let (w, h) = PARCHMENT;
-    let burnt = Color::from_rgb8(0x5a, 0x34, 0x1f);
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
             let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
-            let mut c = parchment_at(u, v);
-            let r = rim(u, v);
-            c = lerp(c, q::PARCHMENT_EDGE, r * 0.9);
-            c = lerp(c, burnt, smoothstep(0.75, 1.0, r));
-            out.extend_from_slice(&rgba(c));
+            out.extend_from_slice(&rgba(parchment_at(u, v), 1.0));
+        }
+    }
+    out
+}
+
+fn grain_rgba() -> Vec<u8> {
+    let n = TILE_PX;
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let a = grain_at(x as f32 / n as f32, y as f32 / n as f32);
+            out.extend_from_slice(&rgba(GRAIN, a));
         }
     }
     out
 }
 
 fn stone_rgba() -> Vec<u8> {
-    let (w, h) = STONE;
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        for x in 0..w {
-            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
-            let grain = fbm(u * 70.0, v * 70.0, 3, 101);
-            let speck = noise(u * 180.0, v * 180.0, 113);
+    let n = TILE_PX;
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let grain = fbm_tile(u, v, (48, 48), 3, 101);
+            let speck = noise_p(u * 220.0, v * 220.0, (220, 220), 113);
             // Cracks: thin dark ridges where a noise field crosses 0.5.
-            let crack = 1.0 - smoothstep(0.0, 0.025, (fbm(u * 6.0, v * 6.0, 3, 127) - 0.5).abs());
-            let mut k = 1.0 + (grain - 0.5) * 0.28 + (speck - 0.5) * 0.16;
-            k -= crack * 0.12;
-            out.extend_from_slice(&rgba(scale(q::STONE, k)));
+            let crack = 1.0 - smoothstep(0.0, 0.02, (fbm_tile(u, v, (5, 5), 3, 127) - 0.5).abs());
+            let k = 1.0 + (grain - 0.5) * 0.30 + (speck - 0.5) * 0.18 - crack * 0.14;
+            out.extend_from_slice(&rgba(scale(q::STONE, k), 1.0));
         }
     }
     out
 }
 
-fn rgba(c: Color) -> [u8; 4] {
+fn rgba(c: Color, a: f32) -> [u8; 4] {
     let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    [to(c.r), to(c.g), to(c.b), 255]
+    [to(c.r), to(c.g), to(c.b), to(a)]
+}
+
+/// Ragged-edge profile in 0..1 along an edge at position `t` (px), for
+/// edge `seed`: the burnt rim's depth varies with it.
+pub fn ragged(t: f32, seed: u32) -> f32 {
+    fbm(t * 0.045, seed as f32 * 13.7, 3, 71 + seed)
 }
 
 /// The parchment, generated on first use and kept for the process.
@@ -156,10 +207,17 @@ pub fn parchment() -> image::Handle {
         .clone()
 }
 
-/// The stone, generated on first use and kept for the process.
+/// The seamless grain tile (darkening overlay for the parchment).
+pub fn grain() -> image::Handle {
+    static H: OnceLock<image::Handle> = OnceLock::new();
+    H.get_or_init(|| image::Handle::from_rgba(TILE_PX, TILE_PX, grain_rgba()))
+        .clone()
+}
+
+/// The seamless stone tile.
 pub fn stone() -> image::Handle {
     static H: OnceLock<image::Handle> = OnceLock::new();
-    H.get_or_init(|| image::Handle::from_rgba(STONE.0, STONE.1, stone_rgba()))
+    H.get_or_init(|| image::Handle::from_rgba(TILE_PX, TILE_PX, stone_rgba()))
         .clone()
 }
 
@@ -183,15 +241,24 @@ pub mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// Where text sits (inside the rim): body ink is >= 7:1 on the mean
-    /// parchment and >= 4.5:1 even on the darkest 1 % of it.
+    fn over(c: Color, a: f32) -> Color {
+        lerp(c, GRAIN, a)
+    }
+
+    /// Where text sits: body ink is >= 7:1 on the mean parchment (base plus
+    /// grain) and >= 4.5:1 even on the darkest 1 % of it.
     #[test]
     fn ink_reads_on_the_parchment() {
         let mut shades: Vec<f32> = Vec::new();
         let (mut r, mut g, mut b, mut n) = (0.0, 0.0, 0.0, 0.0);
-        for y in (0..100).map(|i| 0.12 + 0.76 * i as f32 / 100.0) {
-            for x in (0..100).map(|i| 0.10 + 0.80 * i as f32 / 100.0) {
-                let c = parchment_at(x, y);
+        for j in 0..120 {
+            for i in 0..120 {
+                let (u, v) = (0.05 + 0.9 * i as f32 / 120.0, 0.05 + 0.9 * j as f32 / 120.0);
+                // The tile repeats; sample it at a different phase.
+                let c = over(
+                    parchment_at(u, v),
+                    grain_at((u * 3.7).fract(), (v * 2.9).fract()),
+                );
                 shades.push(lum(c));
                 r += c.r;
                 g += c.g;
@@ -207,19 +274,15 @@ pub mod tests {
         assert!(c >= 4.5, "darkest 1 %: {c}");
     }
 
+    /// The tiles are seamless: opposite edges match.
     #[test]
-    fn the_rim_is_burnt_and_the_inside_is_not() {
-        assert!(rim(0.5, 0.5) < 0.01);
-        // Ragged: judged on average along each edge.
-        let mean =
-            |f: &dyn Fn(f32) -> f32| (0..200).map(|i| f(i as f32 / 200.0)).sum::<f32>() / 200.0;
-        for edge in [
-            &(|t| rim(0.0, t)) as &dyn Fn(f32) -> f32,
-            &|t| rim(0.999, t),
-            &|t| rim(t, 0.0),
-            &|t| rim(t, 0.999),
-        ] {
-            assert!(mean(edge) > 0.6);
+    fn tiles_are_seamless() {
+        for i in 0..64 {
+            let t = i as f32 / 64.0;
+            assert!((grain_at(0.0, t) - grain_at(1.0, t)).abs() < 1e-4);
+            assert!((grain_at(t, 0.0) - grain_at(t, 1.0)).abs() < 1e-4);
+            let s = |u, v| fbm_tile(u, v, (48, 48), 3, 101);
+            assert!((s(0.0, t) - s(1.0, t)).abs() < 1e-4);
         }
     }
 
@@ -228,6 +291,7 @@ pub mod tests {
         let a = parchment();
         let b = parchment();
         assert_eq!(a.id(), b.id());
+        assert_eq!(grain().id(), grain().id());
         let s = stone();
         assert_eq!(s.id(), stone().id());
     }

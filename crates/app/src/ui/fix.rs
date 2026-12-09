@@ -1382,6 +1382,7 @@ pub(super) fn action_card<'a>(
             let body: Element<'a, Message> = if !f.multiline {
                 let name = f.name.clone();
                 iced::widget::text_input("", &value)
+                    .font(crate::theme::SANS.get())
                     .on_input(move |v| Message::Fix(Msg::Field(slot, name.clone(), v)))
                     .size(size::SMALL)
                     .padding([space::XS, space::SM])
@@ -1390,6 +1391,7 @@ pub(super) fn action_card<'a>(
             } else if let Some(e) = editing {
                 column![
                     text_editor(&e.content)
+                        .font(crate::theme::SANS.get())
                         .on_action(|x| Message::Fix(Msg::EditAction(x)))
                         .size(size::SMALL)
                         .height(Length::Fixed(140.0))
@@ -1429,6 +1431,7 @@ pub(super) fn action_card<'a>(
         ActionStatus::Proposed if asking.is_some() => column![
             row![
                 iced::widget::text_input("Why not? (optional)", asking.unwrap_or_default())
+                    .font(crate::theme::SANS.get())
                     .id(COMMENT_ID)
                     .on_input(|t| Message::Fix(Msg::DismissComment(t)))
                     .on_submit(Message::Fix(Msg::DismissConfirm(true)))
@@ -1644,6 +1647,7 @@ pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
                 .spacing(space::MD)
                 .align_y(Alignment::Center),
                 text_editor(&c.content)
+                    .font(crate::theme::SANS.get())
                     .id(ACT_INPUT_ID)
                     .placeholder(super::summary::placeholder(&c.title))
                     .on_action(|a| Message::Fix(Msg::ComposeAction(a)))

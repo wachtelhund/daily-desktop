@@ -192,9 +192,9 @@ pub mod color {
     /// Secondary text (AA on every surface).
     pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x36260f), hex(0xd8c7a2));
     /// Tertiary labels (small caps, hints); still AA on every surface.
-    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x4c3519), hex(0xc9b893));
+    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x3f2c14), hex(0xc9b893));
     /// Text on an accent fill.
-    pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xebb600), hex(0xebb600));
+    pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xebb600), hex(0x1f1c18));
 
     /// THE accent (v0.5.2: one accent, violet): primary action, selection,
     /// links, focus, "needs you". AA as text on every surface and as a fill
@@ -367,13 +367,112 @@ pub mod space {
 
 /// Type scale (v0.5.2): three sizes. Hierarchy comes from weight and
 /// colour, not from more sizes; a view uses at most these three.
+/// Type sizes per look (v0.9.1): Classic 12 / 14 / 24 (unchanged), Quest
+/// 14 / 16 / 26 (the serif faces need the room, and the look is read like a
+/// page). A size reads the look when used, like a colour token.
 pub mod size {
+    use super::{Kind, kind};
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SizeTok {
+        pub classic: f32,
+        pub quest: f32,
+    }
+
+    impl SizeTok {
+        pub fn get(self) -> f32 {
+            match kind() {
+                Kind::Classic => self.classic,
+                Kind::Quest => self.quest,
+            }
+        }
+    }
+
+    impl From<SizeTok> for iced::Pixels {
+        fn from(s: SizeTok) -> iced::Pixels {
+            iced::Pixels(s.get())
+        }
+    }
+
+    impl From<SizeTok> for f32 {
+        fn from(s: SizeTok) -> f32 {
+            s.get()
+        }
+    }
+
+    impl std::ops::Mul<f32> for SizeTok {
+        type Output = f32;
+        fn mul(self, o: f32) -> f32 {
+            self.get() * o
+        }
+    }
+
+    impl std::ops::Mul<SizeTok> for f32 {
+        type Output = f32;
+        fn mul(self, o: SizeTok) -> f32 {
+            self * o.get()
+        }
+    }
+
+    impl std::ops::Add<f32> for SizeTok {
+        type Output = f32;
+        fn add(self, o: f32) -> f32 {
+            self.get() + o
+        }
+    }
+
+    impl std::ops::Add<SizeTok> for f32 {
+        type Output = f32;
+        fn add(self, o: SizeTok) -> f32 {
+            self + o.get()
+        }
+    }
+
+    impl std::ops::Sub<f32> for SizeTok {
+        type Output = f32;
+        fn sub(self, o: f32) -> f32 {
+            self.get() - o
+        }
+    }
+
+    impl std::ops::Sub<SizeTok> for f32 {
+        type Output = f32;
+        fn sub(self, o: SizeTok) -> f32 {
+            self - o.get()
+        }
+    }
+
+    impl std::ops::Div<f32> for SizeTok {
+        type Output = f32;
+        fn div(self, o: f32) -> f32 {
+            self.get() / o
+        }
+    }
+
+    impl std::ops::Div<SizeTok> for f32 {
+        type Output = f32;
+        fn div(self, o: SizeTok) -> f32 {
+            self / o.get()
+        }
+    }
+
     /// Labels, captions, metadata, timestamps, badges.
-    pub const SMALL: f32 = 12.0;
+    pub const SMALL: SizeTok = SizeTok {
+        classic: 12.0,
+        quest: 14.0,
+    };
     /// Body text, rows, card titles (titles are semibold).
-    pub const BODY: f32 = 14.0;
+    pub const BODY: SizeTok = SizeTok {
+        classic: 14.0,
+        quest: 16.0,
+    };
     /// Page titles.
-    pub const PAGE: f32 = 24.0;
+    pub const PAGE: SizeTok = SizeTok {
+        classic: 24.0,
+        quest: 26.0,
+    };
+    /// Quest section labels (Cinzel).
+    pub const LABEL_QUEST: f32 = 15.0;
 }
 
 /// Accent restraint (v0.5.1): how strongly a state colour may tint a
@@ -1527,6 +1626,18 @@ mod tests {
         0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
     }
 
+    /// Accent buttons read on every surface, on stone too (gold fill there).
+    #[test]
+    fn text_on_accent_reads_in_every_look() {
+        for (fill, ink) in [
+            (color::ACCENT.classic, color::TEXT_ON_ACCENT.classic),
+            (color::ACCENT.quest, color::TEXT_ON_ACCENT.quest),
+            (color::ACCENT.stone, color::TEXT_ON_ACCENT.stone),
+        ] {
+            assert!(contrast(fill, ink) >= 4.5, "{}", contrast(fill, ink));
+        }
+    }
+
     fn contrast(a: Color, b: Color) -> f32 {
         let (x, y) = (lum(a), lum(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
@@ -1699,7 +1810,11 @@ mod tests {
     #[test]
     fn scales_are_tight() {
         const { assert!(radius::SM < radius::MD && radius::MD < radius::LG && radius::LG <= 8.0) };
-        const { assert!(size::SMALL < size::BODY && size::BODY < size::PAGE) };
+        for k in [Kind::Classic, Kind::Quest] {
+            set_kind(k);
+            assert!(size::SMALL.get() < size::BODY.get() && size::BODY.get() < size::PAGE.get());
+        }
+        set_kind(Kind::Classic);
     }
 
     /// The calm source check (no shadow / transform on hover or press, no

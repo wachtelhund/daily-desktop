@@ -445,7 +445,7 @@ fn context_block(s: &Sheet) -> Element<'_, Message> {
             mono(super::textfit::fit(
                 &f.sub,
                 overlay::SIDE_SHEET_W - 2.0 * (space::XL + space::LG),
-                size::SMALL,
+                size::SMALL.get(),
                 super::textfit::MONO_EM,
             ))
             .size(size::SMALL)
@@ -509,6 +509,7 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     };
     c = c.push(
         text_editor(&s.prompt)
+            .font(crate::theme::SANS.get())
             .id(PROMPT_ID)
             .placeholder(placeholder)
             .on_action(Message::AiPrompt)

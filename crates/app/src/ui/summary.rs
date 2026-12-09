@@ -199,7 +199,7 @@ pub fn latest_blocks(l: &str, format: super::rich::Format, open: bool) -> Latest
 
 fn latest<'a>(l: &str, format: super::rich::Format, open: bool) -> Element<'a, Message> {
     let shown = latest_blocks(l, format, open);
-    let body = super::rich::view(&shown.blocks, size::SMALL, color::TEXT.get());
+    let body = super::rich::view(&shown.blocks, size::SMALL.get(), color::TEXT.get());
     let mut head = row![
         faint("Latest from your agent")
             .size(size::SMALL)

@@ -193,7 +193,7 @@ fn agent<'a>(name: &str, when: String, body: Element<'a, Message>) -> Element<'a
 
 /// An agent message in its format (per result / turn; markdown by default).
 fn formatted<'a>(t: &str, format: super::rich::Format) -> Element<'a, Message> {
-    super::rich::render(t, format, size::BODY, color::TEXT.get())
+    super::rich::render(t, format, size::BODY.get(), color::TEXT.get())
 }
 
 /// The agent's side of a live request: working line, proposal or failure.
@@ -285,6 +285,7 @@ pub fn thread_empty(app: &App, c: &Chat) -> bool {
 fn composer(c: &Chat) -> Element<'_, Message> {
     let ready = !c.content.text().trim().is_empty();
     let editor = text_editor(&c.content)
+        .font(crate::theme::SANS.get())
         .id(INPUT_ID)
         .placeholder(super::summary::placeholder(&c.title))
         .on_action(|a| Message::Chat(Msg::Edit(a)))

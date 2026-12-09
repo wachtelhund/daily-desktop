@@ -24,11 +24,12 @@ pub mod text {
     pub use iced::widget::text::*;
 }
 
-/// `iced::widget::text` in the look's body face: Classic Inter (the app's
-/// default font, so Classic is unchanged), Quest the body serif. Views
+/// `iced::widget::text` in the look's body face and size: Classic Inter at
+/// 14 (the app's defaults, so Classic is unchanged), Quest the body serif at
+/// its larger size. Views
 /// import this one (`use crate::ui::widgets::text`), not iced's.
 pub fn text<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    iced::widget::text(s).font(theme::SANS)
+    iced::widget::text(s).font(theme::SANS).size(size::BODY)
 }
 use iced::{Alignment, Color, Element, Length};
 
@@ -51,7 +52,7 @@ pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     if theme::quest() {
         // Quest: section headings in the title face, larger, heading ink.
         return text(s)
-            .size(size::BODY)
+            .size(size::LABEL_QUEST)
             .font(theme::HEADING)
             .color(color::HEADING);
     }
@@ -291,7 +292,7 @@ pub fn stat<'a>(value: String, label_text: &'a str, accent: Color) -> Element<'a
             .style(theme::accent_bar(accent)),
         fit(
             label_text,
-            size::SMALL,
+            size::SMALL.get(),
             theme::SANS.get(),
             color::TEXT_MUTED.get()
         ),
@@ -421,15 +422,15 @@ pub fn skeleton_rows<'a>(n: usize) -> Element<'a, Message> {
         row![
             container(Space::new())
                 .width(Length::Fixed(layout::LEAD - space::LG))
-                .height(Length::Fixed(size::SMALL))
+                .height(Length::Fixed(size::SMALL.get()))
                 .style(theme::skeleton),
             column![
                 row![
-                    bar(w, size::BODY),
+                    bar(w, size::BODY.get()),
                     Space::new().width(Length::FillPortion(((1.0 - w) * 100.0) as u16))
                 ],
                 row![
-                    bar(w * 0.6, size::SMALL),
+                    bar(w * 0.6, size::SMALL.get()),
                     Space::new().width(Length::FillPortion(((1.0 - w * 0.6) * 100.0) as u16))
                 ],
             ]

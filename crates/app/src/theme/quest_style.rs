@@ -281,26 +281,24 @@ pub fn nav_item(selected: bool, status: button::Status) -> button::Style {
 }
 
 /// The top bar: a darker band of parchment.
+/// The top bar: transparent, it sits on the frame's stone.
 pub fn topbar() -> container::Style {
     container::Style {
-        background: Some(Background::Color(q::PARCHMENT_DEEP)),
-        text_color: Some(color::TEXT.quest),
+        background: None,
+        text_color: Some(color::TEXT.stone),
         ..Default::default()
     }
 }
 
-/// The search trigger: a pale parchment field.
+/// The search trigger: a pale parchment field set into the stone (a dark
+/// sunken edge).
 pub fn search_trigger(status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: Some(Background::Color(FIELD)),
         text_color: color::TEXT_MUTED.quest,
         border: edge(
-            if hovered {
-                q::HEADING
-            } else {
-                color::BORDER_HOVER.quest
-            },
+            if hovered { q::GOLD_TRIM } else { q::BEVEL_DARK },
             stroke::HAIRLINE,
             R,
         ),
