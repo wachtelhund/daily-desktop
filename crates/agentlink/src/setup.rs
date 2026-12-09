@@ -131,7 +131,10 @@ fn pretty(v: &Value) -> String {
 /// The full instructions an agent follows to set Nod up.
 pub fn setup_markdown(cli: &str, socket_display: &str) -> String {
     let mut methods = String::new();
-    for m in METHODS.iter().filter(|m| !m.name.starts_with("update.")) {
+    for m in METHODS
+        .iter()
+        .filter(|m| !m.name.starts_with("update.") && crate::protocol::agent_facing(m))
+    {
         methods.push_str(&format!("- `{}`: {}\n", m.name, m.description));
     }
     let mail = pretty(&ingest::sample_mail());
