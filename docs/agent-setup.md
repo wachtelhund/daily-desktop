@@ -63,24 +63,33 @@ small server. It must:
 
 ## 5. Pair
 
-Run on the Mac, with the code from step 1 (or the whole link) and your webhook URL. Pairing
-saves the connection, uses up the code, then sends one signed `ping` to your URL.
+Run on the Mac with `--code-stdin`: the code from step 1 (or the whole link) goes on **stdin,
+line 1**, never on the command line, where other processes could see it. Pairing saves the
+connection, uses up the code, then sends one signed `ping` to your URL.
 
 **Best: choose the secret yourself** and store it in your secret store first (for example a bot
 secret named `NOD_WEBHOOK_SECRET`), so your endpoint can verify the ping right away. Generate
-32 random bytes as hex and give them on **stdin**, never on the command line:
+32 random bytes as hex and give them on **stdin, line 2**:
 
 ```
-nod agent pair NODP-7K2M-Q9XA-4DTH-W6RE --url https://agent.example.invalid/nod --name "Example Agent" --secret-stdin --json < secret-file
+nod agent pair --code-stdin --secret-stdin --url https://agent.example.invalid/nod --name "Example Agent" --json < pair-input
 ```
 
-**Or let Nod generate it:** leave out `--secret-stdin`. Nod keeps the secret in the macOS
+where `pair-input` is a mode-600 temp file with two lines: the code, then the secret. (Or pipe
+them with the shell's built-in `printf '%s\n%s\n' "$CODE" "$SECRET" | nod agent pair …`,
+which keeps both out of the process list.) Delete the file right after.
+
+**Or let Nod generate it:** leave out `--secret-stdin` and give only the code on stdin:
+`printf '%s\n' "$CODE" | nod agent pair --code-stdin --url … --json`. Nod keeps the secret in the macOS
 Keychain and prints it **once**, in the `secret` field of the output. Store it in your secret
 store at once, then run `nod agent ping`: the first ping went out before you had the secret,
 so it fails verification and that is expected.
 
-**Header auth:** `--auth header --header-name Authorization --secret-stdin`, with the header's
-full value (for example `Bearer …`) on stdin.
+**Header auth:** `--auth header --header-name Authorization --code-stdin --secret-stdin`, with
+the code on line 1 and the header's full value (for example `Bearer …`) on line 2.
+
+The older form with the code as an argument (`nod agent pair <CODE> …`, Nod 0.7.0) still works
+but prints a warning; do not use it.
 
 The output (`--json`) looks like this (generated secret shown as `<secret>`):
 
@@ -97,7 +106,7 @@ The output (`--json`) looks like this (generated secret shown as `<secret>`):
 - `"paired": true` with `"ping": {"ok": false, …}` means you are connected but your endpoint
   did not answer the ping with a 2xx. Fix the endpoint and run `nod agent ping` until it shows
   ok; no new link is needed.
-- Never write the secret to a file you keep, a chat, a log or a result. Delete `secret-file`
+- Never write the secret to a file you keep, a chat, a log or a result. Delete `pair-input`
   right after pairing.
 
 ## 6. Declare sources and run a first sync
@@ -156,8 +165,9 @@ sources, pushed 54 mails, 37 events and 6 matters; I sync every hour."
   (webhook trigger; its URL is the `--url` for `nod agent pair`), **Hourly sync** (schedule),
   **Realtime mail** (new-mail trigger). Paste `INSTRUCTIONS.md` into the bot profile.
 - Generate the secret first, store it as a bot secret named `NOD_WEBHOOK_SECRET` that the App
-  requests routine can read, then pair with `--secret-stdin` (from a mode-600 temp file on the
-  Mac that you delete right after). The first ping then verifies.
+  requests routine can read, then pair with `--code-stdin --secret-stdin` (code and secret as
+  two lines from a mode-600 temp file on the Mac that you delete right after). The first ping
+  then verifies.
 - Reach the Mac through the connected machine: write payload files there and run `nod`.
 
 ## Appendix B: Claude Code
@@ -165,7 +175,7 @@ sources, pushed 54 mails, 37 events and 6 matters; I sync every hour."
 - Install the bridge and skill from `integrations/claude/` (`install.sh`). The bridge listens
   on `http://127.0.0.1:47110/nod`: pass that as `--url`.
 - The bridge reads the HMAC secret from the macOS Keychain item Nod creates, so pair in the
-  default hmac mode without `--secret-stdin`; the first ping verifies, and you do not need to
+  default hmac mode with only `--code-stdin`; the first ping verifies, and you do not need to
   store the printed secret anywhere else.
 - The periodic sync runs as a LaunchAgent (or a Claude Desktop scheduled task).
 

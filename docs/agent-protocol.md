@@ -79,10 +79,13 @@ example `NODP-7K2M-Q9XA-4DTH-W6RE`. The link holds no webhook URL, secret, host 
 The agent exchanges the code on the user's Mac:
 
 ```
-nod agent pair <CODE> --url <webhook url> [--auth hmac|header] [--header-name N] [--name "<agent name>"] [--secret-stdin] [--json]
+nod agent pair --code-stdin --url <webhook url> [--auth hmac|header] [--header-name N] [--name "<agent name>"] [--secret-stdin] [--json]
 ```
 
-- `<CODE>` may also be the whole link. Bad arguments are checked first and cost no try.
+- stdin line 1 is the code (or the whole link). With `--secret-stdin` too, line 2 is the
+  secret. Nothing secret is ever in argv. Bad arguments are checked first and cost no try.
+- Deprecated (0.7.0): the code as a positional argument. It still works but prints a warning,
+  because argv is visible to other processes.
 - `hmac` (default): Nod generates the secret, stores it in the Keychain and prints it **once**
   (field `secret`) for the agent to keep in its own secret store. With `--secret-stdin` the
   agent chooses the secret instead (recommended: the endpoint then has it before the ping).
@@ -879,7 +882,7 @@ socket, or work on the local store directly when the app is closed.
 | `nod agent test` | Send one signed test request now (exit code 1 if not delivered). |
 | `nod agent connect --url <u> --auth hmac\|header [--header-name N] --secret-stdin` | Nod >= 0.6.0: connect an agent. The secret goes to the Keychain. |
 | `nod agent disconnect` / `nod agent ping` | Nod >= 0.6.0: forget the connection / send a `ping` on demand. |
-| `nod agent pair <CODE> --url <u> [--auth hmac\|header] [--header-name N] [--name N] [--secret-stdin]` | Nod >= 0.7.0: connect with the code from a connection link (section 2.1.1). Prints a generated HMAC secret once. |
+| `nod agent pair --code-stdin --url <u> [--auth hmac\|header] [--header-name N] [--name N] [--secret-stdin]` | Nod >= 0.7.1: connect with the code from a connection link, on stdin line 1 (secret on line 2), section 2.1.1. Prints a generated HMAC secret once. (0.7.0: code as an argument, deprecated.) |
 | `nod agent link` | Nod >= 0.7.0: print a new connection link (invalidates the previous one). For tests and operators; the app's button does the same. |
 | `nod notifications on\|off\|status` | Desktop notifications and dock badge for finished requests. |
 | `nod mcp` | Serve the control tools over MCP (stdio). |
