@@ -1,7 +1,7 @@
 # Routine: realtime-mail
 
 **Trigger:** a new mail arrives in the user's inbox (the mail connector's "new mail" trigger).
-**Goal:** Nod shows the new mail within a minute, and any matter it changes is up to date.
+**Goal:** Quest! shows the new mail within a minute, and any matter it changes is up to date.
 **Runs as:** {{AGENT_NAME}}, read-only against mail.
 
 ## Steps
@@ -9,7 +9,7 @@
 1. **Fetch** the new message and its thread with the mail connector: ids, sender, recipients,
    subject, date, labels, snippet, and the plain-text body (cut to about 4000 characters).
    Also fetch the sent messages of that thread, to know whether the user has already replied.
-2. **Map** each message to a Nod mail item:
+2. **Map** each message to a Quest! mail item:
    - `id` = message id, `thread_id` = thread id
    - `from` = `{"name","email"}` parsed from "Name <address>", `to` = recipient list
    - `subject` (empty: `"(no subject)"`), `snippet`, `date` (RFC 3339 UTC)
