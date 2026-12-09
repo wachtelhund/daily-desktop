@@ -11,6 +11,7 @@ mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;
+mod aura;
 mod behavior;
 mod bench;
 mod chat;
@@ -3614,6 +3615,47 @@ mod tests {
         assert!(a.matter_run("m-0").is_none());
         assert!(!on_home(&a, "Working on it"));
         assert!(on_home(&a, "Do it for me"));
+    }
+
+    /// v0.8.3: the rarity aura animates from inside its widget on each
+    /// redraw: 60 frames produce no app message and no new layout.
+    #[test]
+    fn aura_animates_without_messages_or_relayout() {
+        let mut a = home(4);
+        for (m, r) in a.snap.matters.iter_mut().zip([
+            daily_core::matters::Rarity::Common,
+            daily_core::matters::Rarity::Rare,
+            daily_core::matters::Rarity::Epic,
+            daily_core::matters::Rarity::Legendary,
+        ]) {
+            m.rarity = r;
+        }
+        a.rebuild();
+        snap::draw_once(&a);
+        assert!(
+            a.card_rects.borrow().len() >= 4,
+            "cards recorded where drawn"
+        );
+        let mut sim = iced_test::Simulator::with_size(snap::settings(), snap::SIZE, view(&a));
+        let laid = aura::LAYOUTS.with(std::cell::Cell::get);
+        assert!(laid > 0);
+        let t0 = Instant::now();
+        for f in 0..60u64 {
+            let now = t0 + Duration::from_millis(f * 16);
+            let _ = sim.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+                now,
+            ))]);
+            let _ = sim.snapshot(&crate::theme::theme());
+        }
+        assert_eq!(
+            aura::LAYOUTS.with(std::cell::Cell::get),
+            laid,
+            "no relayout per frame"
+        );
+        assert!(
+            sim.into_messages().next().is_none(),
+            "no app message per frame"
+        );
     }
 
     fn shown(a: &App) -> Vec<String> {

@@ -17,10 +17,9 @@
 #      (a hover glow drawn by a custom widget's quad, e.g. under a card);
 #   7. (v0.8.0) no iced `float` in the UI: it draws in the overlay layer, above
 #      open panels; moving content uses ui/shift.rs (drawn in place).
-# One exception (v0.8.2, approved): the static rarity glow under an Ongoing
-# card. Rules 1 and 6 allow a shadow only inside `fn rarity_glow` and
-# `fn card_glow` in theme.rs; rule 5 still applies to them (no hover glow),
-# and a function of that name anywhere else is not exempt.
+# One exception (v0.8.3, Hampus): the rarity aura behind the Ongoing cards.
+# Rules 1 and 6 allow blurred light (shadow) quads only in ui/aura.rs; rule 5
+# still applies there (no hover glow), and nothing else is exempt.
 # And, should CSS ever appear: no box-shadow and no transform: scale/translate
 # inside a :hover or :active rule.
 #
@@ -41,13 +40,10 @@ pub fn button(_: &Theme, s: Status) -> Style {
     Style { background: bg, shadow: Shadow::default(), ..Default::default() }
 }
 RS
-  # The rarity glow, in theme.rs only, is allowed.
-  cat >"$t/crates/app/src/theme.rs" <<'RS'
-pub fn rarity_glow(r: Rarity, k: f32) -> Shadow {
-    Shadow { color: c(r, k), offset: Vector::new(0.0, 6.0), blur_radius: 28.0 }
-}
-pub fn card_glow(r: Rarity) -> impl Fn(&Theme) -> Style {
-    move |t| Style { shadow: rarity_glow(r, 1.0), ..card(t) }
+  # The rarity aura, in ui/aura.rs only, is allowed.
+  cat >"$t/crates/app/src/ui/aura.rs" <<'RS'
+pub fn light(c: Color, b: f32) -> Quad {
+    Quad { shadow: Shadow { color: c, offset: Vector::ZERO, blur_radius: b }, ..Quad::default() }
 }
 RS
   (cd "$t" && git init -q && git add -A) >/dev/null
@@ -61,7 +57,7 @@ RS
     'pub fn e() -> Color { theme::hover_glow() }'
     'pub fn f(h: f32) -> Quad { Quad { shadow: glow_under(h), ..Quad::default() } }'
     'pub fn g(el: E) -> E { float(el).translate(|_, _| v).into() }'
-    'pub fn rarity_glow() -> Shadow { Shadow { blur_radius: 9.0, ..Shadow::default() } }'
+    'pub fn aura_light() -> Shadow { Shadow { blur_radius: 9.0, ..Shadow::default() } }'
   )
   local i=0 b
   for b in "${bad[@]}"; do
@@ -78,13 +74,13 @@ RS
   (cd "$t" && git add -A) >/dev/null
   if "$0" "$t" >/dev/null 2>&1; then echo "self-test: press.rs lift passed" >&2; return 1; fi
   rm "$t/crates/app/src/ui/press.rs"
-  # The glow functions in theme.rs may not react to hover.
-  cat >>"$t/crates/app/src/theme.rs" <<'RS'
-pub fn card_glow_hovered(hovered: bool) -> Style { Style { shadow: if hovered { g() } else { Shadow::default() }, ..d() } }
+  # The aura may not react to hover.
+  cat >>"$t/crates/app/src/ui/aura.rs" <<'RS'
+pub fn glow_hovered(hovered: bool) -> Style { let mut s = d(); if hovered { s.shadow = g(); } s }
 RS
   (cd "$t" && git add -A) >/dev/null
-  if "$0" "$t" >/dev/null 2>&1; then echo "self-test: hover glow in theme.rs passed" >&2; return 1; fi
-  rm "$t/crates/app/src/theme.rs"
+  if "$0" "$t" >/dev/null 2>&1; then echo "self-test: hover glow in aura.rs passed" >&2; return 1; fi
+  rm "$t/crates/app/src/ui/aura.rs"
   printf '.card:hover {\n  box-shadow: 0 0 8px pink;\n}\n' >"$t/web/a.css"
   (cd "$t" && git add -A) >/dev/null
   if "$0" "$t" >/dev/null 2>&1; then echo "self-test: css hover shadow passed" >&2; return 1; fi
@@ -123,7 +119,7 @@ if [[ -n "$rs_files" ]]; then
         sub(/[^a-z_0-9].*/, "", fn_name)
       }
       { line = $0; sub(/\/\/.*/, "", line)
-        glow_ok = FILENAME ~ /(^|\/)theme\.rs$/ && (fn_name == "rarity_glow" || fn_name == "card_glow") }
+        glow_ok = FILENAME ~ /(^|\/)ui\/aura\.rs$/ }
       !glow_ok && (line ~ /Shadow[ \t]*\{/ || line ~ /blur_radius/) {
         print FILENAME ":" FNR ": shadow literal (styles return Shadow::default())"
       }

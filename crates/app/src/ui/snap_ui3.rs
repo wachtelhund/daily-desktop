@@ -427,6 +427,8 @@ fn rarity_four(a: &mut App) {
         }
     }
     a.rebuild();
+    // The aura draws where the cards were drawn: lay them out once.
+    super::snap::draw_once(a);
 }
 
 /// The app with a fix for PR 0 at `stage` (None = still pending).
@@ -592,12 +594,12 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "ongoing-rarity",
-            "v0.8.2: one card per rarity: common, rare, epic, legendary (soft static glow)",
+            "v0.8.3: one card per rarity: common, rare, epic, legendary (aura + badge)",
             with(demo_app(demo::snapshot()), rarity_four),
         ),
         (
             "ongoing-rarity-working",
-            "v0.8.2: the legendary card works (Do it for me): its glow at the top of its calm breath",
+            "v0.8.3: the legendary card works (Do it for me): a stronger, faster aura",
             with(demo_app(demo::snapshot()), |a| {
                 rarity_four(a);
                 let mi = a
@@ -609,10 +611,25 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                 let _ = a.update(Message::DoIt(mi as u32, None));
                 a.close_modal();
                 // Halfway through the breath: the brightest it gets.
-                let at = a.clock.now - crate::motion::dur::GLOW / 2;
+                let at = a.clock.now - std::time::Duration::from_millis(1200);
                 for e in &mut a.tray.list {
                     e.since = at;
                 }
+            }),
+        ),
+        (
+            "matter-detail-rarity",
+            "v0.8.3: the full-page matter view with its rarity badge next to the state",
+            with(demo_app(demo::snapshot()), |a| {
+                rarity_four(a);
+                let mi = a
+                    .snap
+                    .matters
+                    .iter()
+                    .position(|m| m.rarity == daily_core::matters::Rarity::Legendary)
+                    .unwrap_or(0);
+                let _ = a.update(Message::OpenMatter(mi as u32));
+                a.matter_since = a.clock.now - std::time::Duration::from_secs(5);
             }),
         ),
         (
@@ -1004,6 +1021,24 @@ fn snap_ui3_sizes() {
 pub fn animations() -> Vec<super::snap::Anim> {
     use super::snap::at;
     vec![
+        (
+            "aura",
+            "v0.8.3: rarity aura over time (legendary working + epic + rare); render with SNAP_FRAMES_MS=0,800,1600,2400,3200,4000",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, _| {
+                    rarity_four(a);
+                    let mi = a
+                        .snap
+                        .matters
+                        .iter()
+                        .position(|m| m.rarity == daily_core::matters::Rarity::Legendary)
+                        .unwrap_or(0);
+                    let _ = a.update(Message::DoIt(mi as u32, None));
+                    a.close_modal();
+                    super::snap::draw_once(a);
+                })
+            },
+        ),
         (
             "matter-detail-open",
             "Matter detail opens: slides in from the right (spring, ~260 ms)",

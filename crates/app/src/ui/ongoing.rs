@@ -166,6 +166,21 @@ pub fn split_fresh(app: &App) -> (Vec<u32>, Vec<u32>) {
         .partition(|&&i| actionable(app, &app.snap.matters[i as usize]))
 }
 
+/// The matter's rarity (v0.8.3): its name in the rarity colour, small caps
+/// on a faint tint of it with a 1px border in the colour.
+pub fn rarity_badge<'a>(r: daily_core::matters::Rarity) -> Element<'a, Message> {
+    container(
+        text(theme::rarity_label(r).to_uppercase())
+            .size(size::SMALL)
+            .font(theme::MONO_BOLD)
+            .color(theme::rarity_color(r))
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([space::XXS, space::SM])
+    .style(theme::rarity_badge(r))
+    .into()
+}
+
 fn state_chip<'a>(s: MatterState) -> Element<'a, Message> {
     let c = state_color(s);
     container(
@@ -514,7 +529,7 @@ fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
 /// The card for `m` (`mi` its index, for the card's messages).
 fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let done = m.state == MatterState::Done;
-    let mut head = row![state_chip(m.state)]
+    let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
         .spacing(space::SM)
         .align_y(Alignment::Center);
     for t in m.tags.iter().take(2) {
@@ -573,23 +588,13 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         );
     }
-    // The rarity glow under the card (v0.8.2): static, breathing while the
-    // matter is working (0.8.1 working state).
-    let run = app.matter_run(&m.id);
-    let working = run
-        .as_ref()
-        .is_some_and(|r| r.phase == super::RunPhase::Working);
-    let since = run.map_or(app.clock.now, |r| r.since);
-    let k = motion::glow_strength(working, since, app.clock.now);
-    let base: fn(&iced::Theme) -> container::Style = if m.state == MatterState::Blocked {
-        theme::card_accent
-    } else {
-        theme::card
-    };
-    let body = container(c)
-        .padding(space::XL)
-        .width(Length::Fill)
-        .style(theme::card_glow(base, m.rarity, k));
+    let body = container(c).padding(space::XL).width(Length::Fill).style(
+        if m.state == MatterState::Blocked {
+            theme::card_accent
+        } else {
+            theme::card
+        },
+    );
     // Done matters read muted (title, no actions) and leave after 24 h.
     let el = button(body)
         .padding(0)
@@ -767,6 +772,25 @@ fn list_view(app: &App) -> Element<'_, Message> {
         .spacing(space::LG)
         .into();
     }
+    // The rarity aura behind all the cards (v0.8.3), at their drawn places;
+    // hidden while cards leave or glide (it would sit where they were).
+    let moving = app.card_exit().is_some()
+        || list
+            .iter()
+            .any(|&mi| app.card_move(&app.snap.matters[mi as usize].id).is_some());
+    let items = list
+        .iter()
+        .map(|&mi| {
+            let m = &app.snap.matters[mi as usize];
+            super::aura::Item {
+                id: m.id.clone(),
+                rarity: m.rarity,
+                working: app
+                    .matter_run(&m.id)
+                    .is_some_and(|r| r.phase == super::RunPhase::Working),
+            }
+        })
+        .collect();
     let cards = iced::widget::responsive(move |area| {
         let two = area.width >= TWO_COLUMNS;
         // Grid position of index `i` (two columns fill row by row).
@@ -842,6 +866,14 @@ fn list_view(app: &App) -> Element<'_, Message> {
         }
     })
     .height(Length::Shrink);
+    let cards = super::aura::layer(
+        cards,
+        items,
+        &app.card_rects,
+        app.clock.boot,
+        app.clock.now,
+        moving,
+    );
     // The pointer over the cards holds their order (v0.8.1).
     let cards = iced::widget::mouse_area(cards)
         .on_enter(Message::CardsHover(true))
@@ -953,7 +985,7 @@ fn source_chip<'a>(app: &App, mi: u32, si: usize, r: &Ref) -> Element<'a, Messag
 
 fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     let m = &app.snap.matters[mi as usize];
-    let mut head = row![state_chip(m.state)]
+    let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
         .spacing(space::SM)
         .align_y(Alignment::Center);
     for t in &m.tags {
