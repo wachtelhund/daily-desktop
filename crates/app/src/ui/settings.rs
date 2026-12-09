@@ -10,12 +10,13 @@ use crate::theme::{self, color, layout, size, space};
 use iced::widget::{Column, Space, column, container, row, text};
 use iced::{Alignment, Element, Length};
 
-/// Settings has two tabs: the agent and its sources, and how the agent
-/// should behave.
+/// Settings has three tabs: the agent and its sources, how the agent
+/// should behave, and how the app looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     General,
     Behavior,
+    Appearance,
 }
 
 pub fn header(app: &App) -> Option<Header<'_>> {
@@ -30,12 +31,14 @@ pub fn header(app: &App) -> Option<Header<'_>> {
         subtitle: match app.settings_tab {
             Tab::General => "Sources and your agent".into(),
             Tab::Behavior => "How your agent works for you".into(),
+            Tab::Appearance => "How the app looks".into(),
         },
         actions: Some(
             row![
                 (app.settings_tab == Tab::Behavior).then(|| super::behavior::save_hint(app)),
                 tab("General", Tab::General),
                 tab("Behavior", Tab::Behavior),
+                tab("Appearance", Tab::Appearance),
             ]
             .spacing(space::MD)
             .align_y(Alignment::Center)
@@ -64,9 +67,9 @@ fn dot<'a>(c: iced::Color) -> Element<'a, Message> {
 /// last sync. Nothing here is specific to any provider.
 fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
     let status_color = match d.status {
-        Status::Ok => color::OK,
-        Status::Stale => color::TEXT_MUTED,
-        Status::Error => color::URGENT,
+        Status::Ok => color::OK.get(),
+        Status::Stale => color::TEXT_MUTED.get(),
+        Status::Error => color::URGENT.get(),
     };
     let last = d
         .synced_at
@@ -78,7 +81,7 @@ fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
         })
         .unwrap_or_else(|| "never synced".to_owned());
     let mut main = row![
-        icon(d.icon, color::TEXT_MUTED),
+        icon(d.icon, color::TEXT_MUTED.get()),
         text(d.label.clone())
             .size(size::BODY)
             .font(theme::SANS_SEMIBOLD)
@@ -111,7 +114,7 @@ fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
             container(super::widgets::fit_owned(
                 e.to_owned(),
                 size::SMALL,
-                color::URGENT,
+                color::URGENT.get(),
             ))
             .padding(iced::Padding::ZERO.left(icons::SIZE + space::LG)),
         );
@@ -156,16 +159,19 @@ fn agent(app: &App) -> Element<'_, Message> {
             super::connect::status_card(st, app.agent_ping.as_ref(), &app.pair, app.now)
         }
         (None, true) => column![
-            row![dot(color::ACCENT), text("Not connected").size(size::BODY)]
-                .spacing(space::LG)
-                .align_y(Alignment::Center),
+            row![
+                dot(color::ACCENT.get()),
+                text("Not connected").size(size::BODY)
+            ]
+            .spacing(space::LG)
+            .align_y(Alignment::Center),
             super::pair::view(&app.pair, true),
         ]
         .spacing(space::MD)
         .into(),
         // Connected, status not read yet.
         (None, false) => row![
-            dot(color::OK),
+            dot(color::OK.get()),
             text(app.agent_name.as_deref().unwrap_or("your agent")).size(size::BODY),
         ]
         .spacing(space::LG)
@@ -179,5 +185,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     match app.settings_tab {
         Tab::General => column![agent(app), sources(app)].spacing(space::LG).into(),
         Tab::Behavior => super::behavior::view(app),
+        Tab::Appearance => super::appearance::view(app),
     }
 }

@@ -182,7 +182,11 @@ pub fn status_card<'a>(
 ) -> Element<'a, Message> {
     let failed = s.last_delivery.as_ref().is_some_and(|d| !d.ok);
     let mut head = row![
-        dot(if failed { color::URGENT } else { color::OK }),
+        dot(if failed {
+            color::URGENT.get()
+        } else {
+            color::OK.get()
+        }),
         text(s.name.as_str())
             .size(size::BODY)
             .font(theme::SANS_SEMIBOLD),

@@ -153,21 +153,21 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
     });
     let ready = gate.accepts_press() && check.is_none();
     let c = if gate == Gate::Running {
-        color::ACCENT
+        color::ACCENT.get()
     } else if gate == Gate::TimedOut {
-        color::TEXT_MUTED
+        color::TEXT_MUTED.get()
     } else if gate == Gate::Failed {
-        color::URGENT
+        color::URGENT.get()
     } else if ready {
-        color::ACCENT
+        color::ACCENT.get()
     } else {
-        color::TEXT_FAINT
+        color::TEXT_FAINT.get()
     };
     let (glyph, label, c): (Element<'_, Message>, String, iced::Color) = match check {
         Some(_) => (
-            mono("✓").size(size::SMALL).color(color::OK).into(),
+            mono("✓").size(size::SMALL).color(color::OK.get()).into(),
             "Synced just now".to_owned(),
-            color::OK,
+            color::OK.get(),
         ),
         None => (mono(glyph).size(size::SMALL).color(c).into(), label, c),
     };

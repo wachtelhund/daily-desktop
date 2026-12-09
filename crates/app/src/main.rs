@@ -5,6 +5,7 @@
 
 mod agent;
 mod agent_req;
+mod appearance;
 mod cli;
 mod connect;
 mod devtools;

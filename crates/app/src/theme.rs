@@ -7,8 +7,8 @@
 //! - Dark only, neutral greys (no hue cast). Flat surfaces, 1 px hairline
 //!   borders ([`stroke`]). No gradients, no glow, no shadows: ever, for any
 //!   widget status (`scripts/check-calm.sh` and the tests below enforce it).
-//! - ONE accent ([`color::ACCENT`], violet): primary action, selection, links,
-//!   focus. State colours ([`color::OK`], [`color::URGENT`]) only as small
+//! - ONE accent ([`color::ACCENT.get()`], violet): primary action, selection, links,
+//!   focus. State colours ([`color::OK.get()`], [`color::URGENT.get()`]) only as small
 //!   text and pill tints ([`tone`]).
 //! - Hover: a small lightness step (`SURFACE_HOVER`) and/or a lighter neutral
 //!   border (`BORDER_HOVER`). Press: a tint. Nothing moves, grows or lifts.
@@ -20,6 +20,8 @@
 
 use iced::widget::{button, container};
 use iced::{Background, Border, Color, Font, Shadow, Theme, font};
+
+pub mod quest_style;
 
 // ---------------------------------------------------------------------------
 // Colour tokens
@@ -48,56 +50,216 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Themes (v0.9.0): Classic (the calm dark look, unchanged) and Quest (opt-in)
+// ---------------------------------------------------------------------------
+
+/// The look. Classic is the default for everyone; Quest is opt-in
+/// (Settings > Appearance) and applies at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Classic,
+    Quest,
+}
+
+thread_local! {
+    /// The look the UI thread draws with (each test thread has its own).
+    static KIND: std::cell::Cell<Kind> = const { std::cell::Cell::new(Kind::Classic) };
+    /// Building the Quest stone frame (sidebar, top bar): light text on stone.
+    static STONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Build `f` on the Quest stone frame (sidebar, top bar): tokens read inside
+/// resolve to their stone values (light text on dark stone). Classic: no-op.
+pub fn on_stone<T>(f: impl FnOnce() -> T) -> T {
+    let was = STONE.with(|c| c.replace(true));
+    let out = f();
+    STONE.with(|c| c.set(was));
+    out
+}
+
+/// Draw with `k` from now on (the app sets it before every view).
+pub fn set_kind(k: Kind) {
+    KIND.with(|c| c.set(k));
+}
+
+/// The look being drawn.
+pub fn kind() -> Kind {
+    KIND.with(|c| c.get())
+}
+
+/// True while drawing the Quest look.
+pub fn quest() -> bool {
+    kind() == Kind::Quest
+}
+
+/// A colour token: its value in each look, read when it is used (so a
+/// switch applies on the next frame, no restart).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tok {
+    pub classic: Color,
+    /// Quest, on parchment.
+    pub quest: Color,
+    /// Quest, on the stone frame ([`on_stone`]).
+    pub stone: Color,
+}
+
+impl Tok {
+    pub const fn new(classic: Color, quest: Color) -> Self {
+        Self {
+            classic,
+            quest,
+            stone: quest,
+        }
+    }
+
+    pub const fn stone(classic: Color, quest: Color, stone: Color) -> Self {
+        Self {
+            classic,
+            quest,
+            stone,
+        }
+    }
+
+    /// The colour in the look being drawn.
+    pub fn get(self) -> Color {
+        match kind() {
+            Kind::Classic => self.classic,
+            Kind::Quest if STONE.with(|c| c.get()) => self.stone,
+            Kind::Quest => self.quest,
+        }
+    }
+}
+
+/// A font token: its face in each look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontTok {
+    pub classic: Font,
+    pub quest: Font,
+}
+
+impl FontTok {
+    pub fn get(self) -> Font {
+        match kind() {
+            Kind::Classic => self.classic,
+            Kind::Quest => self.quest,
+        }
+    }
+}
+
+impl From<FontTok> for Font {
+    fn from(t: FontTok) -> Font {
+        t.get()
+    }
+}
+
+impl From<Tok> for Color {
+    fn from(t: Tok) -> Color {
+        t.get()
+    }
+}
+
+impl From<Tok> for Background {
+    fn from(t: Tok) -> Background {
+        Background::Color(t.get())
+    }
+}
+
 pub mod color {
     use super::*;
 
     /// Window background (near-black neutral grey).
-    pub const BG: Color = hex(0x0e0e11);
+    pub const BG: Tok = Tok::stone(hex(0x0e0e11), hex(0xe8d6a8), hex(0x1f1f22));
     /// Sidebar, top bar, sheets.
-    pub const BG_RAISED: Color = hex(0x131316);
+    pub const BG_RAISED: Tok = Tok::stone(hex(0x131316), hex(0xdfca98), hex(0x2b2b2e));
     /// Cards and panels.
-    pub const SURFACE: Color = hex(0x18181c);
+    pub const SURFACE: Tok = Tok::stone(hex(0x18181c), hex(0xf0e3c0), hex(0x2b2b2e));
     /// Insets inside a panel, inputs, raised rows.
-    pub const SURFACE_2: Color = hex(0x1e1e23);
+    pub const SURFACE_2: Tok = Tok::stone(hex(0x1e1e23), hex(0xe9d9b0), hex(0x333337));
     /// Hovered rows / buttons (about +2-3 % lightness over `SURFACE_2`).
-    pub const SURFACE_HOVER: Color = hex(0x232328);
+    pub const SURFACE_HOVER: Tok = Tok::stone(hex(0x232328), hex(0xe2cf9f), hex(0x3a3a3f));
     /// Selected rows / pressed.
-    pub const SURFACE_ACTIVE: Color = hex(0x28282e);
+    pub const SURFACE_ACTIVE: Tok = Tok::stone(hex(0x28282e), hex(0xd8c28e), hex(0x4a4a4f));
     /// Hairline borders and dividers.
-    pub const BORDER: Color = hex(0x2a2a30);
+    pub const BORDER: Tok = Tok::stone(hex(0x2a2a30), hex(0xa88a5c), hex(0x4a4a4f));
     /// Hovered hairline: a slightly lighter neutral.
-    pub const BORDER_HOVER: Color = hex(0x3a3a42);
+    pub const BORDER_HOVER: Tok = Tok::stone(hex(0x3a3a42), hex(0x7a5c30), hex(0x8c8c90));
 
     /// Primary text.
-    pub const TEXT: Color = hex(0xededf0);
+    pub const TEXT: Tok = Tok::stone(hex(0xededf0), hex(0x2a1a0a), hex(0xf0e2bf));
     /// Secondary text (AA on every surface).
-    pub const TEXT_MUTED: Color = hex(0xa0a0ab);
+    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x4f3a20), hex(0xcdbb94));
     /// Tertiary labels (small caps, hints); still AA on every surface.
-    pub const TEXT_FAINT: Color = hex(0x8e8e99);
+    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x5e4628), hex(0xb3a27e));
     /// Text on an accent fill.
-    pub const TEXT_ON_ACCENT: Color = hex(0x0e0e11);
+    pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xffd100), hex(0xffd100));
 
     /// THE accent (v0.5.2: one accent, violet): primary action, selection,
     /// links, focus, "needs you". AA as text on every surface and as a fill
     /// under `TEXT_ON_ACCENT`.
-    pub const ACCENT: Color = hex(0x9d8cff);
+    pub const ACCENT: Tok = Tok::stone(hex(0x9d8cff), hex(0x7a0f0a), hex(0xffd100));
     /// State: ok / active / done / synced. Small text and pill tints only.
-    pub const OK: Color = hex(0x56c596);
+    pub const OK: Tok = Tok::stone(hex(0x56c596), hex(0x1d5e1d), hex(0x7ccf7c));
     /// State: blocked / urgent / errors. Small text and pill tints only.
-    pub const URGENT: Color = hex(0xe5884a);
+    pub const URGENT: Tok = Tok::stone(hex(0xe5884a), hex(0x8f2f00), hex(0xff9a4a));
+
+    /// Page titles: Classic = primary text, Quest = the red-brown heading ink.
+    pub const HEADING: Tok = Tok::new(hex(0xededf0), hex(0x6b1d0e));
 
     /// Dimmed backdrop behind modal sheets (palette, AI sheet, help).
-    pub const BACKDROP: Color = alpha(BG, 0.78);
+    pub const BACKDROP: Tok = Tok::new(alpha(BG.classic, 0.78), alpha(hex(0x1a1208), 0.62));
 
-    /// Matter rarity (v0.8.2), WoW style: the aura behind an Ongoing card
+    /// Matter rarity (v0.8.2), classic fantasy-game colours: the aura behind an Ongoing card
     /// (ui/aura.rs) and the rarity badge.
     /// Common: a cool, near-pure white (v0.8.3: not grey).
-    pub const RARITY_COMMON: Color = hex(0xf2f8ff);
-    pub const RARITY_RARE: Color = hex(0x0070dd);
-    pub const RARITY_EPIC: Color = hex(0xa335ee);
-    pub const RARITY_LEGENDARY: Color = hex(0xff8000);
+    pub const RARITY_COMMON: Tok = Tok::new(hex(0xf2f8ff), hex(0xffffff));
+    pub const RARITY_RARE: Tok = Tok::new(hex(0x0070dd), hex(0x0070dd));
+    pub const RARITY_EPIC: Tok = Tok::new(hex(0xa335ee), hex(0xa335ee));
+    pub const RARITY_LEGENDARY: Tok = Tok::new(hex(0xff8000), hex(0xff8000));
     /// Legendary's warm hot core (some of its aura's lights).
-    pub const RARITY_LEGENDARY_CORE: Color = hex(0xffb347);
+    pub const RARITY_LEGENDARY_CORE: Tok = Tok::new(hex(0xffb347), hex(0xffb347));
+}
+
+/// Quest-only colours (v0.9.0, Hampus's spec A): the stone frame, the gold,
+/// the red buttons, the parchment edge and the quest markers. Classic never
+/// reads these.
+#[allow(
+    dead_code,
+    reason = "the Quest kit: views adopt it (markers, windows, close X)"
+)]
+pub mod quest {
+    use super::*;
+
+    /// Parchment: centre (= `color::BG` in Quest) and the warmer edge.
+    pub const PARCHMENT: Color = hex(0xe8d6a8);
+    pub const PARCHMENT_EDGE: Color = hex(0xc9ad78);
+    /// The darker rim of the parchment vignette (used at low alpha).
+    pub const VIGNETTE: Color = hex(0x8a6a3a);
+    /// Body ink and the red-brown of headings.
+    pub const INK: Color = hex(0x2a1a0a);
+    pub const HEADING: Color = hex(0x6b1d0e);
+    pub const HEADING_DEEP: Color = hex(0x5a1a0c);
+    /// The stone / metal frame and its grey bevel.
+    pub const STONE: Color = hex(0x2b2b2e);
+    pub const STONE_LIGHT: Color = hex(0x4a4a4f);
+    pub const BEVEL_LIGHT: Color = hex(0x8c8c90);
+    pub const BEVEL_DARK: Color = hex(0x151517);
+    /// Gold: banner titles, button text, quest markers.
+    pub const GOLD: Color = hex(0xffd100);
+    /// Gold trim around buttons and badges.
+    pub const GOLD_TRIM: Color = hex(0xc9a227);
+    pub const GOLD_TRIM_DARK: Color = hex(0x6e5410);
+    /// Buttons: dark red, top to bottom.
+    pub const RED: Color = hex(0x7a0f0a);
+    pub const RED_DEEP: Color = hex(0x4a0806);
+    pub const RED_LIGHT: Color = hex(0xa8281e);
+    /// The close X.
+    pub const CLOSE: Color = hex(0xc0281c);
+    /// Quest markers: outline, and the grey "working / waiting" variant.
+    pub const MARKER_OUTLINE: Color = hex(0x1a1000);
+    pub const MARKER_GREY: Color = hex(0x9d9d9d);
 }
 
 /// Fixed layout metrics (virtualised lists and the week grid rely on them).
@@ -220,32 +382,65 @@ pub mod motion {
 }
 
 // ---------------------------------------------------------------------------
-// Fonts (bundled, SIL Open Font License; see assets/fonts/OFL-*.txt)
+// Fonts (bundled, SIL Open Font License; see assets/fonts/OFL-*.txt and
+// docs/THIRD-PARTY.md)
 // ---------------------------------------------------------------------------
 
-pub const FONT_FILES: [&[u8]; 5] = [
+pub const FONT_FILES: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../assets/fonts/Inter-Bold.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    // Quest (v0.9.0): Alegreya (body) and Cinzel (titles), both OFL.
+    include_bytes!("../assets/fonts/Alegreya-Regular.ttf"),
+    include_bytes!("../assets/fonts/Alegreya-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Alegreya-Bold.ttf"),
+    include_bytes!("../assets/fonts/Cinzel-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Cinzel-Bold.ttf"),
 ];
 
+const INTER: Font = Font::with_name("Inter");
+const JETBRAINS: Font = Font::with_name("JetBrains Mono");
+/// Quest body face (readable serif).
+const ALEGREYA: Font = Font::with_name("Alegreya");
+/// Quest title face (display serif): banners and page titles.
+pub const CINZEL: Font = Font::with_name("Cinzel");
+
+const fn weight(f: Font, w: font::Weight) -> Font {
+    Font { weight: w, ..f }
+}
+
+/// The default face for text with no font of its own (the app's default
+/// font): Classic Inter. Quest text picks its face through the tokens below.
+pub const DEFAULT_FONT: Font = INTER;
+
 /// UI text.
-pub const SANS: Font = Font::with_name("Inter");
-pub const SANS_SEMIBOLD: Font = Font {
-    weight: font::Weight::Semibold,
-    ..SANS
+pub const SANS: FontTok = FontTok {
+    classic: INTER,
+    quest: ALEGREYA,
 };
-pub const SANS_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..SANS
+pub const SANS_SEMIBOLD: FontTok = FontTok {
+    classic: weight(INTER, font::Weight::Semibold),
+    quest: weight(ALEGREYA, font::Weight::Semibold),
 };
-/// Numbers, times, timestamps, counts, shortcuts.
-pub const MONO: Font = Font::with_name("JetBrains Mono");
-pub const MONO_BOLD: Font = Font {
-    weight: font::Weight::Bold,
-    ..MONO
+pub const SANS_BOLD: FontTok = FontTok {
+    classic: weight(INTER, font::Weight::Bold),
+    quest: weight(ALEGREYA, font::Weight::Bold),
+};
+/// Numbers, times, timestamps, counts, shortcuts (Quest: the body serif).
+pub const MONO: FontTok = FontTok {
+    classic: JETBRAINS,
+    quest: ALEGREYA,
+};
+pub const MONO_BOLD: FontTok = FontTok {
+    classic: weight(JETBRAINS, font::Weight::Bold),
+    quest: weight(ALEGREYA, font::Weight::Bold),
+};
+/// Page titles and banners: Classic Inter Bold, Quest Cinzel Bold.
+pub const HEADING: FontTok = FontTok {
+    classic: weight(INTER, font::Weight::Bold),
+    quest: weight(CINZEL, font::Weight::Bold),
 };
 
 // ---------------------------------------------------------------------------
@@ -256,12 +451,12 @@ pub fn theme() -> Theme {
     Theme::custom(
         "Nod Dark",
         iced::theme::Palette {
-            background: color::BG,
-            text: color::TEXT,
-            primary: color::ACCENT,
-            success: color::OK,
-            warning: color::URGENT,
-            danger: color::URGENT,
+            background: color::BG.get(),
+            text: color::TEXT.get(),
+            primary: color::ACCENT.get(),
+            success: color::OK.get(),
+            warning: color::URGENT.get(),
+            danger: color::URGENT.get(),
         },
     )
 }
@@ -284,7 +479,7 @@ fn none(r: f32) -> Border {
 
 /// The panel edge: a flat 1 px hairline (v0.5.1; was a neon gradient).
 pub fn edge_gradient() -> Background {
-    Background::Color(color::BORDER)
+    Background::Color(color::BORDER.get())
 }
 
 // --- First run -------------------------------------------------------------------
@@ -292,7 +487,7 @@ pub fn edge_gradient() -> Background {
 /// The large logo tile on the first-run screen: solid accent.
 pub fn logo_hero(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::ACCENT)),
+        background: Some(Background::Color(color::ACCENT.get())),
         border: none(radius::LG),
         shadow: Shadow::default(),
         ..Default::default()
@@ -315,25 +510,31 @@ pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
 /// Whole-window background.
 pub fn app_bg(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::BG)),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::BG.get())),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
 
 /// Sidebar: raised base with a hairline right edge (drawn by `divider_v`).
 pub fn rail(_: &Theme) -> container::Style {
+    if quest() {
+        return quest_style::rail();
+    }
     container::Style {
-        background: Some(Background::Color(color::BG_RAISED)),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::BG_RAISED.get())),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
 
 /// Top bar.
 pub fn topbar(_: &Theme) -> container::Style {
+    if quest() {
+        return quest_style::topbar();
+    }
     container::Style {
-        background: Some(Background::Color(alpha(color::BG_RAISED, 0.6))),
+        background: Some(Background::Color(alpha(color::BG_RAISED.get(), 0.6))),
         ..Default::default()
     }
 }
@@ -341,7 +542,7 @@ pub fn topbar(_: &Theme) -> container::Style {
 /// 1 px divider line (horizontal or vertical).
 pub fn divider(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::BORDER)),
+        background: Some(Background::Color(color::BORDER.get())),
         ..Default::default()
     }
 }
@@ -349,7 +550,7 @@ pub fn divider(_: &Theme) -> container::Style {
 /// The logo mark: a small solid accent tile.
 pub fn logo_mark(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::ACCENT)),
+        background: Some(Background::Color(color::ACCENT.get())),
         border: none(radius::SM),
         shadow: Shadow::default(),
         ..Default::default()
@@ -370,13 +571,16 @@ pub fn accent_bar(c: Color) -> impl Fn(&Theme) -> container::Style {
 /// (its accent is the bar next to it).
 pub fn nav_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if quest() {
+            return quest_style::nav_item(selected, status);
+        }
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, text) = if selected {
-            (alpha(color::SURFACE_ACTIVE, 0.9), color::TEXT)
+            (alpha(color::SURFACE_ACTIVE.get(), 0.9), color::TEXT.get())
         } else if hovered {
-            (color::SURFACE_HOVER, color::TEXT)
+            (color::SURFACE_HOVER.get(), color::TEXT.get())
         } else {
-            (Color::TRANSPARENT, color::TEXT_MUTED)
+            (Color::TRANSPARENT, color::TEXT_MUTED.get())
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -390,19 +594,22 @@ pub fn nav_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
 
 /// The search / palette trigger in the top bar: a glass field.
 pub fn search_trigger(_: &Theme, status: button::Status) -> button::Style {
+    if quest() {
+        return quest_style::search_trigger(status);
+    }
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: Some(Background::Color(if hovered {
-            color::SURFACE_HOVER
+            color::SURFACE_HOVER.get()
         } else {
-            alpha(color::SURFACE, 0.8)
+            alpha(color::SURFACE.get(), 0.8)
         })),
-        text_color: color::TEXT_MUTED,
+        text_color: color::TEXT_MUTED.get(),
         border: border(
             if hovered {
-                color::BORDER_HOVER
+                color::BORDER_HOVER.get()
             } else {
-                color::BORDER
+                color::BORDER.get()
             },
             radius::MD,
         ),
@@ -425,19 +632,22 @@ pub fn panel_edge(_: &Theme) -> container::Style {
 /// Inner layer of a panel.
 pub fn panel_body(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE)),
+        background: Some(Background::Color(color::SURFACE.get())),
         border: none(radius::LG - layout::EDGE),
-        text_color: Some(color::TEXT),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
 
 /// Card: surface + hairline border.
 pub fn card(_: &Theme) -> container::Style {
+    if quest() {
+        return quest_style::card();
+    }
     container::Style {
-        background: Some(Background::Color(color::SURFACE)),
-        border: border(color::BORDER, radius::LG),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::SURFACE.get())),
+        border: border(color::BORDER.get(), radius::LG),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -445,9 +655,9 @@ pub fn card(_: &Theme) -> container::Style {
 /// Hero card (AI brief): a flat, slightly raised surface, hairline edge.
 pub fn card_accent(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_2)),
-        border: border(color::BORDER, radius::LG),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::SURFACE_2.get())),
+        border: border(color::BORDER.get(), radius::LG),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -455,9 +665,9 @@ pub fn card_accent(_: &Theme) -> container::Style {
 /// Inset panel inside a card (AI insight, reading pane).
 pub fn inset(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_2)),
-        border: border(color::BORDER, radius::MD),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::SURFACE_2.get())),
+        border: border(color::BORDER.get(), radius::MD),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -465,7 +675,7 @@ pub fn inset(_: &Theme) -> container::Style {
 /// Skeleton placeholder bar (loading state; no spinner).
 pub fn skeleton(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_2)),
+        background: Some(Background::Color(color::SURFACE_2.get())),
         border: none(radius::SM),
         ..Default::default()
     }
@@ -500,10 +710,10 @@ pub fn status_dot(c: Color, filled: bool) -> impl Fn(&Theme) -> container::Style
 /// Counter chip ("0/4", key numbers): neutral chip, accent text.
 pub fn counter(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_2)),
-        border: border(color::BORDER, radius::SM),
+        background: Some(Background::Color(color::SURFACE_2.get())),
+        border: border(color::BORDER.get(), radius::SM),
         shadow: Shadow::default(),
-        text_color: Some(color::ACCENT),
+        text_color: Some(color::ACCENT.get()),
         ..Default::default()
     }
 }
@@ -511,9 +721,9 @@ pub fn counter(_: &Theme) -> container::Style {
 /// Keyboard key cap ("⌘", "K", "g").
 pub fn kbd(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_2)),
-        border: border(color::BORDER_HOVER, radius::SM),
-        text_color: Some(color::TEXT_MUTED),
+        background: Some(Background::Color(color::SURFACE_2.get())),
+        border: border(color::BORDER_HOVER.get(), radius::SM),
+        text_color: Some(color::TEXT_MUTED.get()),
         ..Default::default()
     }
 }
@@ -522,18 +732,21 @@ pub fn kbd(_: &Theme) -> container::Style {
 
 /// The primary call to action (flat magenta fill).
 pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
+    if quest() {
+        return quest_style::button_primary(status);
+    }
     // Flat fill; hover/press only shift the fill a little (no glow, no
     // white outline).
     let bg = match status {
-        button::Status::Active => color::ACCENT,
-        button::Status::Hovered => mix(color::ACCENT, color::TEXT, 0.12),
-        button::Status::Pressed => mix(color::ACCENT, color::BG, 0.15),
-        button::Status::Disabled => alpha(color::ACCENT, 0.35),
+        button::Status::Active => color::ACCENT.get(),
+        button::Status::Hovered => mix(color::ACCENT.get(), color::TEXT.get(), 0.12),
+        button::Status::Pressed => mix(color::ACCENT.get(), color::BG.get(), 0.15),
+        button::Status::Disabled => alpha(color::ACCENT.get(), 0.35),
     };
     let edge = bg;
     button::Style {
         background: Some(Background::Color(bg)),
-        text_color: color::TEXT_ON_ACCENT,
+        text_color: color::TEXT_ON_ACCENT.get(),
         border: Border {
             color: edge,
             width: stroke::HAIRLINE,
@@ -546,11 +759,30 @@ pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
 
 /// Secondary button: outlined; hover = border/colour change only.
 pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
+    if quest() {
+        return quest_style::button_ghost(status);
+    }
     let (bg, edge, text) = match status {
-        button::Status::Active => (color::SURFACE_2, color::BORDER_HOVER, color::TEXT),
-        button::Status::Hovered => (color::SURFACE_HOVER, color::ACCENT, color::TEXT),
-        button::Status::Pressed => (color::SURFACE_ACTIVE, color::ACCENT, color::TEXT),
-        button::Status::Disabled => (color::SURFACE, color::BORDER, color::TEXT_FAINT),
+        button::Status::Active => (
+            color::SURFACE_2.get(),
+            color::BORDER_HOVER.get(),
+            color::TEXT.get(),
+        ),
+        button::Status::Hovered => (
+            color::SURFACE_HOVER.get(),
+            color::ACCENT.get(),
+            color::TEXT.get(),
+        ),
+        button::Status::Pressed => (
+            color::SURFACE_ACTIVE.get(),
+            color::ACCENT.get(),
+            color::TEXT.get(),
+        ),
+        button::Status::Disabled => (
+            color::SURFACE.get(),
+            color::BORDER.get(),
+            color::TEXT_FAINT.get(),
+        ),
     };
     button::Style {
         background: Some(Background::Color(bg)),
@@ -571,13 +803,22 @@ pub fn strike(c: Color) -> impl Fn(&Theme) -> container::Style {
 
 /// Next-step checkbox: outlined; filled magenta when done.
 pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: done.then_some(Background::Color(color::ACCENT)),
+    move |_| {
+        if quest() {
+            return quest_style::checkbox(done);
+        }
+        checkbox_classic(done)
+    }
+}
+
+fn checkbox_classic(done: bool) -> container::Style {
+    container::Style {
+        background: done.then_some(Background::Color(color::ACCENT.get())),
         border: Border {
             color: if done {
-                color::ACCENT
+                color::ACCENT.get()
             } else {
-                color::BORDER_HOVER
+                color::BORDER_HOVER.get()
             },
             width: stroke::CONTROL,
             radius: radius::SM.into(),
@@ -592,11 +833,11 @@ pub fn button_fix(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: Some(Background::Color(alpha(
-            color::ACCENT,
+            color::ACCENT.get(),
             if hovered { 0.18 } else { tone::FILL },
         ))),
-        text_color: color::ACCENT,
-        border: border(alpha(color::ACCENT, tone::EDGE), radius::MD),
+        text_color: color::ACCENT.get(),
+        border: border(alpha(color::ACCENT.get(), tone::EDGE), radius::MD),
         shadow: Shadow::default(),
         snap: true,
     }
@@ -608,9 +849,9 @@ pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: None,
         text_color: if hovered {
-            color::ACCENT
+            color::ACCENT.get()
         } else {
-            color::TEXT_MUTED
+            color::TEXT_MUTED.get()
         },
         border: none(radius::SM),
         shadow: Shadow::default(),
@@ -625,18 +866,22 @@ pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, edge, shadow) = if selected {
             (
-                color::SURFACE_ACTIVE,
-                color::BORDER_HOVER,
+                color::SURFACE_ACTIVE.get(),
+                color::BORDER_HOVER.get(),
                 Shadow::default(),
             )
         } else if hovered {
-            (color::SURFACE_HOVER, color::BORDER, Shadow::default())
+            (
+                color::SURFACE_HOVER.get(),
+                color::BORDER.get(),
+                Shadow::default(),
+            )
         } else {
             (Color::TRANSPARENT, Color::TRANSPARENT, Shadow::default())
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: color::TEXT,
+            text_color: color::TEXT.get(),
             border: border(edge, radius::MD),
             shadow,
             snap: true,
@@ -647,26 +892,29 @@ pub fn row_item(selected: bool) -> impl Fn(&Theme, button::Status) -> button::St
 /// Segmented filter / tab chip / source chip; selected = raised, no colour.
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        if quest() {
+            return quest_style::chip(selected, status);
+        }
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, edge, text, shadow) = if selected {
             (
-                color::SURFACE_ACTIVE,
-                color::BORDER_HOVER,
-                color::TEXT,
+                color::SURFACE_ACTIVE.get(),
+                color::BORDER_HOVER.get(),
+                color::TEXT.get(),
                 Shadow::default(),
             )
         } else if hovered {
             (
-                color::SURFACE_HOVER,
-                color::BORDER_HOVER,
-                color::TEXT,
+                color::SURFACE_HOVER.get(),
+                color::BORDER_HOVER.get(),
+                color::TEXT.get(),
                 Shadow::default(),
             )
         } else {
             (
-                color::SURFACE_2,
-                color::BORDER,
-                color::TEXT_MUTED,
+                color::SURFACE_2.get(),
+                color::BORDER.get(),
+                color::TEXT_MUTED.get(),
                 Shadow::default(),
             )
         };
@@ -680,12 +928,42 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     }
 }
 
+/// A selectable option card (Settings > Appearance): the chosen one has an
+/// accent edge; hover = a lighter edge only.
+pub fn choice(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let edge = if selected {
+            color::ACCENT.get()
+        } else if hovered {
+            color::BORDER_HOVER.get()
+        } else {
+            color::BORDER.get()
+        };
+        button::Style {
+            background: Some(Background::Color(color::SURFACE.get())),
+            text_color: color::TEXT.get(),
+            border: Border {
+                color: edge,
+                width: if selected {
+                    stroke::CONTROL
+                } else {
+                    stroke::HAIRLINE
+                },
+                radius: radius::LG.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 // --- Overlays -----------------------------------------------------------------
 
 /// Dimmed full-window backdrop behind a modal.
 pub fn backdrop(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::BACKDROP)),
+        background: Some(Background::Color(color::BACKDROP.get())),
         ..Default::default()
     }
 }
@@ -696,13 +974,13 @@ pub fn backdrop(_: &Theme) -> container::Style {
 
 fn field_border(focused: bool, hovered: bool) -> (Border, Color) {
     let edge = if focused {
-        color::ACCENT
+        color::ACCENT.get()
     } else if hovered {
-        color::BORDER_HOVER
+        color::BORDER_HOVER.get()
     } else {
-        color::BORDER
+        color::BORDER.get()
     };
-    (border(edge, radius::MD), alpha(color::ACCENT, 0.45))
+    (border(edge, radius::MD), alpha(color::ACCENT.get(), 0.45))
 }
 
 /// The palette's search field: borderless, sits inside the glass sheet.
@@ -713,10 +991,10 @@ pub fn input_bare(
     iced::widget::text_input::Style {
         background: Background::Color(Color::TRANSPARENT),
         border: none(radius::MD),
-        icon: color::TEXT_MUTED,
-        placeholder: color::TEXT_FAINT,
-        value: color::TEXT,
-        selection: alpha(color::ACCENT, 0.45),
+        icon: color::TEXT_MUTED.get(),
+        placeholder: color::TEXT_FAINT.get(),
+        value: color::TEXT.get(),
+        selection: alpha(color::ACCENT.get(), 0.45),
     }
 }
 
@@ -725,17 +1003,20 @@ pub fn field(
     _: &Theme,
     status: iced::widget::text_input::Status,
 ) -> iced::widget::text_input::Style {
+    if quest() {
+        return quest_style::field(status);
+    }
     use iced::widget::text_input::Status as S;
     let (b, selection) = field_border(
         matches!(status, S::Focused { .. }),
         matches!(status, S::Hovered | S::Focused { is_hovered: true }),
     );
     iced::widget::text_input::Style {
-        background: Background::Color(color::BG),
+        background: Background::Color(color::BG.get()),
         border: b,
-        icon: color::TEXT_MUTED,
-        placeholder: color::TEXT_FAINT,
-        value: color::TEXT,
+        icon: color::TEXT_MUTED.get(),
+        placeholder: color::TEXT_FAINT.get(),
+        value: color::TEXT.get(),
         selection,
     }
 }
@@ -745,16 +1026,19 @@ pub fn editor(
     _: &Theme,
     status: iced::widget::text_editor::Status,
 ) -> iced::widget::text_editor::Style {
+    if quest() {
+        return quest_style::editor(status);
+    }
     use iced::widget::text_editor::Status as S;
     let (b, selection) = field_border(
         matches!(status, S::Focused { .. }),
         matches!(status, S::Hovered | S::Focused { is_hovered: true }),
     );
     iced::widget::text_editor::Style {
-        background: Background::Color(color::BG),
+        background: Background::Color(color::BG.get()),
         border: b,
-        placeholder: color::TEXT_FAINT,
-        value: color::TEXT,
+        placeholder: color::TEXT_FAINT.get(),
+        value: color::TEXT.get(),
         selection,
     }
 }
@@ -764,6 +1048,9 @@ pub fn scrollbar(
     _: &Theme,
     status: iced::widget::scrollable::Status,
 ) -> iced::widget::scrollable::Style {
+    if quest() {
+        return quest_style::scrollbar(status);
+    }
     use iced::widget::scrollable::{AutoScroll, Rail, Scroller, Status, Style};
     let active = matches!(status, Status::Dragged { .. } | Status::Hovered { .. });
     let rail = Rail {
@@ -771,9 +1058,9 @@ pub fn scrollbar(
         border: none(radius::ROUND),
         scroller: Scroller {
             background: Background::Color(if active {
-                alpha(color::ACCENT, 0.6)
+                alpha(color::ACCENT.get(), 0.6)
             } else {
-                alpha(color::BORDER_HOVER, 0.6)
+                alpha(color::BORDER_HOVER.get(), 0.6)
             }),
             border: none(radius::ROUND),
         },
@@ -784,10 +1071,10 @@ pub fn scrollbar(
         horizontal_rail: rail,
         gap: None,
         auto_scroll: AutoScroll {
-            background: Background::Color(color::SURFACE_2),
-            border: border(color::BORDER, radius::ROUND),
+            background: Background::Color(color::SURFACE_2.get()),
+            border: border(color::BORDER.get(), radius::ROUND),
             shadow: Shadow::default(),
-            icon: color::TEXT_MUTED,
+            icon: color::TEXT_MUTED.get(),
         },
     }
 }
@@ -797,10 +1084,10 @@ pub fn scrollbar(
 /// Accent colour for an AI priority.
 pub fn priority_color(p: daily_core::Priority) -> Color {
     match p {
-        daily_core::Priority::Urgent => color::URGENT,
-        daily_core::Priority::High => color::ACCENT,
-        daily_core::Priority::Normal => color::TEXT_MUTED,
-        daily_core::Priority::Low => color::TEXT_MUTED,
+        daily_core::Priority::Urgent => color::URGENT.get(),
+        daily_core::Priority::High => color::ACCENT.get(),
+        daily_core::Priority::Normal => color::TEXT_MUTED.get(),
+        daily_core::Priority::Low => color::TEXT_MUTED.get(),
     }
 }
 
@@ -814,9 +1101,9 @@ pub mod overlay {
 
     /// Panel fill for the palette and AI sheet: fully OPAQUE. iced has no
     /// backdrop blur, so any alpha lets the page behind bleed through.
-    pub const GLASS: Color = color::BG_RAISED;
+    pub const GLASS: Tok = color::BG_RAISED;
     /// Inner field of the palette input.
-    pub const FIELD: Color = color::BG;
+    pub const FIELD: Tok = color::BG;
     /// Edge alpha (kept for callers; the edge is a flat hairline).
     pub const EDGE_ALPHA: f32 = 1.0;
     /// Width of the panel edge.
@@ -836,7 +1123,7 @@ pub mod overlay {
 }
 
 fn edge_gradient_a(_a: f32) -> Background {
-    Background::Color(color::BORDER_HOVER)
+    Background::Color(color::BORDER_HOVER.get())
 }
 
 /// Outer shell that paints a flat 1 px edge: wrap the panel in a container
@@ -845,7 +1132,7 @@ pub fn gradient_edge(r: f32, _active: bool) -> impl Fn(&Theme) -> container::Sty
     move |_| container::Style {
         background: Some(edge_gradient_a(overlay::EDGE_ALPHA)),
         border: Border {
-            color: alpha(color::BORDER, 0.0),
+            color: alpha(color::BORDER.get(), 0.0),
             width: 0.0,
             radius: r.into(),
         },
@@ -857,13 +1144,13 @@ pub fn gradient_edge(r: f32, _active: bool) -> impl Fn(&Theme) -> container::Sty
 /// The glass body inside [`gradient_edge`].
 pub fn glass(r: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(overlay::GLASS)),
+        background: Some(Background::Color(overlay::GLASS.get())),
         border: Border {
-            color: alpha(color::BORDER, 0.0),
+            color: alpha(color::BORDER.get(), 0.0),
             width: 0.0,
             radius: (r - overlay::EDGE_W).max(0.0).into(),
         },
-        text_color: Some(color::TEXT),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -872,10 +1159,10 @@ pub fn glass(r: f32) -> impl Fn(&Theme) -> container::Style {
 /// thin accent hairline; the one accent besides the selected nav item).
 pub fn input_focus(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(overlay::FIELD)),
-        border: border(alpha(color::ACCENT, 0.6), radius::MD),
+        background: Some(Background::Color(overlay::FIELD.get())),
+        border: border(alpha(color::ACCENT.get(), 0.6), radius::MD),
         shadow: Shadow::default(),
-        text_color: Some(color::TEXT),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -883,7 +1170,7 @@ pub fn input_focus(_: &Theme) -> container::Style {
 /// Small-caps section label colour block (no background).
 pub fn section_rule(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::BORDER, 0.6))),
+        background: Some(Background::Color(alpha(color::BORDER.get(), 0.6))),
         ..Default::default()
     }
 }
@@ -891,17 +1178,17 @@ pub fn section_rule(_: &Theme) -> container::Style {
 /// The AI result panel: inset, with a magenta hairline while streaming (active).
 pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(alpha(color::BG, 0.65))),
+        background: Some(Background::Color(alpha(color::BG.get(), 0.65))),
         border: border(
             if active {
-                alpha(color::ACCENT, tone::EDGE_LIVE)
+                alpha(color::ACCENT.get(), tone::EDGE_LIVE)
             } else {
-                color::BORDER
+                color::BORDER.get()
             },
             radius::MD,
         ),
         shadow: Shadow::default(),
-        text_color: Some(color::TEXT),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -909,9 +1196,9 @@ pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
 /// One proposed action card in the AI sheet.
 pub fn action_card(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE)),
-        border: border(color::BORDER, radius::MD),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::SURFACE.get())),
+        border: border(color::BORDER.get(), radius::MD),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -919,9 +1206,9 @@ pub fn action_card(_: &Theme) -> container::Style {
 /// An action that must not be approved ("Already replied"): dimmed.
 pub fn action_card_dim(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::SURFACE, 0.5))),
-        border: border(alpha(color::BORDER, 0.5), radius::MD),
-        text_color: Some(color::TEXT_FAINT),
+        background: Some(Background::Color(alpha(color::SURFACE.get(), 0.5))),
+        border: border(alpha(color::BORDER.get(), 0.5), radius::MD),
+        text_color: Some(color::TEXT_FAINT.get()),
         ..Default::default()
     }
 }
@@ -947,7 +1234,7 @@ pub fn button_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
             background: Some(Background::Color(if hovered { c } else { alpha(c, 0.85) })),
-            text_color: color::TEXT_ON_ACCENT,
+            text_color: color::TEXT_ON_ACCENT.get(),
             border: border(c, radius::SM),
             shadow: Shadow::default(),
             snap: true,
@@ -972,9 +1259,9 @@ pub fn avatar(c: Color) -> impl Fn(&Theme) -> container::Style {
 /// Quoted history in the reader: a violet hairline on the left only.
 pub fn quote_rail(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::ACCENT, 0.06))),
+        background: Some(Background::Color(alpha(color::ACCENT.get(), 0.06))),
         border: Border {
-            color: alpha(color::ACCENT, 0.4),
+            color: alpha(color::ACCENT.get(), 0.4),
             width: 1.0,
             radius: radius::SM.into(),
         },
@@ -987,16 +1274,16 @@ pub fn thread_stub(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: Some(Background::Color(if hovered {
-            color::SURFACE_HOVER
+            color::SURFACE_HOVER.get()
         } else {
-            alpha(color::SURFACE, 0.6)
+            alpha(color::SURFACE.get(), 0.6)
         })),
-        text_color: color::TEXT,
+        text_color: color::TEXT.get(),
         border: border(
             if hovered {
-                color::BORDER_HOVER
+                color::BORDER_HOVER.get()
             } else {
-                color::BORDER
+                color::BORDER.get()
             },
             radius::MD,
         ),
@@ -1010,13 +1297,13 @@ pub fn thread_stub(_: &Theme, status: button::Status) -> button::Style {
 /// (the agent is working or an action is running).
 pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(color::SURFACE)),
+        background: Some(Background::Color(color::SURFACE.get())),
         border: border(
             alpha(c, if live { tone::EDGE_LIVE } else { tone::EDGE }),
             radius::LG,
         ),
         shadow: Shadow::default(),
-        text_color: Some(color::TEXT),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -1033,7 +1320,7 @@ pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
 /// An action's progress track at opacity `a` (fades out once done).
 pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(alpha(color::ACCENT, 0.18 * a))),
+        background: Some(Background::Color(alpha(color::ACCENT.get(), 0.18 * a))),
         border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
@@ -1042,7 +1329,7 @@ pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
 /// The agent "working" track and its travelling segment.
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::ACCENT, 0.18))),
+        background: Some(Background::Color(alpha(color::ACCENT.get(), 0.18))),
         border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
@@ -1051,7 +1338,7 @@ pub fn agent_track(_: &Theme) -> container::Style {
 /// Progress / working fill: one flat, calm accent (no neon sweep).
 pub fn agent_segment(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::ACCENT)),
+        background: Some(Background::Color(color::ACCENT.get())),
         border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
@@ -1060,9 +1347,9 @@ pub fn agent_segment(_: &Theme) -> container::Style {
 /// Inset preview of exactly what an action will do.
 pub fn preview(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::BG, 0.7))),
-        border: border(color::BORDER, radius::MD),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(alpha(color::BG.get(), 0.7))),
+        border: border(color::BORDER.get(), radius::MD),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -1076,7 +1363,7 @@ pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Sty
                 c,
                 if hovered { 0.16 } else { tone::FILL },
             ))),
-            text_color: color::TEXT,
+            text_color: color::TEXT.get(),
             border: border(alpha(c, tone::EDGE), radius::MD),
             shadow: Shadow::default(),
             snap: true,
@@ -1087,9 +1374,9 @@ pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Sty
 /// A small tooltip bubble.
 pub fn tooltip(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_2)),
-        border: border(color::BORDER, radius::SM),
-        text_color: Some(color::TEXT),
+        background: Some(Background::Color(color::SURFACE_2.get())),
+        border: border(color::BORDER.get(), radius::SM),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
@@ -1097,9 +1384,9 @@ pub fn tooltip(_: &Theme) -> container::Style {
 /// Unseen-count badge on the activity pill.
 pub fn activity_badge(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::ACCENT)),
+        background: Some(Background::Color(color::ACCENT.get())),
         border: none(radius::ROUND),
-        text_color: Some(color::TEXT_ON_ACCENT),
+        text_color: Some(color::TEXT_ON_ACCENT.get()),
         ..Default::default()
     }
 }
@@ -1107,7 +1394,7 @@ pub fn activity_badge(_: &Theme) -> container::Style {
 /// Keyboard focus ring around a list row: a thin accent hairline, no fill.
 pub fn focus_ring(_: &Theme) -> container::Style {
     container::Style {
-        border: border(alpha(color::ACCENT, 0.6), radius::MD),
+        border: border(alpha(color::ACCENT.get(), 0.6), radius::MD),
         ..Default::default()
     }
 }
@@ -1116,10 +1403,10 @@ pub fn focus_ring(_: &Theme) -> container::Style {
 pub fn rarity_color(r: daily_core::matters::Rarity) -> Color {
     use daily_core::matters::Rarity as R;
     match r {
-        R::Common => color::RARITY_COMMON,
-        R::Rare => color::RARITY_RARE,
-        R::Epic => color::RARITY_EPIC,
-        R::Legendary => color::RARITY_LEGENDARY,
+        R::Common => color::RARITY_COMMON.get(),
+        R::Rare => color::RARITY_RARE.get(),
+        R::Epic => color::RARITY_EPIC.get(),
+        R::Legendary => color::RARITY_LEGENDARY.get(),
     }
 }
 
@@ -1208,22 +1495,22 @@ mod tests {
     #[test]
     fn body_text_meets_wcag_aa_on_all_surfaces() {
         for bg in [
-            color::BG,
-            color::BG_RAISED,
-            color::SURFACE,
-            color::SURFACE_2,
-            color::SURFACE_HOVER,
-            color::SURFACE_ACTIVE,
+            color::BG.get(),
+            color::BG_RAISED.get(),
+            color::SURFACE.get(),
+            color::SURFACE_2.get(),
+            color::SURFACE_HOVER.get(),
+            color::SURFACE_ACTIVE.get(),
         ] {
             for fg in [
-                color::TEXT,
-                color::TEXT_MUTED,
-                color::TEXT_FAINT,
-                color::ACCENT,
-                color::ACCENT,
-                color::URGENT,
-                color::ACCENT,
-                color::OK,
+                color::TEXT.get(),
+                color::TEXT_MUTED.get(),
+                color::TEXT_FAINT.get(),
+                color::ACCENT.get(),
+                color::ACCENT.get(),
+                color::URGENT.get(),
+                color::ACCENT.get(),
+                color::OK.get(),
             ] {
                 assert!(
                     contrast(fg, bg) >= 4.5,
@@ -1232,15 +1519,15 @@ mod tests {
                 );
             }
         }
-        assert!(contrast(color::TEXT_ON_ACCENT, color::ACCENT) >= 4.5);
+        assert!(contrast(color::TEXT_ON_ACCENT.get(), color::ACCENT.get()) >= 4.5);
     }
 
     #[test]
     fn palette_matches_brief() {
-        assert_eq!(color::BG, hex(0x0e0e11));
-        assert_eq!(color::SURFACE, hex(0x18181c));
-        assert_eq!(color::ACCENT, hex(0x9d8cff));
-        assert_eq!(color::TEXT, hex(0xededf0));
+        assert_eq!(color::BG.get(), hex(0x0e0e11));
+        assert_eq!(color::SURFACE.get(), hex(0x18181c));
+        assert_eq!(color::ACCENT.get(), hex(0x9d8cff));
+        assert_eq!(color::TEXT.get(), hex(0xededf0));
     }
 
     /// v0.5.2: the base is neutral grey (no hue cast) and hover is a small
@@ -1248,19 +1535,19 @@ mod tests {
     #[test]
     fn surfaces_are_neutral_and_hover_is_subtle() {
         for c in [
-            color::BG,
-            color::BG_RAISED,
-            color::SURFACE,
-            color::SURFACE_2,
-            color::SURFACE_HOVER,
-            color::SURFACE_ACTIVE,
-            color::BORDER,
-            color::BORDER_HOVER,
+            color::BG.get(),
+            color::BG_RAISED.get(),
+            color::SURFACE.get(),
+            color::SURFACE_2.get(),
+            color::SURFACE_HOVER.get(),
+            color::SURFACE_ACTIVE.get(),
+            color::BORDER.get(),
+            color::BORDER_HOVER.get(),
         ] {
             let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
             assert!(spread <= 0.04, "{c:?} is not neutral");
         }
-        let step = lum(color::SURFACE_HOVER) - lum(color::SURFACE_2);
+        let step = lum(color::SURFACE_HOVER.get()) - lum(color::SURFACE_2.get());
         assert!(step > 0.0 && step < 0.01, "hover step {step}");
     }
 
@@ -1270,7 +1557,7 @@ mod tests {
         const { assert!(tone::FILL <= 0.12) };
         // State styles draw no shadow.
         let t = theme();
-        assert_eq!(pill(color::URGENT)(&t).shadow, Shadow::default());
+        assert_eq!(pill(color::URGENT.get())(&t).shadow, Shadow::default());
         assert_eq!(card(&t).shadow, Shadow::default());
         let b = button_primary(&t, button::Status::Hovered);
         assert_eq!(b.shadow, Shadow::default());
@@ -1306,9 +1593,9 @@ mod tests {
             Box::new(row_item(true)),
             Box::new(chip(false)),
             Box::new(chip(true)),
-            Box::new(button_pill(color::OK)),
+            Box::new(button_pill(color::OK.get())),
             Box::new(thread_stub),
-            Box::new(activity_pill(color::ACCENT)),
+            Box::new(activity_pill(color::ACCENT.get())),
         ];
         for (n, f) in styles.iter().enumerate() {
             for st in all {
