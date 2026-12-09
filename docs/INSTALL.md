@@ -24,19 +24,19 @@ for the built-in updater; you do not need them.)
 
 ## 3. First open
 
-Open **Nod** from Applications. Releases from 0.7.1 on are signed with a Developer ID and
-notarized by Apple, so macOS only shows its usual one-time question for apps from the
-internet ("Nod is an app downloaded from the Internet. Are you sure you want to open it?").
-Click **Open**. No other step is needed, and updates install themselves in the background.
+The release notes say how a release is signed.
 
-### If you have an older, unsigned build (0.7.0 or earlier)
+**Signed with a Developer ID and notarized:** open **Nod** from Applications. macOS only shows
+its usual one-time question for apps from the internet ("Nod is an app downloaded from the
+Internet. Are you sure you want to open it?"). Click **Open**. Nothing else is needed.
 
-macOS blocks the first open of those builds with "Nod cannot be opened because the developer
-cannot be verified". Use **one** of these, once: in Finder, right-click (or Control-click)
-**Nod** in Applications and choose **Open**, then **Open** again; or try to open it, then
-click **Open Anyway** in **System Settings → Privacy & Security**; or run
-`xattr -dr com.apple.quarantine /Applications/Nod.app` in Terminal. Updating to a signed
-release removes the need for this.
+**Ad-hoc signed** (no Developer ID): macOS blocks the first open with "Nod cannot be opened
+because the developer cannot be verified". Use **one** of these, once: in Finder, right-click
+(or Control-click) **Nod** in Applications and choose **Open**, then **Open** again; or try to
+open it, then click **Open Anyway** in **System Settings → Privacy & Security**; or run
+`xattr -dr com.apple.quarantine /Applications/Nod.app` in Terminal.
+
+Either way, updates install themselves in the background afterwards.
 
 ## 4. Connect your agent
 
@@ -62,8 +62,9 @@ agent finishes something), and, only if you use the local mail or calendar reade
 of your agent, **Calendars** and **Full Disk Access**. Grant them in **System Settings →
 Privacy & Security** when Nod or your agent asks.
 
-Updating from an unsigned build (0.7.0 or earlier) to a signed one changes Nod's signature, so
+The first update from an ad-hoc build to a Developer ID signed one changes Nod's signature, so
 macOS asks **once more** for permissions Nod already had. After that, signed updates keep them.
+Ad-hoc builds have a new signature every time, so macOS may ask again after each update.
 
 ## Uninstall
 
