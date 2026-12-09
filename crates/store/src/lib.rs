@@ -42,6 +42,68 @@ use std::sync::{Arc, Mutex};
 /// Current schema version (`PRAGMA user_version`).
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
+/// Apply pending `migrations` (step i sets `user_version` = i + 1) under one `BEGIN
+/// IMMEDIATE`: the version is read inside the write lock, so two processes opening a new
+/// database at once (the app and a `nod` command on a clean install) cannot both migrate.
+/// Before v0.8.0 they could: the late one replayed step 1, set `user_version` back to 1 over
+/// the finished schema, and every later open failed on step 2 ("duplicate column name"). Such a
+/// database is repaired here: each old step ran in its own transaction, so a step whose objects
+/// already exist was applied in full and only its version number was lost. (`memory.sqlite`
+/// has its own equivalent in `memory.rs`.)
+pub(crate) fn migrate_conn(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(st)?;
+    let mut tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(st)?;
+    let version: i64 = tx
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(st)?;
+    let latest = migrations.len() as i64;
+    if version > latest {
+        return Err(Error::Storage(format!(
+            "database schema v{version} is newer than this build (v{latest})"
+        )));
+    }
+    for (i, sql) in migrations.iter().enumerate().skip(version.max(0) as usize) {
+        let sp = tx.savepoint().map_err(st)?;
+        match sp.execute_batch(sql) {
+            Ok(()) => sp.commit().map_err(st)?,
+            Err(e) if step_already_applied(&e) => drop(sp), // rolls back this step only
+            Err(e) => return Err(st(e)),
+        }
+        tx.pragma_update(None, "user_version", (i + 1) as i64)
+            .map_err(st)?;
+    }
+    tx.commit().map_err(st)?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(st)?;
+    Ok(())
+}
+
+/// Retry `open` while SQLite reports the database locked or busy (up to 10 s): SQLite can
+/// answer the WAL switch of a new database with "locked" without waiting.
+pub(crate) fn open_retrying<T>(mut open: impl FnMut() -> Result<T>) -> Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match open() {
+            Err(Error::Storage(m))
+                if (m.contains("locked") || m.contains("busy"))
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// A migration step failed because what it creates is already there (see [`migrate_conn`]).
+fn step_already_applied(e: &rusqlite::Error) -> bool {
+    let m = e.to_string();
+    m.contains("duplicate column name") || m.contains("already exists")
+}
+
 /// Schema migrations, applied in order inside one transaction each.
 pub const MIGRATIONS: &[&str] = &[
     // v1: documents + kv + source status
@@ -377,14 +439,17 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(st)?;
-        Self::init(conn, true)
+        // Several processes may open a new database at once (the app and a `nod` command).
+        open_retrying(|| {
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(st)?;
+            Self::init(conn, true)
+        })
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -398,6 +463,9 @@ impl Store {
     }
 
     fn init(conn: Connection, wal: bool) -> Result<Self> {
+        // First: switching a new database to WAL needs the lock another opener may hold.
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .map_err(st)?;
         if wal {
             conn.pragma_update(None, "journal_mode", "WAL")
                 .map_err(st)?;
@@ -420,23 +488,7 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<()> {
-        let version: i64 = self
-            .conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(st)?;
-        if version > SCHEMA_VERSION {
-            return Err(Error::Storage(format!(
-                "database schema v{version} is newer than this build (v{SCHEMA_VERSION})"
-            )));
-        }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-            let tx = self.conn.transaction().map_err(st)?;
-            tx.execute_batch(sql).map_err(st)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)
-                .map_err(st)?;
-            tx.commit().map_err(st)?;
-        }
-        Ok(())
+        migrate_conn(&mut self.conn, MIGRATIONS)
     }
 
     pub fn schema_version(&self) -> Result<i64> {
@@ -1609,5 +1661,67 @@ mod tests {
         let mut ids = s.ids(Collection::Mail).unwrap();
         ids.sort();
         assert_eq!(ids.len(), daily_core::fixtures::mail().len());
+    }
+
+    #[test]
+    fn repairs_a_schema_whose_version_was_set_back() {
+        let d = std::env::temp_dir().join(format!("nod-store-regressed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("daily.sqlite");
+        drop(Store::open(&p).unwrap());
+        // The pre-0.8.0 race: a late opener wrote user_version = 1 over the full schema.
+        Connection::open(&p)
+            .unwrap()
+            .pragma_update(None, "user_version", 1)
+            .unwrap();
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn concurrent_first_opens_migrate_once() {
+        let d = std::env::temp_dir().join(format!("nod-store-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("daily.sqlite");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (p, b) = (p.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    Store::open(&p).map(|s| s.schema_version().unwrap())
+                })
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap().unwrap(), SCHEMA_VERSION);
+        }
+        assert_eq!(
+            Store::open(&p).unwrap().schema_version().unwrap(),
+            SCHEMA_VERSION
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn concurrent_first_opens_of_the_memory_db() {
+        let d = std::env::temp_dir().join(format!("nod-memdb-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("memory.sqlite");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (p, b) = (p.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    crate::memory::MemoryDb::open(&p).map(|_| ())
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -76,6 +76,14 @@ pub enum Request {
     PairStart,
     /// Pairing state: none, waiting, connected or expired (Nod >= 0.7.0).
     PairStatus,
+    /// Development builds only (scripts/clean-e2e.sh): queue a request to the agent as the UI
+    /// would, e.g. `do_it` on a matter. Not a method (no MCP tool); release builds refuse it.
+    DevRequest {
+        kind: String,
+        matter_id: String,
+        #[serde(default)]
+        step_id: Option<String>,
+    },
 }
 
 fn yes() -> bool {
@@ -540,6 +548,7 @@ impl Request {
             Request::AgentStatus => "agent.status",
             Request::PairStart => "pair.start",
             Request::PairStatus => "pair.status",
+            Request::DevRequest { .. } => "dev.request",
         }
     }
 }
