@@ -5,9 +5,10 @@ use super::page::Header;
 use super::widgets::{empty, item_row, rows, section};
 use super::{App, Message, Sel};
 use crate::theme::{self, color, space};
+use crate::ui::widgets::text;
 use daily_core::ItemRef;
 use iced::Element;
-use iced::widget::{column, text};
+use iced::widget::column;
 
 pub fn header(app: &App) -> Option<Header<'_>> {
     let n = app.snap.insights.len();

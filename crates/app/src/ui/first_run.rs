@@ -11,9 +11,10 @@ use super::Message;
 use super::sources::{Declared, Status};
 use super::widgets::{mono, muted};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
 use daily_core::SourceState;
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
 pub type HandshakeResult = Result<daily_agentlink::Handshake, String>;

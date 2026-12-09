@@ -4,7 +4,8 @@
 use super::snap::{demo_app, render_el};
 use super::{App, Message, Page, demo};
 use crate::theme::{self, Kind, color, size, space};
-use iced::widget::{Space, button, column, container, row, text, text_input};
+use crate::ui::widgets::text;
+use iced::widget::{Space, button, column, container, row, text_input};
 use iced::{Alignment, Element, Length, Theme};
 use std::path::PathBuf;
 

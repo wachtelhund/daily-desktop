@@ -11,11 +11,12 @@ use super::{avatar, dec, fit, hline, label};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::page::Header;
 use crate::ui::sources::{self, Ref};
+use crate::ui::widgets::text;
 use crate::ui::widgets::{ghost, mono, muted};
 use crate::ui::{App, Message};
 use chrono::Local;
 use daily_core::Snapshot;
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use iced::widget::{Column, button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 
 /// What a ref points at.

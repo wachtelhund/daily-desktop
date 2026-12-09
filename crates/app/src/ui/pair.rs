@@ -11,8 +11,9 @@ use super::Message;
 use super::connect::Hidden;
 use super::widgets::{faint, ghost, mono, primary};
 use crate::theme::{color, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, Utc};
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Element, Length};
 use std::time::{Duration, Instant};
 

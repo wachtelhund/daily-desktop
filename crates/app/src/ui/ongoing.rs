@@ -13,10 +13,11 @@ use super::widgets::{clamp, faint, fit, label, mono, muted};
 use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, layout, radius, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, Datelike, Local, Utc};
 use daily_core::Snapshot;
 use daily_core::matters::{Matter, MatterState};
-use iced::widget::{Column, Space, button, column, container, row, text};
+use iced::widget::{Column, Space, button, column, container, row};
 use iced::{Alignment, Color, Element, Length};
 
 /// Next steps shown on a home card.

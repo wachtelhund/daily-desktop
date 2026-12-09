@@ -20,7 +20,8 @@
 
 use super::Message;
 use crate::theme::{self, color, space};
-use iced::widget::{Column, Row, column, container, rich_text, row, scrollable, span, text};
+use crate::ui::widgets::text;
+use iced::widget::{Column, Row, column, container, rich_text, row, scrollable, span};
 use iced::{Alignment, Color, Element, Font, Length, font};
 
 /// How a message's text is to be read (dd-link's wire field; absent is

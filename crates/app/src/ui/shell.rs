@@ -6,8 +6,9 @@ use super::page::{self, Header};
 use super::widgets::{divider_h, divider_v, dot, faint, keys, label, mono, muted};
 use super::{App, Message, Page, derived};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use daily_core::SourceState;
-use iced::widget::{Column, Space, button, column, container, row, scrollable, text};
+use iced::widget::{Column, Space, button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -28,6 +29,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => body,
     };
     let content = super::anim::slide(content, app.view_progress(), color::BG.get());
+    let content = if theme::quest() {
+        // Quest: the page is parchment with a darker rim (under the content).
+        iced::widget::stack![vignette(true), vignette(false), content].into()
+    } else {
+        content
+    };
     row![
         sidebar(app),
         divider_v(),
@@ -36,6 +43,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill),
     ]
     .into()
+}
+
+fn vignette<'a>(across: bool) -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_: &iced::Theme| theme::quest_style::vignette(across))
+        .into()
 }
 
 pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {

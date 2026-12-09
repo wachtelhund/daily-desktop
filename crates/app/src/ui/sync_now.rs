@@ -7,7 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{button, container, row, text, tooltip};
+use crate::ui::widgets::text;
+use iced::widget::{button, container, row, tooltip};
 use iced::{Alignment, Element};
 
 use super::widgets::mono;

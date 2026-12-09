@@ -13,9 +13,10 @@ use super::widgets::{keys, mono, muted};
 use super::{App, Message, Sel};
 use crate::jobs::{AiEvent, AiRequest};
 use crate::theme::{self, color, overlay, radius, size, space};
+use crate::ui::widgets::text;
 use daily_ai::{ActionKind, ActionPlan, CancelToken};
 use daily_core::{ItemRef, MailItem, PrRole};
-use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
+use iced::widget::{Column, button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Color, Element, Length, keyboard};
 
 pub const PROMPT_ID: &str = "ai-prompt";
