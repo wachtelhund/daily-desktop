@@ -469,19 +469,18 @@ also carry `matter_id` and `memory`. A matter `act` also carries `thread` (secti
 **`previous_dismissed`** (Nod >= 0.5.3, on `do_it` and matter `act`): the actions the user
 dismissed on this matter in the last 7 days, at most 20, newest last. The field is omitted when
 there are none. Each entry is `{"proposal_id","action_id","comment"?}`: `proposal_id` is the
-request that proposed the action (`null` for a matter action), and `comment` is the user's
-optional reason. Make a **new** proposal that takes the reasons into account. Never re-propose a
+request that proposed the action, and `comment` is the user's optional reason. Make a **new** proposal that takes the reasons into account. Never re-propose a
 dismissed action unchanged.
 
-<!-- check: pending-request -->
+<!-- check: request -->
 ```json
 {"schema":"v1","request_id":"1f2a3b4c-5d6e-4f7a-8b9c-0d1e2f3a4b5c","kind":"do_it","title":"Do it for me: Example depot grid connection",
  "matter":{"id":"m-depot-grid"},
  "matter_id":"m-depot-grid",
  "memory":{"decisions":[],"facts":[]},
  "previous_dismissed":[
-   {"proposal_id":"3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a","action_id":"a1","comment":"Already called them"},
-   {"proposal_id":null,"action_id":"follow-up"}]}
+   {"proposal_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","action_id":"a2"},
+   {"proposal_id":"3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a","action_id":"a1","comment":"Already called them"}]}
 ```
 
 <!-- check: request -->
@@ -683,7 +682,7 @@ Dismissed actions come back in `previous_dismissed` on the next `do_it` or matte
 (section 4). A dismiss never blocks the matter: the user can press Do it for me or write in the
 chat right after it.
 
-<!-- check: pending-request -->
+<!-- check: request -->
 ```json
 {"schema":"v1","request_id":"2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d","kind":"dismiss","title":"Dismissed: Reply to Robin with the meter number",
  "dismiss":{"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","action_id":"a1","matter_id":"m-depot-grid",
