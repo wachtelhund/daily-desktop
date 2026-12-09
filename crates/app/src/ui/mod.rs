@@ -384,6 +384,8 @@ pub enum Message {
     Show(Sel),
     /// Ongoing: open a matter's detail (index into `snap.matters`).
     OpenMatter(u32),
+    /// "Mark resolved": the user closes the matter (it stays closed).
+    Resolve(u32),
     CloseMatter,
     /// Ongoing detail: show/hide the Sources chips.
     ToggleSources,
@@ -621,13 +623,60 @@ impl App {
         self.step_since.insert(key.clone(), t);
         self.clock
             .keep_until(t + motion::dur::STRIKE + motion::dur::CHECK);
-        if self.agent_live
-            && let Err(e) = crate::agent::tick_step(&key.0, &key.1, done)
-        {
-            log::warn!("agent outbox: {e}");
-            self.notice = Some("Could not queue the request for your agent");
+        if self.agent_live {
+            match crate::agent::tick_step(&key.0, &key.1, done) {
+                // Ticking the last open step may have closed the matter:
+                // show it as the store has it now, not at the next push.
+                Ok(()) => {
+                    if let Some(m) = crate::agent::matter(&key.0) {
+                        self.show_matter(m);
+                    }
+                }
+                Err(e) => {
+                    log::warn!("agent outbox: {e}");
+                    self.notice = Some("Could not queue the request for your agent");
+                }
+            }
         }
         Task::none()
+    }
+
+    /// A matter re-read from the store (after a tick or a close): replace
+    /// it in place so the window shows its state at once.
+    fn show_matter(&mut self, m: daily_core::matters::Matter) {
+        if let Some(slot) = self.snap.matters.iter_mut().find(|x| x.id == m.id) {
+            *slot = m;
+            self.rebuild();
+        }
+    }
+
+    /// "Mark resolved" on matter `mi`: closed by the user, and it stays
+    /// closed across agent pushes until the agent reopens it.
+    fn mark_resolved(&mut self, mi: u32) {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return;
+        };
+        if m.state == daily_core::matters::MatterState::Done {
+            return;
+        }
+        let shown = if self.agent_live {
+            match crate::agent::close_matter(&m.id) {
+                Ok(m) => m,
+                Err(e) => {
+                    log::warn!("close matter: {e}");
+                    self.notice = Some("Could not mark it resolved");
+                    return;
+                }
+            }
+        } else {
+            // Demo / tests: no store; show it closed the same way.
+            let mut m = m.clone();
+            m.state = daily_core::matters::MatterState::Done;
+            Some(m)
+        };
+        if let Some(m) = shown {
+            self.show_matter(m);
+        }
     }
 
     /// A push changed the Ongoing cards: remember where each one was so the
@@ -2273,6 +2322,7 @@ impl App {
             Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::StepSelect(mi, si) => self.step_select(mi, si),
+            Message::Resolve(mi) => self.mark_resolved(mi),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::SetupChanged { complete } = e {
@@ -3326,6 +3376,73 @@ mod tests {
             a.agent_out.last(),
             Some(fix::Outgoing::DoIt { request_id, .. }) if *request_id != rid
         ));
+    }
+
+    fn temp_store(tag: &str) -> (std::path::PathBuf, daily_store::Store) {
+        let d = std::env::temp_dir().join(format!("nod-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let s = daily_store::Store::open(&d.join("cache.db")).unwrap();
+        (d, s)
+    }
+
+    /// v0.8.0: ticking the last open step closes the matter in the store;
+    /// the window shows it done right away (re-read like `agent::matter`).
+    #[test]
+    fn ticking_the_last_step_shows_the_matter_done_at_once() {
+        use daily_core::matters::{Matter, MatterState};
+        let (d, store) = temp_store("tick");
+        let mut a = app();
+        let m = snap_ui3::matter();
+        store.upsert_shared(std::slice::from_ref(&m)).unwrap();
+        a.snap.matters = vec![m.clone()];
+        for (si, sid) in m.next_steps.iter().map(|s| s.id.clone()).enumerate() {
+            let _ = a.update(Message::StepToggle(0, si as u32));
+            crate::agent::tick_step_in(&store, &m.id, &sid, true, chrono::Utc::now()).unwrap();
+        }
+        // Before the re-read the window still had it open.
+        assert_ne!(a.snap.matters[0].state, MatterState::Done);
+        let mut v = store.get_many::<Matter>(&[m.id.as_str()]).unwrap();
+        store.apply_step_ticks(&mut v).unwrap();
+        a.show_matter(v.pop().unwrap());
+        assert_eq!(a.snap.matters[0].state, MatterState::Done);
+        assert!(!ongoing::actionable(&a, &a.snap.matters[0]));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// "Mark resolved": the matter shows done at once and is no longer for
+    /// the user; in the store the close is the user's and sticks.
+    #[test]
+    fn mark_resolved_closes_the_matter() {
+        use daily_core::matters::MatterState;
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        assert!(ongoing::actionable(&a, &a.snap.matters[0]));
+        let _ = a.update(Message::Resolve(0));
+        assert_eq!(a.snap.matters[0].state, MatterState::Done);
+        assert!(!ongoing::actionable(&a, &a.snap.matters[0]));
+        // Already resolved: nothing more happens.
+        let _ = a.update(Message::Resolve(0));
+        assert_eq!(a.snap.matters[0].state, MatterState::Done);
+        // The store side (what the button calls when live).
+        let (d, store) = temp_store("resolve");
+        let m = snap_ui3::matter();
+        store.upsert_shared(std::slice::from_ref(&m)).unwrap();
+        let shown = crate::agent::close_matter_in(
+            &store,
+            &m.id,
+            crate::agent::ClosedBy::User,
+            chrono::Utc::now(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(shown.state, MatterState::Done);
+        assert!(
+            crate::agent::closed_matters(&store)
+                .unwrap()
+                .contains_key(&m.id)
+        );
+        let _ = std::fs::remove_dir_all(d);
     }
 
     fn steps_app() -> App {

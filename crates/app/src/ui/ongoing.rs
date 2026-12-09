@@ -420,6 +420,15 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
     )));
+    // The user's own close: calm, at the far end.
+    if m.state != MatterState::Done {
+        r = r.push(Space::new().width(Length::Fill)).push(
+            button(text("Mark resolved").size(size::SMALL))
+                .padding([space::XS + space::XXS, space::MD])
+                .style(theme::button_ghost)
+                .on_press(Message::Resolve(mi)),
+        );
+    }
     r.into()
 }
 

@@ -2128,7 +2128,6 @@ pub fn close_matter_in(
     show_closed(store, id, now)
 }
 
-#[allow(dead_code, reason = "the Close button (daily-ui) calls it")]
 /// "Close" / "Resolve" in Nod.
 pub fn close_matter(id: &str) -> Result<Option<Matter>> {
     close_matter_in(&open()?, id, ClosedBy::User, Utc::now())
