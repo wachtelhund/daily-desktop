@@ -621,6 +621,7 @@ mod tests {
             waiting_on: None,
             next_steps: Vec::new(),
             do_it: None,
+            actions: Vec::new(),
             due: None,
             due_all_day: false,
             updated_at: Utc::now(),
