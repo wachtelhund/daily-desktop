@@ -1374,6 +1374,9 @@ impl App {
         let id = self.send(out);
         self.fixes.rekey(&local, &id);
         self.sync_tray_cards();
+        if let Some(c) = &mut self.chat {
+            c.history = chat::history(&c.matter_id);
+        }
     }
 
     /// After a restart: dd-link's store still has the request for this
@@ -1698,6 +1701,15 @@ impl App {
                 }
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
+                }
+                // The open chat re-reads its thread (dd-link upserts the
+                // agent turn from results).
+                if matches!(
+                    e,
+                    SyncEvent::AgentResult(_) | SyncEvent::AgentRequest { .. }
+                ) && let Some(c) = &mut self.chat
+                {
+                    c.history = chat::history(&c.matter_id);
                 }
                 if let SyncEvent::AgentResult(r) = &e {
                     match r.kind {

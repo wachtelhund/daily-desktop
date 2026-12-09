@@ -11,32 +11,14 @@ use super::fix::{self, Fixes, Kind, State};
 use super::widgets::{faint, keys, muted};
 use super::{App, Message};
 use crate::theme::{color, radius, size, space};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local};
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text, text_editor};
 use iced::{Alignment, Background, Element, Length, Theme, keyboard};
 
 pub const INPUT_ID: &str = "act-chat-input";
 pub const SCROLL_ID: &str = "act-chat-scroll";
 
-/// Who said it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "read from dd-link's thread store once it lands (v0.5.2)"
-)]
-pub enum Role {
-    User,
-    Agent,
-}
-
-/// One stored turn (mirrors dd-link's thread file entry).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Turn {
-    pub role: Role,
-    pub text: String,
-    pub ts: DateTime<Utc>,
-    pub request_id: String,
-}
+pub use daily_core::matters::{Turn, TurnRole as Role};
 
 /// The open chat: which matter, its stored history, the message being typed.
 #[derive(Debug)]
@@ -66,11 +48,9 @@ impl Chat {
     }
 }
 
-/// The matter's stored turns, oldest first.
-// Stub until dd-link's thread store lands (`~/.nod/threads/<matter>.json`):
-// this session's requests still show, from the live cards.
-fn history(_matter_id: &str) -> Vec<Turn> {
-    Vec::new()
+/// The matter's stored turns, oldest first (dd-link's thread store).
+pub fn history(matter_id: &str) -> Vec<Turn> {
+    crate::agent::thread(matter_id)
 }
 
 #[derive(Debug, Clone)]
@@ -382,6 +362,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
     use std::time::Instant;
 
     fn fix(id: &str, matter: &str, label: &'static str) -> fix::Fix {
