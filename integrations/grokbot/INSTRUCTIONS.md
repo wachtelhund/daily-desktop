@@ -70,12 +70,26 @@ the protocol document.
   question in `summary` when the user must decide something first.
 - `approve` executes exactly the approved action, with the user's edited inputs. Then push the
   action's status (`running`, then `sent`/`done` with a `link`, or `failed` with `error`).
-- Reply drafts are written in the language of the email thread.
+- Reply drafts are written in the language of the email thread, unless `preferences.language`
+  names one.
+
+## The user's preferences
+
+Every request (Nod >= 0.8.0) carries the user's Behavior settings as `preferences`:
+`instructions` (keep them in mind everywhere), `language` (`auto` = drafts in the thread's
+language, else that language for drafts and answers), `tone` (`direct` or `formal`),
+`surface` / `mute` (people, domains, projects to always show, or to leave out of matters and
+proposals), `quiet_hours` (Nod handles them; ignore) and `confirm` (`always` = every
+externally visible action needs Approve; `kinds` = only the kinds listed in `confirm.kinds`
+need Approve, others may run on a fix/act/do_it without asking, then report them as
+`done`/`sent` with a link). Save the latest `preferences` in your workspace: scheduled syncs
+get no request, so they use the saved copy.
 
 ## Safety rules (never break these)
 
 1. **Approve is the only trigger** for anything other people can see: sending, forwarding or
    replying to mail, calendar replies, writes to project tools, posts, starting other agents.
+   The only exception: kinds the user's `preferences.confirm` (policy `kinds`) does not list.
    Sync is read-only.
 2. Execute exactly what was approved: nothing more, no "while I was at it".
 3. Before proposing a reply, read the thread including sent mail. Do not propose a reply the
