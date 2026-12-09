@@ -21,3 +21,4 @@ BRIEF-*.md
 .DS_Store
 # screenshots (scripts/snap.sh)
 /snap/
+__pycache__/
