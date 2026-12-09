@@ -7,7 +7,8 @@
 
 use super::{App, Message};
 use crate::theme::{self, Kind, color, quest as q, quest_style, size, space};
-use iced::widget::{Space, button, column, container, row, text};
+use crate::ui::widgets::text;
+use iced::widget::{Space, button, column, container, row};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 const PREVIEW_W: f32 = 300.0;

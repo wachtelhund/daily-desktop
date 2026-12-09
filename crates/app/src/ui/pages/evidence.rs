@@ -11,11 +11,12 @@ use super::{avatar, dec, fit, hline, label};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::page::Header;
 use crate::ui::sources::{self, Ref};
+use crate::ui::widgets::text;
 use crate::ui::widgets::{ghost, mono, muted};
 use crate::ui::{App, Message};
 use chrono::Local;
 use daily_core::Snapshot;
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use iced::widget::{Column, button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 
 /// What a ref points at.
@@ -103,9 +104,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(Item::Event(i)) => event(app, *i),
         Some(Item::Generic(it)) => generic(it),
         None => muted(if r.url.as_deref().is_some_and(crate::jobs::is_openable) {
-            "Nod has no local copy of this item. Your agent read it; open the original to see it."
+            "Quest! has no local copy of this item. Your agent read it; open the original to see it."
         } else {
-            "Nod has no local copy of this item and no link to it. Your agent read it; ask it with Act on the matter."
+            "Quest! has no local copy of this item and no link to it. Your agent read it; ask it with Act on the matter."
         })
         .into(),
     };

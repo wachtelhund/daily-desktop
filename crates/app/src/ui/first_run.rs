@@ -12,9 +12,10 @@ use super::quest_frame;
 use super::sources::{Declared, Status};
 use super::widgets::{mono, muted};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
 use daily_core::SourceState;
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
 pub type HandshakeResult = Result<daily_agentlink::Handshake, String>;
@@ -140,7 +141,7 @@ impl State {
             Message::AgentOpened(target, r) => {
                 self.note = Some(match r {
                     Ok(AgentOpened::Terminal) => Ok(
-                        "Terminal opened with Claude Code. Waiting for it to set Nod up.".into(),
+                        "Terminal opened with Claude Code. Waiting for it to set Quest! up.".into(),
                     ),
                     Ok(AgentOpened::Copied) => Ok(format!(
                         "Prompt copied for {}. Paste it there.",
@@ -310,7 +311,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
 }
 
 /// The setup checklist's title (Quest: its window banner).
-const CHECKLIST_TITLE: &str = "Your agent is setting up Nod";
+const CHECKLIST_TITLE: &str = "Your agent is setting up Quest!";
 /// The app name on the first-run hero (Quest: its window banner).
 const HERO_NAME: &str = "nod";
 /// Width of the Quest first-run window.

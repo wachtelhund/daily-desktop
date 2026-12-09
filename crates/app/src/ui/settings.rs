@@ -8,7 +8,8 @@ use super::sources::{Declared, Status};
 use super::widgets::{faint, label, mono};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
-use iced::widget::{Column, Space, column, container, row, text};
+use crate::ui::widgets::text;
+use iced::widget::{Column, Space, column, container, row};
 use iced::{Alignment, Element, Length};
 
 /// Settings has three tabs: the agent and its sources, how the agent

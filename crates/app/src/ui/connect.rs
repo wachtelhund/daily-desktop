@@ -7,8 +7,9 @@
 use super::Message;
 use super::widgets::{faint, ghost, mono, muted, primary};
 use crate::theme::{self, color, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, Local, Utc};
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{Space, column, container, row};
 use iced::{Alignment, Element, Length};
 
 /// A secret (or a link with a pairing code) in memory: never printed.

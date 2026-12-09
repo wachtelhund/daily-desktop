@@ -281,6 +281,45 @@ pub fn checkbox(done: bool) -> container::Style {
     }
 }
 
+/// The parchment vignette: the page darkens toward its rim (warmer edge
+/// parchment, then a low-alpha brown). Two layers, across and down; drawn
+/// under the page content, never over it.
+pub fn vignette(across: bool) -> container::Style {
+    let rim = alpha(q::VIGNETTE, 0.30);
+    let warm = alpha(q::PARCHMENT_EDGE, 0.35);
+    let clear = alpha(q::PARCHMENT_EDGE, 0.0);
+    let mut g = Linear::new(Radians(if across {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        std::f32::consts::PI
+    }));
+    for (o, c) in [
+        (0.0, rim),
+        (0.04, warm),
+        (0.16, clear),
+        (0.84, clear),
+        (0.96, warm),
+        (1.0, rim),
+    ] {
+        g = g.add_stop(o, c);
+    }
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(g))),
+        ..Default::default()
+    }
+}
+
+/// The rarity badge on parchment: a stone plate (like an item's label) so
+/// every rarity colour, white included, reads; trim in the colour.
+pub fn rarity_badge(c: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(q::STONE)),
+        border: edge(alpha(c, 0.9), stroke::HAIRLINE, R),
+        text_color: Some(c),
+        ..Default::default()
+    }
+}
+
 /// Fields are a paler parchment than the page.
 pub const FIELD: Color = Color::from_rgb(
     0xf6 as f32 / 255.0,

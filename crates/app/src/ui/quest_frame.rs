@@ -172,7 +172,7 @@ pub fn empty_title<'a>(s: &'a str) -> Element<'a, Message> {
 /// Body text: the readable serif in Quest, Classic's default face (Inter,
 /// identical to no font at all).
 pub fn body<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).font(theme::SANS)
+    super::widgets::text(s)
 }
 
 #[cfg(test)]

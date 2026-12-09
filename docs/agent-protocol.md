@@ -1,5 +1,9 @@
 # Nod agent protocol (schema v1)
 
+**About the name:** Quest! was called Nod before 0.9.0. Only the visible name changed. The
+`nod` command, `~/.nod`, the `X-Nod-Signature` header, the `nod` MCP server, the Keychain item
+and the feeds keep the name `nod`, and notes like "Nod >= 0.7.0" mean that app version.
+
 This document is everything an agent needs to work with Nod. Any agent will do: a hosted
 assistant, a local script, Claude, Grok Bot or your own code.
 

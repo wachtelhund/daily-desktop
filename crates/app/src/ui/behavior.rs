@@ -12,8 +12,9 @@
 use super::widgets::{faint, label, mono, muted};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, NaiveTime, Timelike, Utc};
-use iced::widget::{Column, Row, button, column, container, row, text, text_editor, text_input};
+use iced::widget::{Column, Row, button, column, container, row, text_editor, text_input};
 use iced::{Alignment, Element, Length, Task};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -865,9 +866,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
             column![
                 chips.wrap().vertical_spacing(space::SM),
                 faint(if p.confirm.kinds.is_empty() {
-                    "Nothing selected: your agent may act without asking. Nod never approves anything itself."
+                    "Nothing selected: your agent may act without asking. Quest! never approves anything itself."
                 } else {
-                    "Selected kinds always ask first; others may run without asking. Nod never approves anything itself."
+                    "Selected kinds always ask first; others may run without asking. Quest! never approves anything itself."
                 })
                 .size(size::SMALL),
             ]

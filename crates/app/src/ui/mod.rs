@@ -490,7 +490,7 @@ pub fn run() -> iced::Result {
         }
     }
     let mut app = iced::application(boot, update, view)
-        .title("Nod")
+        .title(daily_core::APP_NAME)
         .theme(|a: &App| {
             theme::set_kind(a.look);
             theme::theme()

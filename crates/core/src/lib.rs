@@ -12,6 +12,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// The product name the user sees (v0.9.0): window title, menu bar, About, notifications,
+/// System Settings, the dmg. Everything technical keeps "nod" (see docs/NAMING.md).
+pub const APP_NAME: &str = "Quest!";
+
 pub mod fixtures;
 pub mod format;
 pub mod matters;

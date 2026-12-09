@@ -12,7 +12,7 @@
 #   Daily-<version>-aarch64.zip          Nod.app, id dev.wachtelhund.daily: the name and id
 #                                        the installed 0.4.x updater requires
 #   <zip>.sha256 for each, <zip>.minisig only with DAILY_MINISIGN_KEY
-#   Nod-<version>.dmg (+ .sha256)        drag-to-Applications image for new
+#   Quest-<version>.dmg (+ .sha256)      drag-to-Applications image for new
 #                                        installs on other Macs (docs/INSTALL.md)
 #
 # Code signing (see docs/INSTALL.md, "For maintainers", and docs/UPDATING-SIGNED.md):
@@ -158,15 +158,15 @@ for flavour in nod daily; do
       echo "release.sh: DAILY_MINISIGN_KEY is set but minisign is not installed" >&2
       exit 1
     fi
-    minisign -S -s "$DAILY_MINISIGN_KEY" -m "$dist/$zip_name" -t "Nod $version" \
+    minisign -S -s "$DAILY_MINISIGN_KEY" -m "$dist/$zip_name" -t "Quest! $version" \
       -x "$dist/$zip_name.minisig"
     assets+=("$dist/$zip_name.minisig")
   fi
   if [ "$flavour" = nod ]; then
     # Drag-to-Applications image for new installs (the updater keeps using the zips).
-    dmg_name="Nod-$version.dmg"
+    dmg_name="Quest-$version.dmg"
     rm -f "$dist/$dmg_name" "$dist/$dmg_name.sha256"
-    scripts/make-dmg.sh "$app" "$dist/$dmg_name" "Nod $version" >/dev/null
+    scripts/make-dmg.sh "$app" "$dist/$dmg_name" "Quest! $version" >/dev/null
     if [ "$identity" != "-" ]; then
       apple codesign --force --sign "$identity" --timestamp "$dist/$dmg_name"
       apple codesign --verify --strict --verbose=2 "$dist/$dmg_name"
@@ -200,16 +200,16 @@ echo "Release $version prepared:"
 for a in "${assets[@]}"; do
   printf '  %s  (%s bytes)\n' "$a" "$(stat -f %z "$a")"
 done
-for z in "${zips[@]}" "Nod-$version.dmg"; do echo "SHA256 $z: $(cut -d' ' -f1 "$dist/$z.sha256")"; done
+for z in "${zips[@]}" "Quest-$version.dmg"; do echo "SHA256 $z: $(cut -d' ' -f1 "$dist/$z.sha256")"; done
 echo
 notes_file="docs/release-notes/$version.md"
 echo "Publish (operator):"
 if [ -f "$notes_file" ]; then
-  printf '  gh release create v%s --repo %s --title "Nod v%s" --notes-file %q' \
+  printf '  gh release create v%s --repo %s --title "Quest! v%s" --notes-file %q' \
     "$version" "$repo" "$version" "$notes_file"
 else
   echo "release.sh: no $notes_file: the release body will be just the version" >&2
-  printf '  gh release create v%s --repo %s --title "Nod v%s" --notes "Nod v%s"' \
+  printf '  gh release create v%s --repo %s --title "Quest! v%s" --notes "Quest! v%s"' \
     "$version" "$repo" "$version" "$version"
 fi
 for a in "${assets[@]}"; do printf ' %q' "$a"; done
