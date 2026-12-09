@@ -1705,6 +1705,7 @@ impl App {
                 ) && let Some(c) = &mut self.chat
                 {
                     c.history = chat::history(&c.matter_id);
+                    c.memory.reload(&c.matter_id);
                 }
                 if let SyncEvent::AgentResult(r) = &e {
                     match r.kind {
@@ -1792,7 +1793,13 @@ impl App {
             }
             Message::Notify(ev) => return self.on_notify(ev),
             Message::SyncNow => return self.sync_now(),
-            Message::Second => {}
+            Message::Second => {
+                if let Some(c) = &mut self.chat
+                    && c.memory.refresh(&c.matter_id)
+                {
+                    c.history = chat::history(&c.matter_id);
+                }
+            }
             Message::Tick => {
                 self.tray.prune(Instant::now());
                 self.now = Local::now();
@@ -2049,7 +2056,9 @@ fn subscription(app: &App) -> Subscription<Message> {
         iced::event::listen_with(on_event),
     ];
     // The "Sync now" countdown redraws once a second, only while it counts.
-    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready) {
+    // Also while a matter chat is open: it re-reads memory when the store
+    // revision moves (agent results, `nod ingest memory`).
+    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready) || app.chat.is_some() {
         base.push(Subscription::run(second_stream));
     }
     if app.drawn && app.clock.animating() {

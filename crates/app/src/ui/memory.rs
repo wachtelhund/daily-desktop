@@ -47,7 +47,10 @@ pub struct Panel {
     pub editing: Option<Editing>,
     /// The last delete, for Undo.
     pub undo: Option<Entry>,
-    seq: u64,
+    /// The store could not do the last change (shown quietly).
+    pub error: Option<String>,
+    /// The store revision the entries were read at.
+    rev: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -64,16 +67,47 @@ pub enum Msg {
 }
 
 // --- Store ------------------------------------------------------------------------------
-// Stub until dd-link's memory store lands (~/.nod/memory.sqlite): edits live
-// for the session only.
+// dd-link's `~/.nod/memory.sqlite` (crate::memory). The store is the truth:
+// it assigns ids, replaces a fact with the same key and dedupes identical
+// decisions; the panel re-reads after every change. Edits here are
+// `source: "user"` (the add/edit functions set it).
 
-fn load(_matter_id: &str) -> Vec<Entry> {
-    Vec::new()
+/// Decisions, then facts, each newest last.
+fn load(matter_id: &str) -> Vec<Entry> {
+    let Ok(m) = crate::memory::memory(matter_id) else {
+        return Vec::new();
+    };
+    let decisions = m.decisions.into_iter().map(|d| Entry {
+        id: d.id,
+        kind: Kind::Decision,
+        key: None,
+        text: d.text,
+    });
+    let facts = m.facts.into_iter().map(|f| Entry {
+        id: f.id,
+        kind: Kind::Fact,
+        key: f.key,
+        text: f.text,
+    });
+    decisions.chain(facts).collect()
 }
 
-fn save(_matter_id: &str, _e: &Entry) {}
-
-fn delete(_matter_id: &str, _id: &str) {}
+/// Add (no id) or edit (id) one entry.
+fn save(
+    matter_id: &str,
+    id: Option<&str>,
+    kind: Kind,
+    key: Option<&str>,
+    text: &str,
+) -> daily_core::Result<()> {
+    use crate::memory as m;
+    match (id, kind) {
+        (None, Kind::Decision) => m::add_decision(matter_id, text).map(|_| ()),
+        (None, Kind::Fact) => m::add_fact(matter_id, key, text).map(|_| ()),
+        (Some(id), Kind::Decision) => m::edit_decision(id, text),
+        (Some(id), Kind::Fact) => m::edit_fact(id, key, text),
+    }
+}
 
 fn clip(s: &str, max: usize) -> String {
     let t = s.trim();
@@ -86,12 +120,26 @@ fn clip(s: &str, max: usize) -> String {
 
 impl Panel {
     pub fn open(matter_id: &str) -> Self {
-        let entries = load(matter_id);
-        Self {
-            open: !entries.is_empty(),
-            entries,
-            ..Self::default()
+        let mut p = Self::default();
+        p.reload(matter_id);
+        p.open = !p.entries.is_empty();
+        p
+    }
+
+    /// Re-read from the store.
+    pub fn reload(&mut self, matter_id: &str) {
+        self.rev = crate::memory::revision();
+        self.entries = load(matter_id);
+    }
+
+    /// Re-read if the store changed since (an agent result, `nod ingest
+    /// memory`, another window). Returns whether it did.
+    pub fn refresh(&mut self, matter_id: &str) -> bool {
+        if crate::memory::revision() == self.rev {
+            return false;
         }
+        self.reload(matter_id);
+        true
     }
 
     pub fn is_editing(&self) -> bool {
@@ -100,6 +148,11 @@ impl Panel {
 
     fn count(&self, k: Kind) -> usize {
         self.entries.iter().filter(|e| e.kind == k).count()
+    }
+
+    fn done(&mut self, matter_id: &str, r: daily_core::Result<()>) {
+        self.error = r.err().map(|e| e.to_string());
+        self.reload(matter_id);
     }
 
     /// Handle a panel message; persists through the store.
@@ -154,46 +207,24 @@ impl Panel {
                 let key = (ed.kind == Kind::Fact)
                     .then(|| clip(&ed.key, KEY_MAX))
                     .filter(|k| !k.is_empty());
-                let id = ed.id.unwrap_or_else(|| {
-                    self.seq += 1;
-                    let p = if ed.kind == Kind::Decision { "d" } else { "f" };
-                    format!("{p}-local-{}", self.seq)
-                });
-                let entry = Entry {
-                    id,
-                    kind: ed.kind,
-                    key,
-                    text: body,
-                };
-                // Same fact key replaces; identical decision text is one row.
-                self.entries.retain(|e| {
-                    e.id == entry.id
-                        || !(e.kind == entry.kind
-                            && match entry.kind {
-                                Kind::Fact => entry.key.is_some() && e.key == entry.key,
-                                Kind::Decision => e.text == entry.text,
-                            })
-                });
-                save(matter_id, &entry);
-                match self.entries.iter_mut().find(|e| e.id == entry.id) {
-                    Some(e) => *e = entry,
-                    None => self.entries.push(entry),
-                }
+                let r = save(matter_id, ed.id.as_deref(), ed.kind, key.as_deref(), &body);
+                self.done(matter_id, r);
             }
             Msg::Delete(id) => {
-                if let Some(i) = self.entries.iter().position(|e| e.id == id) {
-                    let e = self.entries.remove(i);
-                    delete(matter_id, &e.id);
-                    self.undo = Some(e);
-                }
                 if self.editing.as_ref().and_then(|e| e.id.as_deref()) == Some(id.as_str()) {
                     self.editing = None;
                 }
+                let gone = self.entries.iter().find(|e| e.id == id).cloned();
+                let r = crate::memory::delete(&id);
+                if r.is_ok() {
+                    self.undo = gone;
+                }
+                self.done(matter_id, r);
             }
             Msg::Undo => {
                 if let Some(e) = self.undo.take() {
-                    save(matter_id, &e);
-                    self.entries.push(e);
+                    let r = save(matter_id, None, e.kind, e.key.as_deref(), &e.text);
+                    self.done(matter_id, r);
                 }
             }
         }
@@ -219,7 +250,7 @@ fn field(_: &Theme, _: text_input::Status) -> text_input::Style {
         value: color::TEXT,
         selection: iced::Color {
             a: 0.35,
-            ..color::VIOLET
+            ..color::ACCENT
         },
     }
 }
@@ -405,6 +436,9 @@ pub fn view<'a>(_app: &'a App, p: &'a Panel) -> Element<'a, Message> {
                 .width(Length::Fill),
         );
     }
+    if let Some(e) = &p.error {
+        c = c.push(text(e.as_str()).size(size::SMALL).color(color::URGENT));
+    }
     if let Some(u) = &p.undo {
         let what = if u.kind == Kind::Decision {
             "Decision deleted."
@@ -448,6 +482,12 @@ mod tests {
 
     #[test]
     fn add_edit_delete_undo_and_the_replace_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "nod-ui-memory-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        crate::memory::set_path_for_tests(Some(dir.join("memory.sqlite")));
         let mut p = Panel::default();
         add(&mut p, Kind::Decision, "", "Two chargers per site");
         add(&mut p, Kind::Decision, "", "Two chargers per site");
@@ -470,7 +510,15 @@ mod tests {
         p.update("m", Msg::Delete(id.clone()));
         assert_eq!(p.entries.len(), 1);
         p.update("m", Msg::Undo);
-        assert!(p.entries.iter().any(|e| e.id == id));
+        // Undo re-adds it (a new id: the store assigns ids).
+        assert!(p.entries.iter().any(|e| e.text == "Three chargers"));
         assert!(p.undo.is_none());
+        // Every row here is the user's.
+        let m = crate::memory::memory("m").unwrap();
+        use daily_core::matters::MemorySource;
+        assert!(m.decisions.iter().all(|d| d.source == MemorySource::User));
+        assert!(m.facts.iter().all(|f| f.source == MemorySource::User));
+        crate::memory::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
