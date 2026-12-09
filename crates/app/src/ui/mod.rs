@@ -13,6 +13,7 @@ mod ai_sheet;
 mod anim;
 mod bench;
 mod chat;
+mod connect;
 #[cfg(test)]
 mod demo;
 mod derived;
@@ -197,6 +198,8 @@ enum Modal {
     Ai(Box<ai_sheet::Sheet>),
     /// The global activity tray.
     Tray,
+    /// "Connect your agent" (onboarding without an agent).
+    Connect,
 }
 
 /// Where an Ongoing card comes from while the cards rearrange.
@@ -301,6 +304,10 @@ pub struct App {
     agent_name: Option<String>,
     /// No usable agent config: AI features show "Connect your agent".
     agent_missing: bool,
+    /// The agent connection form (onboarding sheet or Settings > Agent).
+    connect: Option<connect::Form>,
+    /// Settings > Agent "Test connection" with the form closed: running / last answer.
+    agent_ping: Option<Option<Result<connect::Ping, String>>>,
     /// Requests go to the real outbox (off in tests and snaps).
     agent_live: bool,
     /// Requests for the agent outbox (dd-link drains this; tests read it).
@@ -372,6 +379,7 @@ pub enum Message {
     Fix(fix::Msg),
     /// The Act chat on a matter (typing, send).
     Chat(chat::Msg),
+    Connect(connect::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
@@ -442,6 +450,8 @@ fn boot() -> (App, Task<Message>) {
     app.adopt_sync();
     app.agent_missing = !crate::agent::configured();
     app.agent_name = Some(crate::agent::agent_name());
+    // No agent yet (a fresh install has none): ask for it, skippable.
+    app.offer_onboarding();
     startup::mark("boot done");
     (app, Task::none())
 }
@@ -503,6 +513,8 @@ impl App {
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
+            connect: None,
+            agent_ping: None,
             agent_live: false,
             agent_out: Vec::new(),
             query: String::new(),
@@ -1762,8 +1774,75 @@ impl App {
 
     /// Close any modal. Nothing is cancelled: requests keep going and show
     /// in the activity tray (a local offline draft still saves itself).
+    /// Open the onboarding sheet when no agent is connected and nothing else
+    /// is in the way (first-run screen, another sheet).
+    fn offer_onboarding(&mut self) {
+        if self.agent_missing
+            && !self.first_run.is_first_run()
+            && self.modal.is_none()
+            && self.connect.is_none()
+        {
+            self.connect = Some(connect::Form::new(true, connect::backend::current()));
+            self.modal = Some(Modal::Connect);
+        }
+    }
+
+    /// The connection form and Settings > Agent. Saves and pings run off the
+    /// UI thread; only "Test connection" pings, never on its own.
+    fn connect_msg(&mut self, m: connect::Msg) -> Task<Message> {
+        use connect::{Effect, Msg};
+        let effect = match m {
+            Msg::Open { onboarding } => {
+                self.agent_ping = None;
+                self.connect = Some(connect::Form::new(onboarding, connect::backend::current()));
+                if onboarding {
+                    self.modal = Some(Modal::Connect);
+                }
+                return operation::focus(connect::NAME_ID);
+            }
+            Msg::PingSaved => Some(Effect::Ping),
+            Msg::Tested(r) if self.connect.is_none() => {
+                self.agent_ping = Some(Some(r));
+                return Task::none();
+            }
+            m => self.connect.as_mut().and_then(|f| f.update(m)),
+        };
+        match effect {
+            None => Task::none(),
+            Some(Effect::Save(req, after)) => {
+                Task::perform(async move { connect::backend::save(req) }, move |r| {
+                    Message::Connect(Msg::Saved(r, after))
+                })
+            }
+            Some(Effect::Ping) => {
+                if self.connect.is_none() {
+                    self.agent_ping = Some(None);
+                }
+                Task::perform(async { connect::backend::ping() }, |r| {
+                    Message::Connect(Msg::Tested(r))
+                })
+            }
+            Some(Effect::Close) => {
+                let name = self.connect.take().map(|f| f.name).unwrap_or_default();
+                if matches!(self.modal, Some(Modal::Connect)) {
+                    self.modal = None;
+                }
+                self.agent_missing = !crate::agent::configured();
+                if !self.agent_missing && !name.trim().is_empty() {
+                    self.agent_name = Some(name.trim().to_owned());
+                }
+                Task::none()
+            }
+            Some(Effect::Copy(s)) => self.copy(s.expose().to_owned()),
+        }
+    }
+
     fn close_modal(&mut self) {
         self.fixes.compose = None;
+        if matches!(self.modal, Some(Modal::Connect)) {
+            // The form (and any secret typed or generated) goes with it.
+            self.connect = None;
+        }
         self.chat = None;
         // Side panels slide out; the palette and help just go.
         if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
@@ -2034,6 +2113,7 @@ impl App {
                 trace_bus(&e);
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
+                    self.offer_onboarding();
                 }
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
@@ -2191,6 +2271,7 @@ impl App {
                 }
             }
             Message::Chat(chat::Msg::Send) => self.chat_send(),
+            Message::Connect(m) => return self.connect_msg(m),
             Message::Chat(chat::Msg::Memory(m)) => {
                 let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));
                 if let Some(c) = &mut self.chat {
@@ -2634,6 +2715,10 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
+        Modal::Connect => match &app.connect {
+            Some(f) => (connect::sheet(f), false),
+            None => (iced::widget::Space::new().into(), false),
+        },
         Modal::Ai(s) => (
             anim::slide_from(
                 ai_sheet::view(app, s),
@@ -2662,7 +2747,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         Modal::Ai(_) | Modal::Tray => container(opaque(sheet))
             .align_right(Length::Fill)
             .padding(space::MD),
-        Modal::Help => container(opaque(sheet)).center(Length::Fill),
+        Modal::Help | Modal::Connect => container(opaque(sheet)).center(Length::Fill),
     };
     stack![
         base,

@@ -124,30 +124,62 @@ fn sources(app: &App) -> Element<'_, Message> {
 pub const NO_SOURCES: &str = "Your agent hasn't declared any sources yet.";
 
 fn agent(app: &App) -> Element<'_, Message> {
+    use super::connect::Msg;
+    // Editing: the connection form, inline.
+    if let Some(f) = app.connect.as_ref().filter(|f| !f.onboarding) {
+        return card("AGENT", super::connect::form(f));
+    }
+    let open = Message::Connect(Msg::Open { onboarding: false });
     let body: Element<'_, Message> = if app.agent_missing {
         column![
             row![dot(color::ACCENT), text("Not connected").size(size::BODY)]
                 .spacing(space::LG)
                 .align_y(Alignment::Center),
             faint(
-                "Ask your agent to save its webhook in ~/.nod/agent.json. Nod signs every \
-                 request; mail is sent only when you approve.",
+                "Connect the agent you use (its webhook URL and secret). Nod signs every \
+                 request; nothing is sent outside Nod until you approve it.",
             )
             .size(size::SMALL),
+            row![super::widgets::ghost("Connect your agent", Some(open))],
         ]
         .spacing(space::SM)
         .into()
     } else {
         let name = app.agent_name.as_deref().unwrap_or("your agent");
-        row![
-            dot(color::OK),
-            text(name).size(size::BODY).width(Length::Fill),
-            mono("webhook configured")
+        let pinging = matches!(app.agent_ping, Some(None));
+        let result: Element<'_, Message> = match &app.agent_ping {
+            Some(None) => faint("Testing…").size(size::SMALL).into(),
+            Some(Some(Ok(p))) => text(p.line())
                 .size(size::SMALL)
-                .color(color::TEXT_FAINT),
+                .color(if p.ok { color::OK } else { color::URGENT })
+                .into(),
+            Some(Some(Err(e))) => text(e.as_str())
+                .size(size::SMALL)
+                .color(color::URGENT)
+                .into(),
+            None => iced::widget::Space::new().into(),
+        };
+        column![
+            row![
+                dot(color::OK),
+                text(name).size(size::BODY).width(Length::Fill),
+                mono("webhook configured")
+                    .size(size::SMALL)
+                    .color(color::TEXT_FAINT),
+            ]
+            .spacing(space::LG)
+            .align_y(Alignment::Center),
+            row![
+                super::widgets::ghost(
+                    "Test connection",
+                    (!pinging).then_some(Message::Connect(Msg::PingSaved)),
+                ),
+                super::widgets::ghost("Change", Some(open)),
+            ]
+            .spacing(space::SM),
+            result,
         ]
-        .spacing(space::LG)
-        .align_y(Alignment::Center)
+        .spacing(space::SM)
         .into()
     };
     card("AGENT", body)
