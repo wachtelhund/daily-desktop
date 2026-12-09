@@ -316,6 +316,19 @@ pub struct PreviousDismissed {
     pub comment: Option<String>,
 }
 
+/// Most `params.step_ids` on a do_it request.
+pub const MAX_STEP_IDS: usize = 100;
+
+/// Request parameters (`params`): on do_it, the steps to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestParams {
+    /// do_it: the ids of the steps the user wants done (the selected ones, or every step not
+    /// done yet when none was selected). Steps marked done are never in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_ids: Vec<String>,
+}
+
 /// The JSON body POSTed to the webhook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -362,6 +375,9 @@ pub struct RequestBody {
     /// newest last); omitted when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_dismissed: Option<Vec<PreviousDismissed>>,
+    /// do_it: `{"step_ids": [...]}`; omitted when there are no steps to name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<RequestParams>,
 }
 
 /// Longest request title.
@@ -388,6 +404,7 @@ impl RequestBody {
             thread: None,
             memory: None,
             previous_dismissed: None,
+            params: None,
         }
     }
 
@@ -470,6 +487,17 @@ impl RequestBody {
             }
         } else if self.thread.is_some() {
             return bad("thread is only for act on a matter");
+        }
+        if let Some(p) = &self.params {
+            if self.kind != AgentKind::DoIt {
+                return bad("params is only for do_it");
+            }
+            if p.step_ids.is_empty() || p.step_ids.len() > MAX_STEP_IDS {
+                return bad("params.step_ids: 1 to 100 step ids (omit params when none)");
+            }
+            if p.step_ids.iter().any(|id| id.trim().is_empty()) {
+                return bad("params.step_ids: empty step id");
+            }
         }
         if let Some(p) = &self.previous_dismissed {
             let ok_kind =
@@ -644,6 +672,38 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn step_ids_are_for_do_it_only_and_never_empty() {
+        let mut b = RequestBody::new("r1".into(), AgentKind::DoIt);
+        b.matter = Some(MatterRef {
+            id: "m1".into(),
+            step_id: None,
+        });
+        b.matter_id = Some("m1".into());
+        b.memory = Some(daily_core::matters::Memory {
+            decisions: vec![],
+            facts: vec![],
+        });
+        b.params = Some(RequestParams {
+            step_ids: vec!["s1".into(), "s3".into()],
+        });
+        assert!(b.validate().is_ok(), "{:?}", b.validate());
+        let json = serde_json::to_value(&b).unwrap();
+        assert_eq!(json["params"]["step_ids"][1], "s3");
+        b.params = Some(RequestParams { step_ids: vec![] });
+        assert!(b.validate().is_err());
+        b.params = Some(RequestParams {
+            step_ids: vec![" ".into()],
+        });
+        assert!(b.validate().is_err());
+        let mut ask = RequestBody::new("r2".into(), AgentKind::Ask);
+        ask.prompt = Some("Why?".into());
+        ask.params = Some(RequestParams {
+            step_ids: vec!["s1".into()],
+        });
+        assert!(ask.validate().is_err());
     }
 
     #[test]
