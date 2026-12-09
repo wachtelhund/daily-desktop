@@ -567,6 +567,56 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "ongoing-card-working",
+            "v0.8.0: Do it for me with the panel closed: the first card works (Open), the next is done, the third failed",
+            with(demo_app(demo::snapshot()), |a| {
+                use daily_core::{AgentKind as K, ResultStatus as R};
+                let mut ids = vec![];
+                let picks: Vec<usize> = (0..a.snap.matters.len())
+                    .filter(|&i| a.snap.matters[i].do_it.is_some())
+                    .take(3)
+                    .collect();
+                for mi in picks {
+                    let _ = a.update(Message::DoIt(mi as u32, None));
+                    a.close_modal();
+                    ids.push(
+                        a.fixes
+                            .list
+                            .last()
+                            .map(|f| f.request_id.clone())
+                            .unwrap_or_default(),
+                    );
+                }
+                push_result(
+                    a,
+                    &ids[1],
+                    K::DoIt,
+                    R::Done,
+                    Some("Sent the quote with a short cover note"),
+                    None,
+                );
+                let mut f = daily_core::AgentResult {
+                    request_id: ids[2].clone(),
+                    matter_id: None,
+                    error_code: None,
+                    kind: K::DoIt,
+                    status: R::Failed,
+                    summary: None,
+                    draft: None,
+                    error: Some("The webhook answered HTTP 502".into()),
+                    link: None,
+                    actions: vec![],
+                    proposal: None,
+                    item: None,
+                    received_at: chrono::Utc::now(),
+                };
+                f.status = R::Failed;
+                let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+                    f,
+                ))));
+            }),
+        ),
+        (
             "fix-actions-settled",
             "Do it for me after approve x2 + dismiss: dismissed, sent (link), done (link); Run again",
             with(base(), |a| {
