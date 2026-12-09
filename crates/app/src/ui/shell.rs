@@ -74,6 +74,22 @@ pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
 
 // --- Sidebar ------------------------------------------------------------------------
 
+/// The version snaps show in the footer. Fixed, so a version bump never changes a
+/// snap or the Classic pixel baseline (`classic_baseline.rs`); it is the version that
+/// baseline was recorded with.
+pub(crate) const SNAP_VERSION: &str = "0.8.3";
+
+/// The footer under the sidebar: "Quest! v<version>". The running build's version,
+/// except in test builds (snaps), which show [`SNAP_VERSION`].
+pub(crate) fn footer_label() -> String {
+    let version = if cfg!(test) {
+        SNAP_VERSION
+    } else {
+        daily_updater::CURRENT_VERSION
+    };
+    format!("{} v{version}", daily_core::APP_NAME)
+}
+
 fn logo<'a>() -> Element<'a, Message> {
     row![
         container(text("◆").size(size::SMALL).color(color::TEXT_ON_ACCENT))
@@ -171,18 +187,8 @@ fn sidebar_body(app: &App) -> Element<'_, Message> {
     }
     col = col.push(Space::new().height(Length::Fixed(space::LG)));
     col = col.push(
-        container(
-            row![
-                faint(format!(
-                    "{} v{}",
-                    daily_core::APP_NAME,
-                    daily_updater::CURRENT_VERSION
-                ))
-                .width(Length::Fill),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .padding([0.0, space::MD]),
+        container(row![faint(footer_label()).width(Length::Fill),].align_y(Alignment::Center))
+            .padding([0.0, space::MD]),
     );
     container(col)
         .width(Length::Fixed(layout::SIDEBAR))
@@ -276,4 +282,19 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .style(theme::topbar)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A version bump (Cargo.toml or DAILY_BUILD_VERSION) must not reach snaps.
+    #[test]
+    fn footer_shows_the_fixed_snap_version_in_tests() {
+        assert_eq!(footer_label(), format!("Quest! v{SNAP_VERSION}"));
+        // After a bump the build's version differs and must not show up in snaps.
+        if daily_updater::CURRENT_VERSION != SNAP_VERSION {
+            assert!(!footer_label().contains(daily_updater::CURRENT_VERSION));
+        }
+    }
 }
