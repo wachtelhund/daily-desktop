@@ -82,7 +82,7 @@ fn request(v: &Value) -> Result<(), String> {
 
 fn agent(v: &Value) -> Result<(), String> {
     let b = ingest::parse_agent(v).map_err(|e| format!("{e:?}"))?;
-    let warnings: Vec<_> = b.items.iter().flat_map(|i| &i.memory_warnings).collect();
+    let warnings: Vec<_> = b.items.iter().flat_map(|i| &i.item_warnings).collect();
     match warnings.is_empty() && b.warnings.is_empty() {
         true => Ok(()),
         false => Err(format!("warnings: {warnings:?} {:?}", b.warnings)),
@@ -102,7 +102,13 @@ fn check(ex: &Example) -> Result<(), String> {
                 false => Err(format!("warnings: {:?}", b.warnings)),
             }
         }
-        "matters" => ingest::parse_matters(&v).map(drop).map_err(err),
+        "matters" => {
+            let b = ingest::parse_matters(&v).map_err(err)?;
+            match b.warnings.is_empty() {
+                true => Ok(()),
+                false => Err(format!("warnings: {:?}", b.warnings)),
+            }
+        }
         "memory" => {
             let b = ingest::parse_memory(&v).map_err(err)?;
             match b.warnings.is_empty() {

@@ -298,6 +298,7 @@ home brief or matter-level priorities.
 | `updated_at` | RFC 3339 | Required. |
 | `sources` | source[] | Up to 30: `{"type","ref","label","url"?}`. `type` is one of `mail`, `thread`, `pr`, `issue`, `arc`, `event`, `discord`, `doc`, `other`. Shown as small chips only. |
 | `tags` | string[] | Up to 20, each up to 40 chars. |
+| `actions` | action[] | Up to 10 agent-defined actions on the card (section 6.2). Absent keeps the stored ones. |
 
 At most 200 matters. `mode:"replace"` replaces the whole set. `merge` with `deleted` also works.
 `generated_at` (RFC 3339) is optional.
@@ -453,9 +454,8 @@ Fields you leave out keep their earlier value. Unknown `request_id`s are ignored
 
 ## 6. Actions and Approve
 
-> **Status:** Nod 0.5.3 introduces agent-defined actions (below). Until that version ships,
-> Nod accepts only the legacy action shape (6.4). Examples marked "Nod >= 0.5.3" are checked
-> for valid JSON only; they will be checked against the parser once 0.5.3 is released.
+Agent-defined actions arrived in Nod 0.5.3. Older versions accept only the legacy shape (6.4),
+which newer versions still accept.
 
 ### 6.1 Agent-defined actions (Nod >= 0.5.3)
 
@@ -464,7 +464,10 @@ hands it back unchanged on Approve. `kind` is a free string chosen by the agent 
 `mail.reply`, `note.add`, `calendar.rsvp`); Nod only shows it as a small muted tag and never
 branches on it.
 
-Actions appear in `proposal.actions[]` of a result, and in `actions[]` of a matter.
+Actions appear in `proposal.actions[]` of a result (up to 3) and in `actions[]` of a matter (up
+to 10, section 6.2). Actions are parsed leniently: a bad action is skipped with a warning in the
+receipt, the rest of the result still lands, and unknown keys in an action are ignored with a
+warning. Check the receipt's `warnings`.
 
 | Field | Notes |
 |---|---|
@@ -472,14 +475,14 @@ Actions appear in `proposal.actions[]` of a result, and in `actions[]` of a matt
 | `label` | Required, up to 120 chars. The button-row title. |
 | `kind` | Required, up to 64 chars, `[a-z0-9._-]`. |
 | `description` | Up to 2000 chars of plain text, shown in full before Approve: exactly what will happen. |
-| `params` | Any JSON object up to 32 KB. Opaque to Nod and returned byte-identical. |
-| `fields` | Up to 5 editable inputs: `{"name","label","type":"text\|textarea","value","required"?}`. |
-| `confirm_text` | The button label (default "Approve"). |
+| `params` | Any JSON object up to 32 KiB, nested at most 8 levels. Opaque to Nod and returned unchanged. |
+| `fields` | Up to 5 editable inputs: `{"name","label"?,"type":"text\|textarea","value"?,"required"?}`. `name` is required, unique, up to 64 chars; `type` defaults to `text`; `value` up to 64 KiB. |
+| `confirm_text` | The button label, up to 60 chars (default "Approve"). |
 | `danger` | Default `false`. `true` gives a warning-toned button and a second "Confirm" click. |
 | `status` | `proposed`, `approved`, `running`, `sending`, `sent`, `done`, `failed`, `dismissed`. |
 | `link`, `error`, `error_code` | As in results. |
 
-<!-- check: pending-agent -->
+<!-- check: agent -->
 ```json
 {"schema":"v1","source":"agent","items":[
   {"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","kind":"fix","status":"done",
@@ -491,13 +494,33 @@ Actions appear in `proposal.actions[]` of a result, and in `actions[]` of a matt
       "confirm_text":"Approve & send","danger":false,"status":"proposed"}]}}]}
 ```
 
-Status updates: push again with the same `request_id` and action `id` (for matter actions, the
-same matter `id` and action `id`). Only `status`, `link`, `error` and `error_code` need to be
-sent.
+Status updates: push the result again with the same `request_id` and action `id`. Only `id`,
+`status`, `link`, `error` and `error_code` need to be sent; other fields keep their values.
 
-### 6.2 Approve and dismiss (Nod >= 0.5.3)
+### 6.2 Matter actions
 
-<!-- check: pending-request -->
+A matter can carry its own actions, shown on the matter card without a request first (for
+example "Send the follow-up" on a waiting matter). They are upserted by `id` over the stored
+ones; leaving `actions` out keeps them. Update a matter action's status by pushing the matter
+again with that action `id` and the new `status`.
+
+<!-- check: matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[
+  {"id":"m-depot-grid","title":"Example depot: grid connection",
+   "status":"Offer overdue by 4 days","state":"waiting","priority":1,
+   "updated_at":"2026-12-09T08:00:00Z",
+   "actions":[{"id":"follow-up","label":"Send the grid operator a follow-up","kind":"mail.send",
+     "description":"Sends a short follow-up to the grid operator's application contact, asking for the offer date.",
+     "params":{"thread_id":"thr-77"},
+     "fields":[{"name":"body","label":"Message","type":"textarea","value":"Hello, could you tell us when we can expect the connection offer?"}],
+     "confirm_text":"Approve & send"}]}]}
+```
+
+### 6.3 Approve and dismiss
+
+<!-- check: request -->
 ```json
 {"schema":"v1","request_id":"5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c","kind":"approve","title":"Reply to Robin with the meter number",
  "approve":{
@@ -509,18 +532,37 @@ sent.
    "action":{"id":"a1","label":"Reply to Robin with the meter number","kind":"mail.reply"}}}
 ```
 
-- `params` are exactly what the agent sent. `inputs` holds the final field values by `name`
-  (`{}` when there are no fields). `request_id` is the fix/act/do_it request that proposed the
-  action, or `null` for a matter action. `matter_id` is `null` when no matter is involved.
-  `action` is the full stored action object.
+- `params` are exactly what the agent sent (`null` if none). `inputs` holds the final field
+  values by `name`, all strings (`{}` when there are no fields). `request_id` is the
+  fix/act/do_it request that proposed the action, or `null` for a matter action. `matter_id` is
+  `null` when no matter is involved. At least one of the two is set. `action` is the full stored
+  action object (up to 128 KiB), or `null` if Nod does not have it.
 - Execute from `kind` + `params` + `inputs`. The agent needs no memory of its own proposal.
 - Answer with a result for the approve `request_id`, and per-action status on the original
   request: `approved` → `running` → `sent`/`done`/`failed` with `link`.
 
-Dismiss: `{"kind":"dismiss","dismiss":{"action_id":"a1","request_id":"…","matter_id":"…"}}`.
-Mark it dismissed and do nothing else.
+A matter action's approve has `"request_id": null`:
 
-### 6.3 Rules
+<!-- check: request -->
+```json
+{"schema":"v1","request_id":"9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a","kind":"approve","title":"Send the grid operator a follow-up",
+ "approve":{"action_id":"follow-up","kind":"mail.send","params":{"thread_id":"thr-77"},
+   "inputs":{"body":"Hello, could you tell us when we can expect the connection offer?"},
+   "matter_id":"m-depot-grid","request_id":null,
+   "action":{"id":"follow-up","label":"Send the grid operator a follow-up","kind":"mail.send","params":{"thread_id":"thr-77"}}}}
+```
+
+Dismiss carries `dismiss:{"request_id"}` for a whole proposal, `{"request_id","action_id"}` for
+one of its actions, or `{"matter_id","action_id"}` for a matter action. Mark it dismissed and do
+nothing else.
+
+<!-- check: request -->
+```json
+{"schema":"v1","request_id":"0e1f2a3b-4c5d-4e6f-9a7b-8c9d0e1f2a3b","kind":"dismiss","title":"Dismissed: Send the grid operator a follow-up",
+ "dismiss":{"action_id":"follow-up","request_id":null,"matter_id":"m-depot-grid"}}
+```
+
+### 6.4 Rules
 
 - Approve is the **only** trigger for anything externally visible: sending or forwarding mail,
   writing to a project tool, calendar replies, starting other agents, posting anywhere.
@@ -528,15 +570,18 @@ Mark it dismissed and do nothing else.
 - Before proposing a reply, read the thread including sent messages. Do not propose a reply
   the user already sent.
 
-### 6.4 Legacy actions (Nod <= 0.5.2, still accepted)
+### 6.5 Legacy actions (Nod <= 0.5.2, still accepted)
 
 Older agents send actions with `action_id`, `type` (`send_mail`, `reply_mail`,
 `forward_mail`, `start_agents`, `arc_note`, `calendar_reply`, `other`), `title`, `preview`,
 `editable_text`, `subject`, `to`, `cc`, `target` and an opaque `exec` (up to 32 KiB, nesting
 depth 8). Nod >= 0.5.3 normalizes them (id = action_id, kind = type, label = title,
-description = preview, params = exec, fields = subject and body). Their approve request carries
-both the new fields and the legacy `edited_text` and `action`. Do not mix legacy and new keys
-in one action. New agents should emit only the new shape.
+description = preview plus the to/cc/subject/target lines, params = exec, fields = subject and
+body = editable_text; "Approve & send" for the mail types). Their approve request carries both
+the new fields and the legacy `edited_text` and `action`. An action that mixes legacy and new
+keys is rejected. New agents should emit only the new shape. Nod's own "Already replied" guard
+only covers the legacy mail types: for new actions, deduping already-sent replies is the
+agent's job (6.4).
 
 <!-- check: agent -->
 ```json
@@ -551,10 +596,14 @@ in one action. New agents should emit only the new shape.
       "exec":{"thread_id":"thr-77"},"status":"proposed"}]}}]}
 ```
 
+The approve request for a legacy action:
+
 <!-- check: request -->
 ```json
 {"schema":"v1","request_id":"6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d","kind":"approve","title":"Reply to Robin",
- "approve":{"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","action_id":"a1",
+ "approve":{"action_id":"a1","kind":"reply_mail","params":{"thread_id":"thr-77"},
+   "inputs":{"body":"Hi Robin, the meter number is MTR-000123. Best regards"},
+   "matter_id":null,"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
    "edited_text":"Hi Robin, the meter number is MTR-000123. Best regards",
    "action":{"action_id":"a1","type":"reply_mail","title":"Reply to Robin","exec":{"thread_id":"thr-77"}}}}
 ```
