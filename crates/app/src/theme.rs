@@ -1425,8 +1425,15 @@ pub fn rarity_label(r: daily_core::matters::Rarity) -> &'static str {
 /// tint of it, with a 1px border in the colour.
 pub fn rarity_badge(r: daily_core::matters::Rarity) -> impl Fn(&Theme) -> container::Style {
     let c = rarity_color(r);
+    // Quest: the name on a dark stone plate (white and the colours read on
+    // parchment); Classic: a faint tint of the colour.
+    let plate = if quest() {
+        quest::STONE
+    } else {
+        alpha(c, 0.12)
+    };
     move |_| container::Style {
-        background: Some(Background::Color(alpha(c, 0.12))),
+        background: Some(Background::Color(plate)),
         border: Border {
             color: alpha(c, 0.85),
             width: stroke::HAIRLINE,
@@ -1472,6 +1479,13 @@ mod tests {
             }
             assert_eq!(s.shadow, Shadow::default());
         }
+        // Quest: the name on a dark stone plate (white reads on parchment).
+        set_kind(Kind::Quest);
+        let s = rarity_badge(R::Common)(&Theme::Dark);
+        let white = rarity_color(R::Common);
+        set_kind(Kind::Classic);
+        assert_eq!(s.background, Some(Background::Color(quest::STONE)));
+        assert_eq!(s.text_color, Some(white));
     }
 
     use super::*;

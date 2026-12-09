@@ -27,6 +27,7 @@ mod fix;
 mod fuzzy;
 mod icons;
 mod keys;
+mod marker;
 mod memory;
 mod notify_ui;
 mod ongoing;
@@ -166,7 +167,7 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Ongoing => "Ongoing",
+            Page::Ongoing => ongoing::word("Ongoing"),
             Page::Activity => "Activity",
             Page::Ai => "AI",
             Page::Settings => "Settings",
@@ -3687,6 +3688,62 @@ mod tests {
             sim.into_messages().next().is_none(),
             "no app message per frame"
         );
+    }
+
+    /// v0.9.0 Quest markers: yellow "?" = proposed actions to approve,
+    /// grey "?" = the agent is working, yellow "!" = the user is needed,
+    /// grey "!" = waiting on others, none for a done matter.
+    #[test]
+    fn quest_marker_follows_what_the_card_needs() {
+        use daily_core::matters::MatterState as S;
+        use marker::{Glyph as G, Marker, Tone as T};
+        let mk = |glyph, tone| Some(Marker { glyph, tone });
+        let at = |a: &App| marker::of(a, &a.snap.matters[0]);
+        // Active with open steps / an offer: the user is needed.
+        let mut a = home(1);
+        a.snap.matters[0].state = S::Active;
+        assert_eq!(at(&a), mk(G::Exclaim, T::Ready));
+        // Blocked on the user.
+        a.snap.matters[0].state = S::Blocked;
+        assert_eq!(at(&a), mk(G::Exclaim, T::Ready));
+        // Waiting on others (even with steps listed).
+        a.snap.matters[0].state = S::Waiting;
+        assert_eq!(at(&a), mk(G::Exclaim, T::Waiting));
+        a.snap.matters[0].do_it = None;
+        for st in &mut a.snap.matters[0].next_steps {
+            st.done = true;
+        }
+        assert_eq!(at(&a), mk(G::Exclaim, T::Waiting));
+        // Done: no marker.
+        a.snap.matters[0].state = S::Done;
+        assert_eq!(at(&a), None);
+        // The agent is working: grey "?".
+        let mut a = home(1);
+        let _ = a.update(Message::DoIt(0, None));
+        a.close_modal();
+        assert_eq!(at(&a), mk(G::Question, T::Waiting));
+        // Proposed actions back: yellow "?" (turn in).
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let rid = a.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let p = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(p)));
+        assert_eq!(at(&a), mk(G::Question, T::Ready));
+        // Colours: yellow #ffd100, grey #9d9d9d, dark outline.
+        let rgb = |c: iced::Color| {
+            (
+                (c.r * 255.0).round() as u8,
+                (c.g * 255.0).round() as u8,
+                (c.b * 255.0).round() as u8,
+            )
+        };
+        assert_eq!(rgb(marker::fill(T::Ready)), (0xff, 0xd1, 0x00));
+        assert_eq!(rgb(marker::fill(T::Waiting)), (0x9d, 0x9d, 0x9d));
+        assert_eq!(rgb(marker::OUTLINE), (0x1a, 0x10, 0x00));
     }
 
     fn shown(a: &App) -> Vec<String> {

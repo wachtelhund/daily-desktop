@@ -445,12 +445,14 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
             .on_press(Message::OpenRun(run.request_id.clone())),
         );
     } else if let Some(d) = &m.do_it {
-        let label_text = if d.label.trim().is_empty() {
-            "Do it for me"
+        // The agent's own label, unless it is the default one (Quest
+        // renames that to "Accept").
+        let label_text = if d.label.trim().is_empty() || d.label.trim() == "Do it for me" {
+            word("Do it for me")
         } else {
             d.label.as_str()
         };
-        r = r.push(
+        r = r.push(accept_tip(
             button(
                 text(label_text)
                     .size(size::SMALL)
@@ -460,7 +462,7 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
             .padding([space::SM, space::LG])
             .style(theme::button_primary)
             .on_press(Message::DoIt(mi, None)),
-        );
+        ));
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -498,6 +500,51 @@ pub fn button_height() -> f32 {
     (size::SMALL * super::widgets::LINE).ceil() + 2.0 * space::SM
 }
 
+/// The Quest theme's light renames (v0.9.0, overrides B); Classic keeps
+/// today's words. Nothing cryptic: Act, Sources, Activity, Settings stay.
+pub fn word(classic: &'static str) -> &'static str {
+    if !theme::quest() {
+        return classic;
+    }
+    match classic {
+        "Ongoing" => "Quest Log",
+        "← Ongoing" => "← Quest Log",
+        "Mark resolved" => "Complete",
+        "Resolve" => "Complete",
+        "Do it for me" => "Accept",
+        "Do all for me" => "Accept all",
+        "NEXT STEPS" => "OBJECTIVES",
+        "Steps" => "Objectives",
+        other => other,
+    }
+}
+
+/// "Do selected (N)" (Quest: "Accept selected (N)").
+pub fn do_selected(n: usize) -> String {
+    if theme::quest() {
+        format!("Accept selected ({n})")
+    } else {
+        format!("Do selected ({n})")
+    }
+}
+
+/// A "Do it for me" button in Quest says "Accept": its tooltip says what
+/// that means.
+fn accept_tip<'a>(b: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let b = b.into();
+    if !theme::quest() {
+        return b;
+    }
+    iced::widget::tooltip(
+        b,
+        container(text("Your agent does it for you").size(size::SMALL))
+            .padding([space::XS, space::SM])
+            .style(theme::tooltip),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .into()
+}
+
 /// Width a ghost button with `label` needs (conservative estimate).
 fn ghost_width(label: &str) -> f32 {
     label.chars().count() as f32 * size::SMALL * super::widgets::ADVANCE_SANS
@@ -506,11 +553,12 @@ fn ghost_width(label: &str) -> f32 {
 }
 
 /// "Mark resolved" when it fits `width`, else "Resolve" (never wraps).
+/// Quest: "Complete".
 pub fn resolve_label(width: f32) -> &'static str {
-    if width >= ghost_width("Mark resolved") {
-        "Mark resolved"
+    if width >= ghost_width(word("Mark resolved")) {
+        word("Mark resolved")
     } else {
-        "Resolve"
+        word("Resolve")
     }
 }
 
@@ -550,25 +598,31 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     head = head
         .push(Space::new().width(Length::Fill))
         .push(meta_line(app, m));
-    let mut c = column![
-        head,
-        column![
-            super::widgets::clamp_in(
-                &m.title,
-                size::BODY,
-                theme::SANS_SEMIBOLD.get(),
-                if done {
-                    color::TEXT_MUTED.get()
-                } else {
-                    color::TEXT.get()
-                },
-                2
-            ),
-            clamp(&m.status, size::BODY, color::TEXT_MUTED.get(), 2),
-        ]
-        .spacing(space::XS),
+    let title: Element<'a, Message> = column![
+        super::widgets::clamp_in(
+            &m.title,
+            size::BODY,
+            theme::SANS_SEMIBOLD.get(),
+            if done {
+                color::TEXT_MUTED.get()
+            } else {
+                color::TEXT.get()
+            },
+            2
+        ),
+        clamp(&m.status, size::BODY, color::TEXT_MUTED.get(), 2),
     ]
-    .spacing(space::MD);
+    .spacing(space::XS)
+    .into();
+    // Quest: the quest marker ("!" / "?") left of the title (v0.9.0).
+    let title = match super::marker::of(app, m).filter(|_| theme::quest()) {
+        Some(mk) => row![super::marker::view(mk), title]
+            .spacing(space::SM)
+            .align_y(Alignment::Start)
+            .into(),
+        None => title,
+    };
+    let mut c = column![head, title].spacing(space::MD);
     if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
         c = c.push(p);
     }
@@ -718,10 +772,14 @@ fn empty_state<'a>(connect: bool) -> Element<'a, Message> {
 pub fn header(app: &App) -> Option<super::page::Header<'_>> {
     if let Some(mi) = app.open_matter() {
         let m = &app.snap.matters[mi as usize];
-        let back = button(text("← Ongoing").size(size::SMALL).color(color::ACCENT))
-            .padding([space::XS, space::MD])
-            .style(theme::chip(false))
-            .on_press(Message::CloseMatter);
+        let back = button(
+            text(word("← Ongoing"))
+                .size(size::SMALL)
+                .color(color::ACCENT),
+        )
+        .padding([space::XS, space::MD])
+        .style(theme::chip(false))
+        .on_press(Message::CloseMatter);
         return Some(super::page::Header {
             title: m.title.as_str(),
             subtitle: m.status.as_str().into(),
@@ -742,7 +800,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
         sub.push_str(&format!(" · {needs} blocked"));
     }
     Some(super::page::Header {
-        title: "Ongoing",
+        title: word("Ongoing"),
         subtitle: sub.into(),
         actions: None,
     })
@@ -1101,9 +1159,9 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
             })
             .count();
         let label_text = if picked > 0 {
-            format!("Do selected ({picked})")
+            do_selected(picked)
         } else {
-            "Do all for me".to_owned()
+            word("Do all for me").to_owned()
         };
         steps = steps.push(
             row![
@@ -1130,7 +1188,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         .filter(|&i| step_done(app, m, i))
         .count();
     col = col.push(super::widgets::section(
-        "NEXT STEPS",
+        word("NEXT STEPS"),
         Some(faint(format!("{left_done}/{} done", m.next_steps.len())).into()),
         steps,
     ));
@@ -1209,6 +1267,46 @@ pub fn date_title(now: DateTime<Local>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.9.0 B: the Quest look renames a few labels; Classic keeps them.
+    #[test]
+    fn quest_renames_only_in_the_quest_look() {
+        use crate::theme::{Kind, set_kind};
+        let all = [
+            "Ongoing",
+            "Mark resolved",
+            "Do it for me",
+            "Do all for me",
+            "NEXT STEPS",
+            "Act",
+            "Sources",
+            "Activity",
+            "Settings",
+        ];
+        assert_eq!(all.map(word), all, "Classic keeps today's names");
+        assert_eq!(do_selected(2), "Do selected (2)");
+        set_kind(Kind::Quest);
+        let quest = all.map(word);
+        let sel = do_selected(2);
+        let resolve = (resolve_label(400.0), resolve_label(10.0));
+        set_kind(Kind::Classic);
+        assert_eq!(
+            quest,
+            [
+                "Quest Log",
+                "Complete",
+                "Accept",
+                "Accept all",
+                "OBJECTIVES",
+                "Act",
+                "Sources",
+                "Activity",
+                "Settings"
+            ]
+        );
+        assert_eq!(sel, "Accept selected (2)");
+        assert_eq!(resolve, ("Complete", "Complete"));
+    }
 
     #[test]
     fn resolve_is_one_line_and_shortens_only_when_it_must() {
