@@ -305,8 +305,8 @@ pub struct App {
     agent_name: Option<String>,
     /// No usable agent config: AI features show "Connect your agent".
     agent_missing: bool,
-    /// The agent connection form (onboarding sheet or Settings > Agent).
-    connect: Option<connect::Form>,
+    /// Settings > Agent status card (`None`: not read yet or no agent).
+    agent_status: Option<connect::Status>,
     /// "Copy connection link": the active link's state (never the code).
     pair: pair::Pair,
     /// Settings > Agent "Test connection" with the form closed: running / last answer.
@@ -517,7 +517,7 @@ impl App {
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
-            connect: None,
+            agent_status: None,
             agent_ping: None,
             pair: pair::Pair::default(),
             agent_live: false,
@@ -1782,12 +1782,7 @@ impl App {
     /// Open the onboarding sheet when no agent is connected and nothing else
     /// is in the way (first-run screen, another sheet).
     fn offer_onboarding(&mut self) {
-        if self.agent_missing
-            && !self.first_run.is_first_run()
-            && self.modal.is_none()
-            && self.connect.is_none()
-        {
-            self.connect = Some(connect::Form::new(true, connect::backend::current()));
+        if self.agent_missing && !self.first_run.is_first_run() && self.modal.is_none() {
             self.modal = Some(Modal::Connect);
         }
     }
@@ -1818,68 +1813,59 @@ impl App {
                     self.agent_missing = false;
                     self.agent_name = Some(name);
                     self.agent_ping = None;
+                    return self.refresh_status();
                 }
             }
         }
         Task::none()
     }
 
-    /// The connection form and Settings > Agent. Saves and pings run off the
-    /// UI thread; only "Test connection" pings, never on its own.
+    /// Re-read the Settings > Agent status card (off the UI thread).
+    fn refresh_status(&self) -> Task<Message> {
+        Task::perform(async { connect::backend::status() }, |s| {
+            Message::Connect(connect::Msg::Loaded(s))
+        })
+    }
+
+    /// The onboarding sheet and the Settings > Agent status card. Only "Test
+    /// connection" pings, never on its own.
     fn connect_msg(&mut self, m: connect::Msg) -> Task<Message> {
-        use connect::{Effect, Msg};
-        let effect = match m {
-            Msg::Open { onboarding } => {
-                self.agent_ping = None;
-                self.connect = Some(connect::Form::new(onboarding, connect::backend::current()));
-                if onboarding {
-                    self.modal = Some(Modal::Connect);
-                }
-                return operation::focus(connect::NAME_ID);
-            }
-            Msg::PingSaved => Some(Effect::Ping),
-            Msg::Tested(r) if self.connect.is_none() => {
-                self.agent_ping = Some(Some(r));
-                return Task::none();
-            }
-            m => self.connect.as_mut().and_then(|f| f.update(m)),
-        };
-        match effect {
-            None => Task::none(),
-            Some(Effect::Save(req, after)) => {
-                Task::perform(async move { connect::backend::save(req) }, move |r| {
-                    Message::Connect(Msg::Saved(r, after))
-                })
-            }
-            Some(Effect::Ping) => {
-                if self.connect.is_none() {
-                    self.agent_ping = Some(None);
-                }
-                Task::perform(async { connect::backend::ping() }, |r| {
-                    Message::Connect(Msg::Tested(r))
-                })
-            }
-            Some(Effect::Close) => {
-                let name = self.connect.take().map(|f| f.name).unwrap_or_default();
+        use connect::Msg;
+        match m {
+            Msg::Close => {
                 if matches!(self.modal, Some(Modal::Connect)) {
                     self.modal = None;
                 }
                 self.agent_missing = !crate::agent::configured();
-                if !self.agent_missing && !name.trim().is_empty() {
-                    self.agent_name = Some(name.trim().to_owned());
-                }
                 Task::none()
             }
-            Some(Effect::Copy(s)) => self.copy(s.expose().to_owned()),
+            Msg::Loaded(st) => {
+                if let Some(st) = &st {
+                    self.agent_missing = false;
+                    self.agent_name = Some(st.name.clone());
+                }
+                self.agent_status = st;
+                Task::none()
+            }
+            Msg::Test => {
+                if matches!(self.agent_ping, Some(None)) {
+                    return Task::none();
+                }
+                self.agent_ping = Some(None);
+                Task::perform(async { connect::backend::ping() }, |r| {
+                    Message::Connect(Msg::Tested(r))
+                })
+            }
+            Msg::Tested(r) => {
+                self.agent_ping = Some(Some(r));
+                // The ping is a delivery and (once answered) an answer.
+                self.refresh_status()
+            }
         }
     }
 
     fn close_modal(&mut self) {
         self.fixes.compose = None;
-        if matches!(self.modal, Some(Modal::Connect)) {
-            // The form (and any secret typed or generated) goes with it.
-            self.connect = None;
-        }
         self.chat = None;
         // Side panels slide out; the palette and help just go.
         if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
@@ -2523,8 +2509,17 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
     }
     let before = app.page;
     let modal_before = app.modal.is_some();
+    // Settings > Agent re-reads its status card when opened, every minute
+    // and when the agent answers.
+    let refresh = matches!(
+        msg,
+        Message::Tick | Message::Bus(Bus::Sync(SyncEvent::AgentResult(_)))
+    );
     let task = app.update(msg);
     app.after_update(before, modal_before);
+    if app.page == Page::Settings && (before != Page::Settings || refresh) {
+        return Task::batch([task, app.refresh_status()]);
+    }
     task
 }
 
@@ -2762,10 +2757,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Connect => match &app.connect {
-            Some(f) => (connect::sheet(f, &app.pair), false),
-            None => (iced::widget::Space::new().into(), false),
-        },
+        Modal::Connect => (connect::sheet(&app.pair), false),
         Modal::Ai(s) => (
             anim::slide_from(
                 ai_sheet::view(app, s),
