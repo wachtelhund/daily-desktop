@@ -107,9 +107,13 @@ pub struct Entry {
     pub item: Option<daily_core::AgentItem>,
     /// It carries a proposal (actions to approve or dismiss).
     pub has_proposal: bool,
-    /// "Needs you", but a later request on the same matter was answered:
-    /// shown as "Answered later" with the finished rows, not counted.
+    /// "Needs you", but answered later (the same request finished, or a
+    /// later request on the same matter): shown as "Answered later" with the
+    /// finished rows, not counted. dd-link derives it on every read.
     pub answered_later: bool,
+    /// What the row opens (dd-link's activity list; `None` for rows this
+    /// session recorded before the list knew them).
+    pub target: Option<daily_core::matters::RowTarget>,
 }
 
 impl Entry {
@@ -123,7 +127,7 @@ impl Entry {
     }
 
     fn label(&self) -> &'static str {
-        if self.answered_later && self.state == State::NeedsYou {
+        if self.answered_later {
             "Answered later"
         } else {
             self.state.label()
@@ -235,6 +239,7 @@ impl Tray {
             item: None,
             has_proposal: false,
             answered_later: false,
+            target: None,
         });
     }
 
@@ -284,6 +289,8 @@ impl Tray {
                     x.expired = e.expired;
                     x.warning = e.warning;
                     x.has_proposal |= e.has_proposal;
+                    x.answered_later = e.answered_later;
+                    x.target = row_target(e.target);
                     if e.matter_id.is_some() {
                         x.matter_id = e.matter_id;
                     }
@@ -312,42 +319,10 @@ impl Tray {
                     matter_id: e.matter_id,
                     item: e.item,
                     has_proposal: e.has_proposal,
-                    answered_later: false,
+                    answered_later: e.answered_later,
+                    target: row_target(e.target),
                 }),
             }
-        }
-        self.resolve();
-    }
-
-    /// A "needs you" on a matter is answered once a later Act / Ask /
-    /// Do it for me / Fix on the same matter finished (done, ok or needs
-    /// you): the older row reads "Answered later" and stops counting.
-    pub fn resolve(&mut self) {
-        let asks = |k: AgentKind| {
-            matches!(
-                k,
-                AgentKind::Act | AgentKind::Ask | AgentKind::DoIt | AgentKind::Fix
-            )
-        };
-        let later: Vec<bool> = self
-            .list
-            .iter()
-            .map(|e| {
-                e.state == State::NeedsYou
-                    && asks(e.kind)
-                    && e.matter_id.as_deref().is_some_and(|m| {
-                        self.list.iter().any(|x| {
-                            x.request_id != e.request_id
-                                && asks(x.kind)
-                                && x.matter_id.as_deref() == Some(m)
-                                && x.created_at > e.created_at
-                                && matches!(x.state, State::Done | State::NeedsYou)
-                        })
-                    })
-            })
-            .collect();
-        for (e, l) in self.list.iter_mut().zip(later) {
-            e.answered_later = l;
         }
     }
 
@@ -480,7 +455,6 @@ impl Tray {
             }
             e.state = state;
         }
-        self.resolve();
     }
 
     /// Needs-you entries that the user has since handled move on.
@@ -493,7 +467,6 @@ impl Tray {
                 e.finished = Some(Instant::now());
             }
         }
-        self.resolve();
     }
 
     pub fn count(&self, s: State) -> usize {
@@ -550,7 +523,7 @@ fn kind_label(k: AgentKind) -> &'static str {
 
 fn elapsed(e: &Entry, now: Instant) -> String {
     // Answered by a later request: just when it was asked.
-    if e.answered_later && e.state == State::NeedsYou {
+    if e.answered_later {
         return e
             .created_at
             .with_timezone(&Local)
@@ -665,6 +638,14 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
             .on_press(Message::Tray(Msg::Open))
             .into(),
     )
+}
+
+/// A known row target (lists saved before v0.5.3 have an empty one).
+fn row_target(t: daily_core::matters::RowTarget) -> Option<daily_core::matters::RowTarget> {
+    match &t {
+        daily_core::matters::RowTarget::Request { request_id } if request_id.is_empty() => None,
+        _ => Some(t),
+    }
 }
 
 /// The panel's groups: label, the shown states in it, label colour.
@@ -1052,51 +1033,50 @@ pub(crate) mod tests {
             retried_as: None,
             retry_of: None,
             warning: None,
+            answered_later: false,
+            target: match (kind, matter) {
+                (AgentKind::Sync, _) => daily_core::matters::RowTarget::SyncHealth,
+                (_, Some(m)) => daily_core::matters::RowTarget::MatterChat {
+                    matter_id: m.into(),
+                    request_id: Some(id.into()),
+                },
+                _ => daily_core::matters::RowTarget::Request {
+                    request_id: id.into(),
+                },
+            },
         }
     }
 
-    /// v0.5.3 bug (structure of the real case, fabricated ids): an Act on a
-    /// matter ended "needs you"; later Act / Ask / Do it for me / Act on
-    /// the same matter all ended done. The old row reads "Answered later",
-    /// sits with the finished rows and stops counting.
+    /// v0.5.3 bug: dd-link marks a "needs you" answered by a later request
+    /// on the same matter (done + answered_later). It reads "Answered
+    /// later", lists with the finished rows and stops counting.
     #[test]
-    fn needs_you_is_answered_by_a_later_request_on_the_same_matter() {
+    fn answered_later_rows_read_so_and_stop_counting() {
         use daily_core::matters::ActivityState as A;
         let m = Some("m-example-contract");
+        let mut old = activity("act-1", AgentKind::Act, A::Done, m, 71);
+        old.answered_later = true;
+        old.has_proposal = true;
         let mut t = Tray::default();
         t.load(
             vec![
-                activity("act-1", AgentKind::Act, A::NeedsYou, m, 71),
+                old,
+                activity("act-2", AgentKind::Act, A::Done, m, 50),
                 activity("other", AgentKind::Act, A::NeedsYou, Some("m-other"), 60),
             ],
             Instant::now(),
         );
-        assert_eq!(t.count(State::NeedsYou), 2);
-        assert_eq!(t.badge(), 2);
-        t.load(
-            vec![
-                activity("act-2", AgentKind::Act, A::Done, m, 50),
-                activity("ask-3", AgentKind::Ask, A::Done, m, 40),
-                activity("doit-4", AgentKind::DoIt, A::Done, m, 30),
-                activity("act-5", AgentKind::Act, A::Done, m, 20),
-            ],
-            Instant::now(),
-        );
-        let old = t.list.iter().find(|e| e.request_id == "act-1").unwrap();
-        assert!(old.answered_later);
-        assert_eq!(old.shown(), State::Done);
-        assert_eq!(old.label(), "Answered later");
-        // The other matter's row is untouched.
+        let e = t.list.iter().find(|e| e.request_id == "act-1").unwrap();
+        assert_eq!(e.shown(), State::Done);
+        assert_eq!(e.label(), "Answered later");
         assert_eq!(t.count(State::NeedsYou), 1);
         assert_eq!(t.badge(), 1);
-        // It lists with the finished rows, after the open one.
         let order: Vec<&str> = t
             .order()
             .iter()
             .map(|&i| t.list[i].request_id.as_str())
             .collect();
         assert_eq!(order[0], "other");
-        assert!(order.iter().position(|&x| x == "act-1") > Some(0));
     }
 
     #[test]

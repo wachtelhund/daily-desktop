@@ -211,6 +211,7 @@ impl Outgoing {
             } => Request::DismissMatterAction {
                 matter_id,
                 action_id,
+                comment: None,
             },
             Outgoing::Dismiss {
                 request_id,

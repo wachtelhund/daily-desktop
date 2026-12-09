@@ -1238,8 +1238,14 @@ impl App {
             }
             tray::Msg::Dismiss(i) => self.dismiss_row(i),
             tray::Msg::ClearFinished => {
-                let ids = self.tray.clear_finished();
-                self.persist_dismissed(&ids);
+                self.tray.clear_finished();
+                // Persisted (and the badge recounted) by dd-link's store.
+                if self.agent_live
+                    && let Err(e) = crate::agent::clear_finished()
+                {
+                    log::warn!("activity: {e}");
+                    self.notice = Some("Could not clear finished requests");
+                }
             }
             // "Run Fix again" from the tray: re-send, then show the card.
             tray::Msg::Rerun(fi) => {
@@ -1295,6 +1301,67 @@ impl App {
         };
         self.tray.menu = None;
         self.tray.focus = Some(i);
+        // dd-link's activity list says what the row opens.
+        use daily_core::matters::RowTarget as T;
+        match e.target.clone() {
+            Some(T::SyncHealth) => {
+                self.close_modal();
+                self.page = Page::Settings;
+                return Task::none();
+            }
+            Some(T::MatterChat {
+                matter_id,
+                request_id,
+            }) => {
+                let at = request_id.unwrap_or_else(|| e.request_id.clone());
+                self.open_chat_at(matter_id, at, &e.title);
+                return Task::none();
+            }
+            Some(T::Item { item, request_id }) => {
+                let fi = match self
+                    .fixes
+                    .list
+                    .iter()
+                    .position(|f| f.request_id == request_id)
+                {
+                    Some(fi) => fi,
+                    None => {
+                        let label = match e.kind {
+                            K::Act => "ACT",
+                            K::DoIt => "DO IT FOR ME",
+                            _ => "FIX",
+                        };
+                        let fi = self.fixes.adopt(
+                            request_id.clone(),
+                            item,
+                            e.title.clone(),
+                            label,
+                            None,
+                            Instant::now(),
+                        );
+                        self.apply_stored(&request_id);
+                        fi
+                    }
+                };
+                self.open_card(fi);
+                return Task::none();
+            }
+            Some(T::Request { request_id }) => {
+                if let Some(fi) = self
+                    .fixes
+                    .list
+                    .iter()
+                    .position(|f| f.request_id == request_id)
+                {
+                    self.open_card(fi);
+                } else {
+                    self.tray.expanded = (self.tray.expanded != Some(i)).then_some(i);
+                }
+                return Task::none();
+            }
+            None => {}
+        }
+        // A row this session recorded before the list knew it.
         if e.kind == K::Sync {
             self.close_modal();
             self.page = Page::Settings;
@@ -1314,22 +1381,7 @@ impl App {
             (f.target.kind == fix::Kind::Matter).then(|| f.target.id.clone())
         });
         if let Some(m) = matter {
-            let title = self
-                .snap
-                .matters
-                .iter()
-                .find(|x| x.id == m)
-                .map_or_else(|| e.title.clone(), |x| x.title.clone());
-            self.close_modal();
-            self.refresh_agent();
-            self.chat = Some(chat::Chat::open(m, title));
-            let sheet = ai_sheet::Sheet::new(self, None);
-            self.modal = Some(Modal::Ai(Box::new(sheet)));
-            self.chat_rects.borrow_mut().clear();
-            self.chat_focus = Some(origin);
-            self.chat_scrolled = false;
-            self.clock
-                .keep_until(Instant::now() + Duration::from_millis(600));
+            self.open_chat_at(m, origin, &e.title);
             return Task::none();
         }
         let card = card.or_else(|| {
@@ -1351,14 +1403,39 @@ impl App {
             Some(fi)
         });
         if let Some(fi) = card {
-            self.close_modal();
-            let mut sheet = ai_sheet::Sheet::new(self, None);
-            sheet.fix = Some(fi);
-            self.modal = Some(Modal::Ai(Box::new(sheet)));
+            self.open_card(fi);
             return Task::none();
         }
         self.tray.expanded = (self.tray.expanded != Some(i)).then_some(i);
         Task::none()
+    }
+
+    /// The Act chat of matter `m`, scrolled to (and outlining) request `at`.
+    fn open_chat_at(&mut self, m: String, at: String, fallback_title: &str) {
+        let title = self
+            .snap
+            .matters
+            .iter()
+            .find(|x| x.id == m)
+            .map_or_else(|| fallback_title.to_owned(), |x| x.title.clone());
+        self.close_modal();
+        self.refresh_agent();
+        self.chat = Some(chat::Chat::open(m, title));
+        let sheet = ai_sheet::Sheet::new(self, None);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        self.chat_rects.borrow_mut().clear();
+        self.chat_focus = Some(at);
+        self.chat_scrolled = false;
+        self.clock
+            .keep_until(Instant::now() + Duration::from_millis(600));
+    }
+
+    /// Card `fi` in the AI panel.
+    fn open_card(&mut self, fi: usize) {
+        self.close_modal();
+        let mut sheet = ai_sheet::Sheet::new(self, None);
+        sheet.fix = Some(fi);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
     }
 
     /// The stored result of `request_id` (dd-link's store) onto its card.
@@ -1400,7 +1477,20 @@ impl App {
             Some(fi) => self.fixes.has_proposed(fi),
             None => e.state == tray::State::NeedsYou && e.has_proposal,
         };
-        if proposed {
+        if self.agent_live {
+            // dd-link hides it for good (the badge follows) and dismisses
+            // any still-proposed actions itself; the card shows it at once.
+            if let Err(err) = crate::agent::dismiss_row(&e.request_id) {
+                log::warn!("activity: {err}");
+                self.notice = Some("Could not dismiss the request");
+                return;
+            }
+            if let Some(fi) = card.filter(|_| proposed) {
+                let _ = self
+                    .fixes
+                    .update(fix::Msg::Dismiss(fi, None), Instant::now());
+            }
+        } else if proposed {
             match card {
                 Some(fi) => {
                     let _ = self.update(Message::Fix(fix::Msg::Dismiss(fi, None)));
@@ -1422,14 +1512,7 @@ impl App {
         {
             self.tray.dismiss(j);
         }
-        self.persist_dismissed(&[e.request_id]);
-    }
-
-    /// Dismissed rows stay hidden across restarts: dd-link's store keeps
-    /// them (v0.5.3 brief, daily-link). Until that lands, this session's
-    /// `Tray::dismissed` hides them.
-    fn persist_dismissed(&self, ids: &[String]) {
-        log::debug!("activity: {} row(s) dismissed", ids.len());
+        self.reload_tray();
     }
 
     /// Record where chat turn / part `key` is drawn.
@@ -2954,10 +3037,15 @@ mod tests {
         a.snap.matters = vec![snap_ui3::matter()];
         let mid = a.snap.matters[0].id.clone();
         let mut item = act("fix-item", K::Fix, A::Done, None, 8);
-        item.item = Some(fix::Target {
+        let mail = fix::Target {
             kind: fix::Kind::Mail,
             id: "mail-1".into(),
-        });
+        };
+        item.item = Some(mail.clone());
+        item.target = daily_core::matters::RowTarget::Item {
+            item: mail,
+            request_id: "fix-item".into(),
+        };
         a.tray.load(
             vec![
                 act("act-m", K::Act, A::NeedsYou, Some(&mid), 20),

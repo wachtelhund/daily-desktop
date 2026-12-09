@@ -543,6 +543,9 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                     r.title = t.into();
                 }
                 rows[4].summary = Some("The webhook answered HTTP 502".into());
+                // dd-link: answered by the later requests on the same matter.
+                rows[0].state = A::Done;
+                rows[0].answered_later = true;
                 a.agent_name = Some("Master Chief".into());
                 a.tray.load(rows, std::time::Instant::now());
                 a.tray.hover = a.tray.list.iter().position(|e| e.request_id == "act-9");
