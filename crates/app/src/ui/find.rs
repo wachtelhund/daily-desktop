@@ -174,6 +174,14 @@ pub const EXTRAS: &[Extra] = &[
         test: |a, m| a.is_snoozed(&m.id),
         hides: true,
     },
+    // v0.10.0 (daily-ui2): the user's own matters (⌘N), a source of their own.
+    Extra {
+        group: Group::Source,
+        key: "personal",
+        label: "Personal",
+        test: |_, m| m.is_personal(),
+        hides: false,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

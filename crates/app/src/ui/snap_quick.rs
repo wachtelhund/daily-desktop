@@ -173,6 +173,17 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             home_undo(),
         ),
         (
+            "home-personal-filter",
+            "the Personal source chip selected: only the user's own matters",
+            {
+                let mut a = home_personal();
+                let _ = a.update(Message::Find(super::find::Msg::Toggle(
+                    super::find::Chip::Extra("personal"),
+                )));
+                a
+            },
+        ),
+        (
             "home-personal-done",
             "a completed personal matter leaves the cards",
             done,

@@ -1025,4 +1025,142 @@ mod tests {
         assert_eq!(a.snap.matters.len(), 1);
         assert!(a.snap.matters[0].is_personal());
     }
+
+    // --- Find & filter, snooze, keyboard (merged v0.10.0 features) ---------------
+
+    use super::super::find::{Chip, Msg as FindMsg};
+
+    fn count(a: &App, c: Chip) -> Option<u32> {
+        a.find
+            .out
+            .chips
+            .iter()
+            .find(|(x, _)| *x == c)
+            .map(|&(_, n)| n)
+    }
+
+    fn shown(a: &App) -> Vec<String> {
+        a.find_order()
+            .iter()
+            .map(|&i| a.snap.matters[i as usize].id.clone())
+            .collect()
+    }
+
+    const PERSONAL: Chip = Chip::Extra("personal");
+
+    #[test]
+    fn personal_chip_filters_with_counts() {
+        let mut a = app();
+        assert_eq!(count(&a, PERSONAL), Some(0), "the chip is there, empty");
+        create(&mut a, "Book the dentist", "");
+        create(&mut a, "Renew passport", "Photo");
+        assert_eq!(count(&a, PERSONAL), Some(2));
+        assert_eq!(PERSONAL.label(), "Personal");
+        assert_eq!(PERSONAL.group(), super::super::find::Group::Source);
+        let _ = a.update(Message::Find(FindMsg::Toggle(PERSONAL)));
+        let ids = shown(&a);
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.iter().all(|id| core::is_personal_id(id)));
+        // Counts are faceted: a state chip counts only personal ones now.
+        let active = Chip::State(super::super::find::StateChip::NeedsYou);
+        assert_eq!(count(&a, active), Some(2));
+        // A snoozed one leaves the count (it waits in Snoozed).
+        let mi = a
+            .snap
+            .matters
+            .iter()
+            .position(|m| m.title == "Renew passport")
+            .unwrap() as u32;
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Menu(mi)));
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Pick(
+            crate::snooze::Preset::Tomorrow,
+        )));
+        assert_eq!(count(&a, PERSONAL), Some(1));
+        // Persisted by key like every chip.
+        assert_eq!(Chip::from_key("extra:personal"), Some(PERSONAL));
+    }
+
+    #[test]
+    fn search_finds_personal_by_title_notes_and_steps() {
+        let mut a = app();
+        let _ = a.update(Message::NewMatter);
+        let _ = a.update(Message::QuickAdd(Msg::Title("Plan the offsite".into())));
+        type_notes(&mut a, "Venue near the lighthouse");
+        type_steps(&mut a, "Call the caterer");
+        let _ = a.update(Message::QuickAdd(Msg::Save));
+        let id = personal(&a)[0].id.clone();
+        for q in ["offsite", "lighthouse", "caterer"] {
+            let _ = a.update(Message::Find(FindMsg::Query(q.into())));
+            assert_eq!(shown(&a), std::slice::from_ref(&id), "{q}");
+            assert!(a.find.out.hits.contains_key(&id), "{q}");
+        }
+        let _ = a.update(Message::Find(FindMsg::Query("zzqx".into())));
+        assert!(shown(&a).is_empty());
+    }
+
+    #[test]
+    fn snooze_works_on_personal_matters() {
+        let mut a = app();
+        let mi = create(&mut a, "Water the plants", "Kitchen");
+        let id = a.snap.matters[mi as usize].id.clone();
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Menu(mi)));
+        assert!(matches!(a.modal, Some(Modal::Snooze(_))));
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Pick(
+            crate::snooze::Preset::UntilChange,
+        )));
+        assert!(a.is_snoozed(&id));
+        assert!(!shown(&a).contains(&id), "off the list while snoozed");
+        // "Until it changes": the user's own edit is the change.
+        let idx = |a: &App| a.snap.matters.iter().position(|m| m.id == id).unwrap() as u32;
+        a.now += chrono::Duration::minutes(5);
+        let _ = a.update(Message::EditMatter(idx(&a)));
+        let _ = a.update(Message::QuickAdd(Msg::Title(
+            "Water the plants (all)".into(),
+        )));
+        let _ = a.update(Message::QuickAdd(Msg::Save));
+        assert!(!a.is_snoozed(&id), "woke on the edit");
+        assert!(shown(&a).contains(&id));
+        // Deleting a snoozed one forgets the snooze.
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Menu(idx(&a))));
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Pick(
+            crate::snooze::Preset::NextWeek,
+        )));
+        assert!(a.is_snoozed(&id));
+        let _ = a.update(Message::DeleteMatter(idx(&a)));
+        assert!(!a.is_snoozed(&id));
+        // Completing one forgets it too.
+        let mi = create(&mut a, "Return the parcel", "");
+        let pid = a.snap.matters[mi as usize].id.clone();
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Menu(mi)));
+        let _ = a.update(Message::Snooze(super::super::snooze::Msg::Pick(
+            crate::snooze::Preset::Tomorrow,
+        )));
+        let mi = a.snap.matters.iter().position(|m| m.id == pid).unwrap() as u32;
+        let _ = a.update(Message::Resolve(mi));
+        assert!(!a.is_snoozed(&pid));
+    }
+
+    #[test]
+    fn j_k_and_enter_open_personal_matters() {
+        let mut a = app();
+        create(&mut a, "My own errand", "");
+        let _ = a.update(Message::Find(FindMsg::Toggle(PERSONAL)));
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('j'))));
+        let id = a.find.focus.clone().expect("focused");
+        assert!(core::is_personal_id(&id));
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Enter)));
+        assert_eq!(a.matter_open.as_deref(), Some(id.as_str()));
+        // Without the chip: j walks onto it among the agent's cards.
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Escape)));
+        let _ = a.update(Message::Find(FindMsg::Clear));
+        let order = shown(&a);
+        let at = order.iter().position(|x| *x == id).unwrap();
+        a.find.focus = None;
+        for _ in 0..=at {
+            let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('j'))));
+        }
+        assert_eq!(a.find.focus.as_deref(), Some(id.as_str()));
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Enter)));
+        assert_eq!(a.matter_open.as_deref(), Some(id.as_str()));
+    }
 }
