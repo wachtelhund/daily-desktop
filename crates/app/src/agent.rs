@@ -80,10 +80,11 @@ pub enum Request {
         action_id: String,
         edited_text: Option<String>,
     },
-    /// Dismiss a proposal (`action_id: None`) or one action.
+    /// Dismiss a proposal (`action_id: None`) or one action, with the user's optional "why not".
     Dismiss {
         request_id: String,
         action_id: Option<String>,
+        comment: Option<String>,
     },
     /// Approve an agent-defined action (v0.5.3) of a proposal or a matter, with the final field
     /// values by name (missing ones keep the action's own `value`).
@@ -92,10 +93,11 @@ pub enum Request {
         action_id: String,
         inputs: std::collections::BTreeMap<String, String>,
     },
-    /// Dismiss one action of a matter.
+    /// Dismiss one action of a matter (optional comment).
     DismissMatterAction {
         matter_id: String,
         action_id: String,
+        comment: Option<String>,
     },
 }
 
@@ -193,21 +195,25 @@ impl Request {
             Self::Dismiss {
                 request_id,
                 action_id,
+                comment,
             } => {
                 b.dismiss = Some(webhook::Dismiss {
                     action_id,
                     request_id: Some(request_id),
                     matter_id: None,
+                    comment: clean_comment(comment),
                 });
             }
             Self::DismissMatterAction {
                 matter_id,
                 action_id,
+                comment,
             } => {
                 b.dismiss = Some(webhook::Dismiss {
                     action_id: Some(action_id),
                     request_id: None,
                     matter_id: Some(matter_id),
+                    comment: clean_comment(comment),
                 });
             }
         }
@@ -300,6 +306,34 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     if let Some(a) = body.approve.as_mut() {
         fill_approve(store, a)?;
     }
+    // A dismiss names the matter of what it dismisses, and tells the matter's chat.
+    let mut dismiss_turn = None;
+    if let Some(d) = body.dismiss.as_mut() {
+        if d.matter_id.is_none()
+            && let Some(rid) = &d.request_id
+        {
+            d.matter_id = stored_result(store, rid)
+                .and_then(|r| r.matter_id)
+                .or_else(|| {
+                    store
+                        .outbox_get(rid)
+                        .ok()
+                        .flatten()
+                        .and_then(|e| matter_of(&e))
+                });
+        }
+        if let (Some(m), Some(aid)) = (&d.matter_id, &d.action_id) {
+            let owner = owner_of(d.request_id.as_ref(), d.matter_id.as_ref());
+            let label = owner
+                .and_then(|o| find_action(store, &o, aid))
+                .map_or_else(|| aid.clone(), |a| a.label);
+            let text = match &d.comment {
+                Some(c) => format!("Dismissed \"{label}\": {c}"),
+                None => format!("Dismissed \"{label}\""),
+            };
+            dismiss_turn = Some((m.clone(), text));
+        }
+    }
     // A request about a matter carries its memory; act on a matter is a chat and also sends
     // the conversation so far (the new message only in prompt).
     let concerns = match kind {
@@ -316,6 +350,10 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         body.memory = Some(crate::memory::memory_for_request(m)?);
         if kind == AgentKind::Act {
             body.thread = Some(crate::memory::thread_for_request(m)?);
+        }
+        if matches!(kind, AgentKind::Act | AgentKind::DoIt) {
+            let p = previous_dismissed(store, m, now);
+            body.previous_dismissed = (!p.is_empty()).then_some(p);
         }
     }
     let matter_act = concerns.filter(|_| kind == AgentKind::Act);
@@ -334,7 +372,7 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let optimistic_body =
         matches!(kind, AgentKind::Approve | AgentKind::Dismiss).then(|| body.clone());
     push_body(store, &id, kind, body, title, now)?;
-    if let Some((m, text)) = user_turn {
+    if let Some((m, text)) = user_turn.or(dismiss_turn) {
         crate::memory::add_user(&m, &id, &text, now)?;
     }
     if let Some(b) = optimistic_body {
@@ -399,6 +437,83 @@ fn push_body(
         seen_at: None,
     })?;
     Ok(())
+}
+
+/// A dismiss comment: trimmed, at most 500 characters, `None` when empty.
+fn clean_comment(c: Option<String>) -> Option<String> {
+    c.map(|c| {
+        c.trim()
+            .chars()
+            .take(webhook::MAX_DISMISS_COMMENT)
+            .collect::<String>()
+    })
+    .filter(|c| !c.is_empty())
+}
+
+/// Actions the user dismissed on `matter_id` in the last 7 days (newest last, at most 20), with
+/// their comments: sent as `previous_dismissed` so the agent proposes something new.
+pub fn previous_dismissed(
+    store: &Store,
+    matter_id: &str,
+    now: DateTime<Utc>,
+) -> Vec<webhook::PreviousDismissed> {
+    let Ok(recent) = store.outbox_recent(now.timestamp() - 7 * 24 * 3600, 500) else {
+        return Vec::new();
+    };
+    // (proposal, action) -> (when dismissed, comment), from the dismiss requests.
+    type Said = (i64, Option<String>);
+    let mut said: std::collections::HashMap<(String, String), Said> = Default::default();
+    let mut whole: std::collections::HashMap<String, Said> = Default::default();
+    for e in &recent {
+        let Some(d) = serde_json::from_str::<RequestBody>(&e.body)
+            .ok()
+            .and_then(|b| b.dismiss)
+        else {
+            continue;
+        };
+        let Some(rid) = d.request_id else { continue };
+        match d.action_id {
+            Some(a) => {
+                said.insert((rid, a), (e.created_at, d.comment));
+            }
+            None => {
+                whole.insert(rid, (e.created_at, d.comment));
+            }
+        }
+    }
+    let mut out: Vec<(i64, webhook::PreviousDismissed)> = Vec::new();
+    for e in &recent {
+        if !kind_of(e).is_some_and(AgentKind::proposes) {
+            continue;
+        }
+        let Some(r) = stored_result(store, &e.request_id) else {
+            continue;
+        };
+        if r.matter_id.clone().or_else(|| matter_of(e)).as_deref() != Some(matter_id) {
+            continue;
+        }
+        for a in r.proposal.iter().flat_map(|p| &p.actions) {
+            if a.status != daily_core::ActionStatus::Dismissed {
+                continue;
+            }
+            let (at, comment) = said
+                .get(&(e.request_id.clone(), a.action_id.clone()))
+                .or_else(|| whole.get(&e.request_id))
+                .cloned()
+                .unwrap_or((r.received_at.timestamp(), None));
+            out.push((
+                at,
+                webhook::PreviousDismissed {
+                    proposal_id: e.request_id.clone(),
+                    action_id: a.action_id.clone(),
+                    comment,
+                },
+            ));
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    let skip = out.len().saturating_sub(webhook::MAX_PREVIOUS_DISMISSED);
+    out.into_iter().skip(skip).map(|x| x.1).collect()
 }
 
 /// An action by owner and id (legacy ones normalized).
@@ -1121,7 +1236,6 @@ pub fn existing_request_in(
     target: &Target,
     now: DateTime<Utc>,
 ) -> Option<String> {
-    let keep_from = now - chrono::Duration::hours(ACTIVITY_KEEP_HOURS);
     let recent = store
         .outbox_recent(now.timestamp() - 7 * 24 * 3600, 500)
         .ok()?;
@@ -1139,10 +1253,10 @@ pub fn existing_request_in(
         if !same {
             continue;
         }
+        // Only an unresolved request is shown again: one whose actions are all dismissed, done
+        // or failed is resolved, and a new Do it for me must start a new request.
         let r = stored_result(store, &e.request_id);
-        let state = activity_state(&e, r.as_ref());
-        let recent_enough = r.as_ref().map_or(ts(e.created_at), |r| r.received_at) >= keep_from;
-        if !state.is_finished() || recent_enough {
+        if !activity_state(&e, r.as_ref()).is_finished() {
             return Some(e.request_id);
         }
     }
@@ -1444,6 +1558,7 @@ pub fn title_for(store: &Store, req: &Request) -> String {
         Request::DismissMatterAction {
             matter_id,
             action_id,
+            ..
         } => match find_action(store, &ActionOwner::Matter(matter_id.clone()), action_id) {
             Some(a) => format!("Dismissed: {}", a.label),
             None => "Dismissed an action".into(),
@@ -1507,6 +1622,10 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
     let mut out = Vec::new();
     let recent = store.outbox_recent(since, 500)?;
     let warnings = ingest_warnings_in(store, now);
+    let dismissed = id_set(store, DISMISSED_KEY)?;
+    let answered = id_set(store, ANSWERED_KEY)?;
+    // Per row: its result's (received_at, status), for "Answered later".
+    let mut results: Vec<Option<(DateTime<Utc>, daily_core::ResultStatus)>> = Vec::new();
     // new request id -> the request it re-ran (the original fix/act/do_it wins over an approve).
     let mut retry_of: std::collections::HashMap<String, String> = Default::default();
     for e in &recent {
@@ -1518,7 +1637,7 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
     }
     for e in recent {
         let Some(kind) = kind_of(&e) else { continue };
-        if kind.is_bookkeeping() {
+        if kind.is_bookkeeping() || dismissed.contains_key(&e.request_id) {
             continue;
         }
         let r = stored_result(store, &e.request_id);
@@ -1603,6 +1722,8 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
             (None, _) => true,
             (Some(_), None) => false,
         };
+        let target = row_target(store, &e, kind, body.as_ref(), &matter_id, &item);
+        results.push(r.as_ref().map(|r| (r.received_at, r.status)));
         out.push(ActivityEntry {
             request_id: e.request_id.clone(),
             title: if e.title.is_empty() {
@@ -1629,9 +1750,211 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
                 .rev()
                 .find(|w| w.request_id.as_deref() == Some(e.request_id.as_str()))
                 .map(|w| w.message.clone()),
+            answered_later: false,
+            target,
         });
     }
+    answer_later(&mut out, &results, &answered);
     Ok(out)
+}
+
+/// Needs-you rows that were answered later become done ("Answered later", seen, not counted):
+/// (a) the same request later finished (flagged on ingest), or (b) a later act/ask/do_it/fix
+/// result on the same matter arrived with done/ok/needs_you. Derived on every read, so rows
+/// stuck in stores from older versions clear at startup too.
+fn answer_later(
+    out: &mut [ActivityEntry],
+    results: &[Option<(DateTime<Utc>, daily_core::ResultStatus)>],
+    answered: &std::collections::HashMap<String, i64>,
+) {
+    use daily_core::ResultStatus as S;
+    // matter -> (received_at, request_id) of each answering result.
+    let mut by_matter: std::collections::HashMap<&str, Vec<(DateTime<Utc>, &str)>> =
+        Default::default();
+    for (e, r) in out.iter().zip(results) {
+        if let (Some(m), Some((at, st))) = (&e.matter_id, r)
+            && matches!(
+                e.kind,
+                AgentKind::Act | AgentKind::Ask | AgentKind::DoIt | AgentKind::Fix
+            )
+            && matches!(st, S::Done | S::Ok | S::NeedsYou)
+        {
+            by_matter
+                .entry(m.as_str())
+                .or_default()
+                .push((*at, e.request_id.as_str()));
+        }
+    }
+    let later: Vec<bool> = out
+        .iter()
+        .zip(results)
+        .map(|(e, r)| {
+            if e.state != ActivityState::NeedsYou {
+                return false;
+            }
+            if answered.contains_key(&e.request_id) {
+                return true;
+            }
+            let (Some(m), Some((at, _))) = (&e.matter_id, r) else {
+                return false;
+            };
+            by_matter
+                .get(m.as_str())
+                .is_some_and(|v| v.iter().any(|(t, id)| t > at && *id != e.request_id))
+        })
+        .collect();
+    for (e, l) in out.iter_mut().zip(later) {
+        if l {
+            e.state = ActivityState::Done;
+            e.answered_later = true;
+            e.seen = true;
+        }
+    }
+}
+
+/// What a row opens: matter requests the matter's chat (at this request), item requests the
+/// item's card, approve/dismiss the card of the request they answered, sync the sync health.
+fn row_target(
+    store: &Store,
+    e: &OutboxEntry,
+    kind: AgentKind,
+    body: Option<&RequestBody>,
+    matter_id: &Option<String>,
+    item: &Option<AgentItem>,
+) -> daily_core::matters::RowTarget {
+    use daily_core::matters::RowTarget as T;
+    let of = |id: &str, matter: Option<String>, item: Option<AgentItem>| match (matter, item) {
+        (Some(m), _) => T::MatterChat {
+            matter_id: m,
+            request_id: Some(id.to_owned()),
+        },
+        (None, Some(i)) => T::Item {
+            item: i,
+            request_id: id.to_owned(),
+        },
+        (None, None) => T::Request {
+            request_id: id.to_owned(),
+        },
+    };
+    match kind {
+        AgentKind::Sync => T::SyncHealth,
+        AgentKind::Approve | AgentKind::Dismiss => {
+            let (orig, matter) = match body {
+                Some(b) => match (&b.approve, &b.dismiss) {
+                    (Some(a), _) => (a.request_id.clone(), a.matter_id.clone()),
+                    (None, Some(d)) => (d.request_id.clone(), d.matter_id.clone()),
+                    _ => (None, None),
+                },
+                None => (None, None),
+            };
+            match orig.and_then(|o| store.outbox_get(&o).ok().flatten()) {
+                Some(o) => {
+                    let m = stored_result(store, &o.request_id)
+                        .and_then(|r| r.matter_id)
+                        .or_else(|| matter_of(&o));
+                    of(&o.request_id, m, item_of(&o))
+                }
+                None => match matter {
+                    Some(m) => T::MatterChat {
+                        matter_id: m,
+                        request_id: None,
+                    },
+                    None => T::Request {
+                        request_id: e.request_id.clone(),
+                    },
+                },
+            }
+        }
+        _ => of(&e.request_id, matter_id.clone(), item.clone()),
+    }
+}
+
+/// kv: rows the user dismissed from the tray (request id -> unix time). Local only.
+const DISMISSED_KEY: &str = "agent.dismissed_rows";
+/// kv: needs-you requests the agent later finished (request id -> unix time).
+const ANSWERED_KEY: &str = "agent.answered";
+/// Ids are kept a little longer than the activity list looks back (7 days).
+const ID_SET_DAYS: i64 = 8;
+
+fn id_set(store: &Store, key: &str) -> Result<std::collections::HashMap<String, i64>> {
+    Ok(store
+        .get_kv(key)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default())
+}
+
+fn add_ids(store: &Store, key: &str, ids: &[String], now: DateTime<Utc>) -> Result<()> {
+    let mut m = id_set(store, key)?;
+    let cutoff = now.timestamp() - ID_SET_DAYS * 24 * 3600;
+    m.retain(|_, t| *t >= cutoff);
+    for id in ids {
+        m.insert(id.clone(), now.timestamp());
+    }
+    store.set_kv(key, &serde_json::to_string(&m)?)
+}
+
+/// The agent finished a request that needed the user: its row becomes "Answered later".
+pub fn note_answered(store: &Store, request_id: &str, now: DateTime<Utc>) -> Result<()> {
+    add_ids(store, ANSWERED_KEY, &[request_id.to_owned()], now)
+}
+
+/// Hide rows from the tray (local bookkeeping, persisted; the badge follows). A row whose
+/// proposal still has proposed actions also sends the usual `dismiss` request for them (its
+/// own row is hidden too). Returns the ids of the dismiss requests sent.
+pub fn dismiss_rows_in(store: &Store, ids: &[String], now: DateTime<Utc>) -> Result<Vec<String>> {
+    let mut hide = ids.to_vec();
+    let mut sent = Vec::new();
+    for id in ids {
+        let open = stored_result(store, id)
+            .and_then(|r| r.proposal)
+            .is_some_and(|p| {
+                p.actions
+                    .iter()
+                    .any(|a| a.status == daily_core::ActionStatus::Proposed)
+            });
+        if open {
+            let d = request_in(
+                store,
+                Request::Dismiss {
+                    request_id: id.clone(),
+                    action_id: None,
+                    comment: None,
+                },
+                now,
+            )?;
+            hide.push(d.clone());
+            sent.push(d);
+        }
+    }
+    add_ids(store, DISMISSED_KEY, &hide, now)?;
+    announce(store, hide, now)?;
+    Ok(sent)
+}
+
+/// Dismiss one row (see [`dismiss_rows_in`]).
+pub fn dismiss_row(request_id: &str) -> Result<()> {
+    let sent = dismiss_rows_in(&open()?, &[request_id.to_owned()], Utc::now())?;
+    if !sent.is_empty() {
+        wake();
+    }
+    Ok(())
+}
+
+/// "Clear finished": hide every done/failed row, "Answered later" included (local only).
+/// Returns how many.
+pub fn clear_finished_in(store: &Store, now: DateTime<Utc>) -> Result<usize> {
+    let ids: Vec<String> = activity_in(store, now)?
+        .into_iter()
+        .filter(|e| e.state.is_finished())
+        .map(|e| e.request_id)
+        .collect();
+    add_ids(store, DISMISSED_KEY, &ids, now)?;
+    announce(store, ids.clone(), now)?;
+    Ok(ids.len())
+}
+
+pub fn clear_finished() -> Result<usize> {
+    clear_finished_in(&open()?, Utc::now())
 }
 
 /// The activity list for the views (newest first).
@@ -2454,6 +2777,7 @@ mod tests {
             Request::Dismiss {
                 request_id: "fix-1".into(),
                 action_id: None,
+                comment: None,
             },
             Utc::now(),
         );
@@ -3237,6 +3561,7 @@ mod tests {
             Request::Dismiss {
                 request_id: a.clone(),
                 action_id: Some("a1".into()),
+                comment: None,
             },
             at(4),
         )
@@ -3318,7 +3643,7 @@ mod tests {
         assert!(m.next_steps[0].done && !m.next_steps[1].done);
         assert!(m.updated_at > t0, "the sent mail marked the matter updated");
         assert!(store.step_marks_since().unwrap().is_none());
-        // Still shown on reopen within 24 h; a day later a new request starts.
+        // Resolved (every action sent/done/dismissed): reopening starts a new request.
         assert_eq!(
             existing_request_in(
                 &store,
@@ -3326,7 +3651,7 @@ mod tests {
                 &Target::Matter(matter.clone()),
                 at(60)
             ),
-            Some(a.clone())
+            None
         );
         assert_eq!(
             existing_request_in(
@@ -4145,12 +4470,17 @@ mod tests {
             assert_eq!(
                 a.description.as_deref(),
                 Some(
-                    "Exactly this\nTo: Sam Example <sam@example.invalid>\nCc: bo@example.invalid\nSubject: Re: Meter\nTarget: mail mail-1"
+                    "Exactly this\nTo: Sam Example <sam@example.invalid>\nCc: bo@example.invalid\nTarget: mail mail-1"
                 )
             );
             assert_eq!(a.params, Some(json!({"z": 1, "a": 2})));
             let names: Vec<&str> = a.fields.iter().map(|f| f.name.as_str()).collect();
             assert_eq!(names, ["subject", "body"]);
+            assert!(a.fields[1].required, "the legacy body is required");
+            assert_eq!(
+                a.fields[0].value, "Re: Meter",
+                "the subject is the field, not repeated"
+            );
             assert_eq!(
                 (a.fields[1].value.as_str(), a.fields[1].kind),
                 ("Hi Sam", daily_core::FieldType::Textarea)
@@ -4349,6 +4679,7 @@ mod tests {
             Request::DismissMatterAction {
                 matter_id: mid.clone(),
                 action_id: "a1".into(),
+                comment: None,
             },
             t0,
         )
@@ -4417,5 +4748,424 @@ mod tests {
         let b = daily_agentlink::ingest::parse_agent(&v).unwrap();
         assert_eq!(b.items[0].proposal_actions.as_ref().unwrap().len(), 1);
         assert!(b.items[0].item_warnings[0].contains("colour: unknown field"));
+    }
+
+    /// The tray case (fabricated ids): an act on a matter ends needs_you; later act/ask/do_it
+    /// results on the same matter end done. The old row must become "Answered later" and stop
+    /// counting, also after a restart; rows can be dismissed locally and stay dismissed.
+    #[test]
+    fn replay_needs_you_answered_later_and_dismiss() {
+        use daily_core::matters::RowTarget;
+        let d = temp_dir();
+        crate::memory::set_path_for_tests(Some(d.join("memory.sqlite")));
+        let db = d.join("cache.db");
+        let mut store = Store::open(&db).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let mid = "m-example-grid";
+        let on = AgentItem {
+            kind: AgentItemType::Matter,
+            id: mid.into(),
+        };
+        let t0 = Utc::now() - chrono::Duration::hours(2);
+        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        let act = |store: &Store, text: &str, when| {
+            request_in(
+                store,
+                Request::Act {
+                    item: on.clone(),
+                    prompt: text.into(),
+                },
+                when,
+            )
+            .unwrap()
+        };
+        let entry = |s: &Store, id: &str, now| {
+            activity_in(s, now)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+        };
+        // The stuck one: needs_you with a proposed action.
+        let first = act(&store, "Ask the customer for the account details", at(0));
+        agent_push(
+            &store,
+            json!([{"request_id": first, "kind": "act", "status": "needs_you", "matter_id": mid,
+                "proposal": {"summary": "s", "actions": [{"id": "a1", "label": "Reply to the customer",
+                    "kind": "mail.reply", "fields": [{"name": "body", "value": "Hi"}]}]}}]),
+            at(1),
+        );
+        let e = entry(&store, &first, at(2)).unwrap();
+        assert_eq!(e.state, ActivityState::NeedsYou);
+        assert_eq!(
+            e.target,
+            RowTarget::MatterChat {
+                matter_id: mid.into(),
+                request_id: Some(first.clone())
+            }
+        );
+        let feed = crate::notify::feed_of(&activity_in(&store, at(2)).unwrap());
+        assert_eq!(feed.needs_you, 1);
+        // Later requests on the same matter all end done.
+        let later_act = act(&store, "Use the old meter number", at(10));
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "where are we?".into(),
+                item: Some(on.clone()),
+            },
+            at(11),
+        )
+        .unwrap();
+        let doit = request_in(
+            &store,
+            Request::DoIt {
+                matter: MatterRef {
+                    id: mid.into(),
+                    step_id: None,
+                },
+                prompt: None,
+            },
+            at(12),
+        )
+        .unwrap();
+        for (id, kind) in [(&later_act, "act"), (&ask, "ask"), (&doit, "do_it")] {
+            agent_push(
+                &store,
+                json!([{"request_id": id, "kind": kind, "status": "done", "matter_id": mid, "summary": "Done."}]),
+                at(20),
+            );
+        }
+        let check = |s: &Store| {
+            let list = activity_in(s, at(30)).unwrap();
+            let e = list.iter().find(|e| e.request_id == first).unwrap();
+            assert_eq!(e.state, ActivityState::Done);
+            assert!(e.answered_later && e.seen);
+            let c = ActivityCounts::of(&list);
+            assert_eq!(c.needs_you, 0);
+            let f = crate::notify::feed_of(&list);
+            assert_eq!(
+                daily_notify::badge_count(f.unseen_finished, f.needs_you),
+                3,
+                "only the three new done rows count, not the answered one"
+            );
+        };
+        check(&store);
+        drop(store);
+        let store = Store::open(&db).unwrap(); // startup: derived again from the store
+        check(&store);
+        // (a) The same request finishes later: a needs_you fix with a proposed action, then done.
+        let fix = request_in(
+            &store,
+            Request::Fix {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "mail-1".into(),
+                },
+                prompt: None,
+            },
+            at(40),
+        )
+        .unwrap();
+        let prop = json!({"summary": "s", "actions": [{"id": "b1", "label": "Archive", "kind": "mail.archive"}]});
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "needs_you", "proposal": prop}]),
+            at(41),
+        );
+        assert_eq!(
+            entry(&store, &fix, at(42)).unwrap().state,
+            ActivityState::NeedsYou
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done"}]),
+            at(43),
+        );
+        let e = entry(&store, &fix, at(44)).unwrap();
+        assert!(e.answered_later && e.state == ActivityState::Done);
+        assert_eq!(
+            e.target,
+            RowTarget::Item {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "mail-1".into()
+                },
+                request_id: fix.clone()
+            }
+        );
+        // An old failed approve (of a fix) can be dismissed: local only, no request sent.
+        let ap = request_in(
+            &store,
+            Request::ApproveAction {
+                owner: ActionOwner::Request(fix.clone()),
+                action_id: "b1".into(),
+                inputs: Default::default(),
+            },
+            at(45),
+        )
+        .unwrap();
+        store.outbox_delivered(&ap, at(45).timestamp()).unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": ap, "kind": "approve", "status": "failed", "error": "No access"}]),
+            at(46),
+        );
+        let e = entry(&store, &ap, at(47)).unwrap();
+        assert_eq!(e.state, ActivityState::Failed);
+        assert_eq!(
+            e.target,
+            RowTarget::Item {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "mail-1".into()
+                },
+                request_id: fix.clone()
+            },
+            "opens the fix it approved"
+        );
+        let outbox = |s: &Store| s.outbox_recent(0, 1000).unwrap().len();
+        let n = outbox(&store);
+        assert!(
+            dismiss_rows_in(&store, std::slice::from_ref(&ap), at(48))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(outbox(&store), n, "no webhook for a plain dismiss");
+        assert!(entry(&store, &ap, at(49)).is_none());
+        let before = ActivityCounts::of(&activity_in(&store, at(49)).unwrap()).failed;
+        assert_eq!(before, 0);
+        // A row with proposed actions also sends the usual dismiss for them (that row hidden too).
+        let open = act(&store, "Draft the offer", at(50));
+        agent_push(
+            &store,
+            json!([{"request_id": open, "kind": "act", "status": "done",
+                "proposal": {"summary": "s", "actions": [{"id": "c1", "label": "Send the offer", "kind": "mail.send"}]}}]),
+            at(51),
+        );
+        let sent = dismiss_rows_in(&store, std::slice::from_ref(&open), at(52)).unwrap();
+        assert_eq!(sent.len(), 1);
+        let v: Value =
+            serde_json::from_str(&store.outbox_get(&sent[0]).unwrap().unwrap().body).unwrap();
+        assert_eq!(v["dismiss"]["request_id"], json!(open));
+        assert!(
+            entry(&store, &open, at(53)).is_none() && entry(&store, &sent[0], at(53)).is_none()
+        );
+        // Persisted across a restart; Clear finished hides the done rows (needs_you stays).
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        assert!(entry(&store, &ap, at(54)).is_none());
+        let still = act(&store, "One more question", at(55));
+        agent_push(
+            &store,
+            json!([{"request_id": still, "kind": "act", "status": "needs_you", "summary": "Which site?"}]),
+            at(56),
+        );
+        let cleared = clear_finished_in(&store, at(57)).unwrap();
+        assert!(cleared >= 5, "{cleared}");
+        let left = activity_in(&store, at(58)).unwrap();
+        assert_eq!(
+            left.iter()
+                .map(|e| e.request_id.as_str())
+                .collect::<Vec<_>>(),
+            [still.as_str()]
+        );
+        // Targets for the other row kinds.
+        let free = request_in(
+            &store,
+            Request::Ask {
+                prompt: "hello".into(),
+                item: None,
+            },
+            at(59),
+        )
+        .unwrap();
+        assert_eq!(
+            entry(&store, &free, at(60)).unwrap().target,
+            RowTarget::Request {
+                request_id: free.clone()
+            }
+        );
+        let sync = sync_now_in(&store, at(61)).unwrap();
+        assert_eq!(
+            entry(&store, &sync, at(62)).unwrap().target,
+            RowTarget::SyncHealth
+        );
+        crate::memory::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The dismiss case (fabricated ids): a proposal on a matter, Dismiss with a comment; then
+    /// Do it for me, the Act chat and Approve on other actions all work, nothing reuses the
+    /// resolved request, and the new do_it carries previous_dismissed.
+    #[test]
+    fn replay_dismiss_does_not_lock_the_matter() {
+        let d = temp_dir();
+        crate::memory::set_path_for_tests(Some(d.join("memory.sqlite")));
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let mid = "m-example-grid";
+        let mref = MatterRef {
+            id: mid.into(),
+            step_id: None,
+        };
+        let t0 = Utc::now() - chrono::Duration::hours(1);
+        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        let body = |s: &Store, id: &str| -> Value {
+            serde_json::from_str(&s.outbox_get(id).unwrap().unwrap().body).unwrap()
+        };
+        let doit = |s: &Store, when| {
+            request_in(
+                s,
+                Request::DoIt {
+                    matter: mref.clone(),
+                    prompt: None,
+                },
+                when,
+            )
+            .unwrap()
+        };
+        let d1 = doit(&store, at(0));
+        assert!(
+            body(&store, &d1).get("previous_dismissed").is_none(),
+            "omitted when none"
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": d1, "kind": "do_it", "status": "done", "matter_id": mid,
+                "proposal": {"summary": "Two steps", "actions": [
+                    {"id": "a1", "label": "Reply to the customer asking for account details", "kind": "mail.reply"},
+                    {"id": "a2", "label": "Note it in Arc", "kind": "arc.note"},
+                    {"id": "a3", "label": "Book a call", "kind": "calendar.book"}]}}]),
+            at(1),
+        );
+        assert_eq!(
+            existing_request_in(
+                &store,
+                AgentKind::DoIt,
+                &Target::Matter(mref.clone()),
+                at(2)
+            ),
+            Some(d1.clone())
+        );
+        let dm = request_in(
+            &store,
+            Request::Dismiss {
+                request_id: d1.clone(),
+                action_id: Some("a1".into()),
+                comment: Some("  Already called him  ".into()),
+            },
+            at(3),
+        )
+        .unwrap();
+        assert_eq!(
+            body(&store, &dm)["dismiss"],
+            json!({"action_id": "a1", "request_id": d1, "matter_id": mid, "comment": "Already called him"})
+        );
+        let dm2 = request_in(
+            &store,
+            Request::Dismiss {
+                request_id: d1.clone(),
+                action_id: Some("a2".into()),
+                comment: Some("   ".into()),
+            },
+            at(4),
+        )
+        .unwrap();
+        assert!(
+            body(&store, &dm2)["dismiss"].get("comment").is_none(),
+            "empty comment omitted"
+        );
+        let turns: Vec<String> = crate::memory::thread(mid)
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert!(turns.contains(&"Dismissed \"Reply to the customer asking for account details\": Already called him".to_owned()), "{turns:?}");
+        assert!(turns.contains(&"Dismissed \"Note it in Arc\"".to_owned()));
+        // Approve on another action still works; once all are resolved, nothing is reused.
+        let ap = request_in(
+            &store,
+            Request::ApproveAction {
+                owner: ActionOwner::Request(d1.clone()),
+                action_id: "a3".into(),
+                inputs: Default::default(),
+            },
+            at(5),
+        )
+        .unwrap();
+        store.outbox_delivered(&ap, at(5).timestamp()).unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": ap, "kind": "approve", "status": "done"}]),
+            at(6),
+        );
+        assert_eq!(
+            existing_request_in(
+                &store,
+                AgentKind::DoIt,
+                &Target::Matter(mref.clone()),
+                at(7)
+            ),
+            None
+        );
+        // A new Do it for me: a NEW request telling the agent what was dismissed (newest last).
+        let d2 = doit(&store, at(8));
+        assert_ne!(d2, d1);
+        assert_eq!(
+            body(&store, &d2)["previous_dismissed"],
+            json!([{"proposal_id": d1, "action_id": "a1", "comment": "Already called him"},
+                   {"proposal_id": d1, "action_id": "a2"}])
+        );
+        // The Act chat works and carries it too; an ask does not.
+        let a = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Matter,
+                    id: mid.into(),
+                },
+                prompt: "Try another way".into(),
+            },
+            at(9),
+        )
+        .unwrap();
+        assert_eq!(
+            body(&store, &a)["previous_dismissed"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let q = request_in(
+            &store,
+            Request::Ask {
+                prompt: "status?".into(),
+                item: Some(AgentItem {
+                    kind: AgentItemType::Matter,
+                    id: mid.into(),
+                }),
+            },
+            at(10),
+        )
+        .unwrap();
+        assert!(body(&store, &q).get("previous_dismissed").is_none());
+        // Validation.
+        let mut b = RequestBody::new("r".into(), AgentKind::Dismiss);
+        b.dismiss = Some(webhook::Dismiss {
+            action_id: Some("a1".into()),
+            request_id: Some("r0".into()),
+            matter_id: None,
+            comment: Some("x".repeat(501)),
+        });
+        assert!(b.validate().is_err());
+        let mut b = RequestBody::new("r".into(), AgentKind::Ask);
+        b.prompt = Some("x".into());
+        b.previous_dismissed = Some(vec![webhook::PreviousDismissed {
+            proposal_id: "p".into(),
+            action_id: "a".into(),
+            comment: None,
+        }]);
+        assert!(b.validate().is_err());
+        crate::memory::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

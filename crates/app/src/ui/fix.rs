@@ -129,10 +129,13 @@ pub enum Outgoing {
         request_id: String,
         matter_id: String,
         action_id: String,
+        comment: Option<String>,
     },
     Dismiss {
         request_id: String,
         action_id: Option<String>,
+        /// The user's "why not" (dismiss of one action only).
+        comment: Option<String>,
     },
     /// "Act": the user's own instruction about an item; answered like a fix.
     Act {
@@ -207,17 +210,21 @@ impl Outgoing {
             Outgoing::DismissMatter {
                 matter_id,
                 action_id,
+                comment,
                 ..
             } => Request::DismissMatterAction {
                 matter_id,
                 action_id,
+                comment,
             },
             Outgoing::Dismiss {
                 request_id,
                 action_id,
+                comment,
             } => Request::Dismiss {
                 request_id,
                 action_id,
+                comment,
             },
         }
     }
@@ -295,10 +302,16 @@ pub enum Msg {
     Edit(Slot, String, String),
     /// A single-line field's new value (field name, value).
     Field(Slot, String, String),
-    /// Approve / dismiss action `ai` of matter `mi` (handled by the app: it
-    /// needs the matter).
+    /// Dismiss pressed: ask for an optional comment first.
+    DismissAsk(Slot),
+    DismissComment(String),
+    /// Send the dismiss with the comment typed so far (Enter / "Dismiss");
+    /// `false` = without a comment (Esc). Handled by the app (a matter
+    /// action needs the matter).
+    DismissConfirm(bool),
+    /// Approve action `ai` of matter `mi` (handled by the app: it needs the
+    /// matter).
     ApproveMatter(u32, usize),
-    DismissMatter(u32, usize),
     EditAction(text_editor::Action),
     EditDone,
     EditCancel,
@@ -335,7 +348,13 @@ pub struct Fixes {
     pub status_since: std::collections::HashMap<(String, String), (ActionStatus, Instant)>,
     /// approve/dismiss request id -> (card request id, action id, dismiss).
     ops: std::collections::HashMap<String, (String, String, bool)>,
+    /// Dismiss was pressed on this action: its optional comment ("why not").
+    pub dismissing: Option<(Slot, String)>,
 }
+
+/// Longest dismiss comment.
+pub const COMMENT_MAX: usize = 500;
+pub const COMMENT_ID: &str = "dismiss-comment";
 
 /// The agent no longer has the proposal an approve refers to (its runs are
 /// isolated): `error_code` "proposal_expired", or the error text says so.
@@ -343,7 +362,31 @@ pub fn is_expired(error_code: Option<&str>, error: Option<&str>) -> bool {
     daily_core::is_expired_error(error_code, error)
 }
 
+/// The dismiss comment to send: trimmed, `None` when empty or skipped.
+pub fn comment(with: bool, c: &str) -> Option<String> {
+    let t = c.trim();
+    (with && !t.is_empty()).then(|| t.to_owned())
+}
+
 impl Fix {
+    /// Settled: dismissed, failed, or a proposal with nothing left to
+    /// approve or running. Never reused when the same thing is asked again.
+    pub fn resolved(&self) -> bool {
+        match &self.state {
+            State::Pending => false,
+            State::Failed { .. } | State::Dismissed => true,
+            State::Proposal { actions, .. } => actions.iter().all(|a| {
+                matches!(
+                    a.status,
+                    ActionStatus::Dismissed
+                        | ActionStatus::Done
+                        | ActionStatus::Sent
+                        | ActionStatus::Failed
+                )
+            }),
+        }
+    }
+
     /// An approve failed because the proposal expired: only running the
     /// original request again helps.
     pub fn expired(&self) -> bool {
@@ -386,6 +429,9 @@ impl Fixes {
                 && f.label == label
                 && (label != "DO IT FOR ME" || f.prompt.as_deref() == step)
                 && now.saturating_duration_since(f.since) < REUSE
+                // A settled request (e.g. its proposal dismissed) is never
+                // reused: asking again sends a new one.
+                && !f.resolved()
         })
     }
 
@@ -768,7 +814,7 @@ impl Fixes {
                 self.set_value(slot, field, value);
                 None
             }
-            Msg::ApproveMatter(..) | Msg::DismissMatter(..) => None,
+            Msg::ApproveMatter(..) => None,
             Msg::EditAction(act) => {
                 if let Some(e) = &mut self.editing {
                     e.content.perform(act);
@@ -786,24 +832,35 @@ impl Fixes {
                 self.editing = None;
                 None
             }
-            Msg::Dismiss(fi, Some(ai)) => {
-                let (rid, a) = self.action(fi, ai)?;
-                if a.status != ActionStatus::Proposed {
-                    return None;
+            Msg::Dismiss(fi, Some(ai)) => self.dismiss_action(fi, ai, None),
+            Msg::DismissAsk(slot) => {
+                self.armed = None;
+                self.dismissing = Some((slot, String::new()));
+                None
+            }
+            Msg::DismissComment(t) => {
+                if let Some((_, c)) = &mut self.dismissing {
+                    *c = t.chars().take(COMMENT_MAX).collect();
                 }
-                a.status = ActionStatus::Dismissed;
-                Some(Outgoing::Dismiss {
-                    request_id: rid.to_owned(),
-                    action_id: Some(a.action_id.clone()),
-                })
+                None
+            }
+            Msg::DismissConfirm(with) => {
+                let (slot, c) = self.dismissing.take()?;
+                match slot {
+                    Slot::Fix(fi, ai) => self.dismiss_action(fi, ai, comment(with, &c)),
+                    // The app routes matter dismisses (it has the matter).
+                    Slot::Matter(..) => None,
+                }
             }
             Msg::Dismiss(fi, None) => {
                 let f = self.list.get_mut(fi)?;
                 f.state = State::Dismissed;
                 self.editing = None;
+                self.dismissing = None;
                 Some(Outgoing::Dismiss {
                     request_id: f.request_id.clone(),
                     action_id: None,
+                    comment: None,
                 })
             }
             Msg::Retry(fi) => self.rerun(fi, now),
@@ -966,8 +1023,37 @@ impl Fixes {
         })
     }
 
+    /// Dismiss action `ai` of fix card `fi`, with the user's comment.
+    pub fn dismiss_action(
+        &mut self,
+        fi: usize,
+        ai: usize,
+        comment: Option<String>,
+    ) -> Option<Outgoing> {
+        self.dismissing = None;
+        if self.armed == Some(Slot::Fix(fi, ai)) {
+            self.armed = None;
+        }
+        let (rid, a) = self.action(fi, ai)?;
+        if a.status != ActionStatus::Proposed {
+            return None;
+        }
+        a.status = ActionStatus::Dismissed;
+        Some(Outgoing::Dismiss {
+            request_id: rid.to_owned(),
+            action_id: Some(a.action_id.clone()),
+            comment,
+        })
+    }
+
     /// Dismiss action `a` of matter `matter_id`.
-    pub fn dismiss_matter(&mut self, matter_id: &str, a: &Action) -> Option<Outgoing> {
+    pub fn dismiss_matter(
+        &mut self,
+        matter_id: &str,
+        a: &Action,
+        comment: Option<String>,
+    ) -> Option<Outgoing> {
+        self.dismissing = None;
         if self.matter_status_of(matter_id, a) != ActionStatus::Proposed {
             return None;
         }
@@ -979,6 +1065,7 @@ impl Fixes {
             request_id: self.next_id(),
             matter_id: matter_id.to_owned(),
             action_id: a.action_id.clone(),
+            comment,
         })
     }
 }
@@ -1127,10 +1214,17 @@ pub(super) fn action_card<'a>(
         Slot::Matter(..) => fixes.matter_status_of(owner, a),
     };
     // What the buttons send for this slot.
-    let (approve, dismiss) = match slot {
-        Slot::Fix(fi, ai) => (Msg::Approve(fi, ai), Msg::Dismiss(fi, Some(ai))),
-        Slot::Matter(mi, ai) => (Msg::ApproveMatter(mi, ai), Msg::DismissMatter(mi, ai)),
+    let approve = match slot {
+        Slot::Fix(fi, ai) => Msg::Approve(fi, ai),
+        Slot::Matter(mi, ai) => Msg::ApproveMatter(mi, ai),
     };
+    // Dismiss first asks "why not?" (optional).
+    let dismiss = Msg::DismissAsk(slot);
+    let asking = fixes
+        .dismissing
+        .as_ref()
+        .filter(|(s, _)| *s == slot)
+        .map(|(_, c)| c.as_str());
     let open_link = match slot {
         Slot::Fix(fi, ai) => Message::Fix(Msg::Open(fi, ai)),
         Slot::Matter(..) => Message::OpenLink(a.link.clone().unwrap_or_default()),
@@ -1263,6 +1357,24 @@ pub(super) fn action_card<'a>(
 
     // Status line / buttons.
     let foot: Element<'a, Message> = match st {
+        // Dismiss pressed: an optional comment, then confirm.
+        ActionStatus::Proposed if asking.is_some() => column![
+            row![
+                iced::widget::text_input("Why not? (optional)", asking.unwrap_or_default())
+                    .id(COMMENT_ID)
+                    .on_input(|t| Message::Fix(Msg::DismissComment(t)))
+                    .on_submit(Message::Fix(Msg::DismissConfirm(true)))
+                    .size(size::SMALL)
+                    .padding([space::XS, space::SM])
+                    .style(super::memory::field),
+                super::widgets::ghost("Dismiss", Some(Message::Fix(Msg::DismissConfirm(true)))),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+            muted("Enter dismisses · Esc dismisses without a comment").size(size::SMALL),
+        ]
+        .spacing(space::XS)
+        .into(),
         ActionStatus::Proposed if replied => row![
             muted(guard.map_or("", |g| g.reason()))
                 .size(size::SMALL)
@@ -1777,6 +1889,7 @@ mod tests {
             Outgoing::Dismiss {
                 request_id: "r1".into(),
                 action_id: None,
+                comment: None,
             },
         ];
         for o in all {
@@ -2017,9 +2130,36 @@ mod tests {
         assert_eq!(fx.matter_status_of("m-harbor", &a), ActionStatus::Running);
         let b = agent_action("m2");
         assert!(matches!(
-            fx.dismiss_matter("m-harbor", &b),
+            fx.dismiss_matter("m-harbor", &b, None),
             Some(Outgoing::DismissMatter { .. })
         ));
         assert_eq!(fx.matter_status_of("m-harbor", &b), ActionStatus::Dismissed);
+    }
+
+    #[test]
+    fn dismiss_comment_is_trimmed_capped_and_optional() {
+        assert_eq!(comment(true, "  why  "), Some("why".into()));
+        assert_eq!(comment(true, "   "), None);
+        assert_eq!(comment(false, "why"), None);
+        let mut fx = Fixes::default();
+        let now = Instant::now();
+        fx.update(Msg::DismissAsk(Slot::Matter(0, 0)), now);
+        fx.update(Msg::DismissComment("x".repeat(COMMENT_MAX + 50)), now);
+        assert_eq!(
+            fx.dismissing.as_ref().map(|(_, c)| c.chars().count()),
+            Some(COMMENT_MAX)
+        );
+        let a = agent_action("m1");
+        let out = fx.dismiss_matter("m-harbor", &a, Some("Done by phone".into()));
+        assert!(matches!(
+            out,
+            Some(Outgoing::DismissMatter { comment: Some(ref c), .. }) if c == "Done by phone"
+        ));
+        assert!(fx.dismissing.is_none());
+        assert!(matches!(
+            out.unwrap().to_request(),
+            crate::agent::Request::DismissMatterAction { comment: Some(ref c), .. }
+                if c == "Done by phone"
+        ));
     }
 }
