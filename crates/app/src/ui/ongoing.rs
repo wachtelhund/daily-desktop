@@ -8,13 +8,14 @@
 //! Nothing here is fabricated locally: without pushed matters the page says
 //! the agent fills it.
 
+use super::sources::Ref;
 use super::widgets::{clamp, faint, fit, label, mono, muted};
 use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, layout, radius, size, space};
 use chrono::{DateTime, Datelike, Local, Utc};
 use daily_core::Snapshot;
-use daily_core::matters::{Matter, MatterSource, MatterSourceType, MatterState};
+use daily_core::matters::{Matter, MatterState};
 use iced::widget::{Column, Space, button, column, container, row, text};
 use iced::{Alignment, Color, Element, Length};
 
@@ -59,20 +60,6 @@ fn state_color(s: MatterState) -> Color {
         MatterState::Waiting => color::ACCENT,
         MatterState::Blocked => color::URGENT,
         MatterState::Done => color::OK,
-    }
-}
-
-/// Small monochrome text label for a source kind (no glyphs).
-fn source_label(t: MatterSourceType) -> &'static str {
-    match t {
-        MatterSourceType::Mail | MatterSourceType::Thread => "Mail",
-        MatterSourceType::Pr => "PR",
-        MatterSourceType::Issue => "Issue",
-        MatterSourceType::Arc => "Arc",
-        MatterSourceType::Event => "Event",
-        MatterSourceType::Discord => "Chat",
-        MatterSourceType::Doc => "Doc",
-        MatterSourceType::Other => "Source",
     }
 }
 
@@ -732,19 +719,26 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
 
 // --- Detail ------------------------------------------------------------------------
 
-/// A source chip: opens the item as read-only evidence (ui2's drill-down).
-fn source_chip<'a>(mi: u32, si: usize, s: &'a MatterSource) -> Element<'a, Message> {
-    let r = row![
-        text(source_label(s.kind))
-            .size(size::SMALL)
-            .color(color::TEXT_MUTED),
-        text(s.label.as_str())
+/// A source chip: the declared source's icon and label, then the ref's own
+/// label; opens the item as read-only evidence. A ref to a source the agent
+/// has not declared shows its label only.
+fn source_chip<'a>(app: &App, mi: u32, si: usize, r: &Ref) -> Element<'a, Message> {
+    let mut row_ = row![].spacing(space::SM).align_y(Alignment::Center);
+    if let Some(d) = super::sources::source_of(app, r) {
+        row_ = row_
+            .push(super::icons::icon(d.icon, color::TEXT_MUTED))
+            .push(
+                text(d.label.clone())
+                    .size(size::SMALL)
+                    .color(color::TEXT_MUTED),
+            );
+    }
+    row_ = row_.push(
+        text(r.label.clone())
             .size(size::SMALL)
             .wrapping(text::Wrapping::None),
-    ]
-    .spacing(space::XS)
-    .align_y(Alignment::Center);
-    button(r)
+    );
+    button(row_)
         .padding([space::XS, space::MD])
         .style(theme::chip(false))
         .on_press(Message::OpenEvidence(mi, si as u32))
@@ -831,7 +825,8 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     ));
 
     // Sources: collapsed by default; reference chips only.
-    if !m.sources.is_empty() {
+    let refs = super::sources::refs_of(&m.sources);
+    if !refs.is_empty() {
         let open = app.sources_open;
         let toggle = button(
             row![
@@ -839,7 +834,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
                     .size(size::SMALL)
                     .color(color::TEXT_MUTED),
                 label("SOURCES"),
-                faint(format!("{}", m.sources.len())).size(size::SMALL),
+                faint(format!("{}", refs.len())).size(size::SMALL),
                 Space::new().width(Length::Fill),
                 faint(if open {
                     "Hide"
@@ -860,10 +855,9 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
             sc = sc.push(
                 container(
                     iced::widget::row(
-                        m.sources
-                            .iter()
+                        refs.iter()
                             .enumerate()
-                            .map(|(si, s)| source_chip(mi, si, s)),
+                            .map(|(si, r)| source_chip(app, mi, si, r)),
                     )
                     .spacing(space::SM)
                     .wrap(),

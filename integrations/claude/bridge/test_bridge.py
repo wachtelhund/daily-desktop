@@ -250,6 +250,18 @@ class BridgeTest(unittest.TestCase):
     def test_sync_command_runs_once(self):
         self.assertEqual(self.b.sync_once(), 0)
         self.assertEqual(len(self.lines("FAKE_LOG")), 1)
+        c = self.lines("FAKE_LOG")[0]
+        self.assertIn("nod ingest sources", c["stdin"])
+        allowed = self.allowed(c)
+        for t in ("mcp__nod__ingest_sources", "mcp__nod__ingest_items",
+                  "Bash(nod ingest sources *)", "Bash(nod ingest items *)"):
+            self.assertIn(t, allowed)
+        # Runs may push data, never change Nod's settings, updates or results.
+        for t in allowed:
+            self.assertFalse(any(x in t for x in (
+                "sources_configure", "update_", "setup_complete", "ingest_agent",
+                "nod sources", "nod update", "nod agent", "nod ingest agent")), t)
+        self.assertNotIn("mcp__mail__send", allowed)
         self.assertEqual(self.lines("FAKE_PUSHES"), [])
 
     def test_extract_json(self):

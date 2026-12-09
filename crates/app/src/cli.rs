@@ -193,6 +193,10 @@ pub enum FeedArg {
     Matters,
     /// Decisions and facts per matter (schema 1, merge).
     Memory,
+    /// Declare which sources exist (Settings > Sources, matter chips).
+    Sources,
+    /// Generic evidence items of one declared source.
+    Items,
 }
 
 #[derive(Subcommand)]
@@ -203,12 +207,47 @@ pub enum MemoryCmd {
 
 #[derive(Subcommand)]
 pub enum AgentCmd {
-    /// Config present? Secret present? Outbox depth and last delivery.
+    /// Connection, auth mode, where the secret is, outbox depth and last delivery.
     Status,
+    /// Connect your agent: webhook URL + auth. The secret goes to the Keychain only.
+    Connect {
+        /// The agent's webhook URL (https; http only to localhost).
+        #[arg(long)]
+        url: String,
+        /// `hmac`: signature headers. `header`: a custom header carrying the secret.
+        #[arg(long, value_enum, default_value = "hmac")]
+        auth: AuthArg,
+        /// The header name for `--auth header` (e.g. Authorization).
+        #[arg(long)]
+        header_name: Option<String>,
+        /// The agent's name, shown in the app.
+        #[arg(long)]
+        name: Option<String>,
+        /// Read the secret (HMAC key or header value) from stdin.
+        #[arg(
+            long,
+            conflicts_with = "generate_secret",
+            required_unless_present = "generate_secret"
+        )]
+        secret_stdin: bool,
+        /// Generate an HMAC secret and print it once (give it to your agent).
+        #[arg(long)]
+        generate_secret: bool,
+    },
+    /// Forget the agent: agent.json and the Keychain item.
+    Disconnect,
+    /// Send one connection test (`kind: ping`) now and show ok / HTTP status / latency.
+    Ping,
     /// Outbox counts (pending, retrying, delivered, marks waiting).
     Outbox,
     /// Send one signed test request to the webhook now (exit code 1 if it is not delivered).
     Test,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum AuthArg {
+    Hmac,
+    Header,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -354,7 +393,7 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         Request::Status => {
             runtime::status_json(&open_store()?, &daily_updater::UpdateState::Idle, false)
         }
-        Request::Sources => Ok(serde_json::to_value(open_store()?.source_statuses()?)?),
+        Request::Sources => crate::ingest::sources_json(&open_store()?),
         Request::SetSource {
             source,
             enabled,
@@ -380,6 +419,12 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         }
         Request::IngestMatters { batch } => {
             crate::ingest::ingest_matters(&mut open_store()?, &batch, &|_| {})
+        }
+        Request::IngestSources { batch } => {
+            crate::ingest::ingest_sources(&mut open_store()?, &batch, &|_| {})
+        }
+        Request::IngestItems { batch } => {
+            crate::ingest::ingest_items(&mut open_store()?, &batch, &|_| {})
         }
         Request::AgentStatus => {
             let mut v = crate::agent::status_json(&open_store()?)?;
@@ -551,6 +596,8 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
                 FeedArg::Arc => Request::IngestArc { batch },
                 FeedArg::Agent => Request::IngestAgent { batch },
                 FeedArg::Matters => Request::IngestMatters { batch },
+                FeedArg::Sources => Request::IngestSources { batch },
+                FeedArg::Items => Request::IngestItems { batch },
                 FeedArg::Memory => unreachable!("handled above"),
             };
             out(Kind::Ingest, dispatch(req)?)
@@ -561,6 +608,63 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
             let v = crate::agent::test_delivery(&open_store()?)?;
             Out {
                 ok: v["delivered"] == true,
+                value: v,
+                kind: Kind::Other,
+            }
+        }
+        Cmd::Agent {
+            action:
+                Some(AgentCmd::Connect {
+                    url,
+                    auth,
+                    header_name,
+                    name,
+                    secret_stdin,
+                    generate_secret: _,
+                }),
+        } => {
+            use crate::connect::{ConnectArgs, SecretSource};
+            let auth = match (auth, header_name) {
+                (AuthArg::Hmac, None) => daily_connection::AuthMode::Hmac,
+                (AuthArg::Header, Some(name)) => daily_connection::AuthMode::Header { name },
+                (AuthArg::Hmac, Some(_)) => {
+                    return Err(daily_core::Error::Parse(
+                        "--header-name is only for --auth header".into(),
+                    ));
+                }
+                (AuthArg::Header, None) => {
+                    return Err(daily_core::Error::Parse(
+                        "--auth header needs --header-name (e.g. Authorization)".into(),
+                    ));
+                }
+            };
+            let secret = if secret_stdin {
+                use std::io::Read;
+                let mut s = String::new();
+                std::io::stdin().take(8192).read_to_string(&mut s)?;
+                SecretSource::Stdin(s)
+            } else {
+                SecretSource::Generate
+            };
+            out(
+                Kind::Other,
+                crate::connect::connect(ConnectArgs {
+                    url,
+                    name,
+                    auth,
+                    secret,
+                })?,
+            )
+        }
+        Cmd::Agent {
+            action: Some(AgentCmd::Disconnect),
+        } => out(Kind::Other, crate::connect::disconnect()?),
+        Cmd::Agent {
+            action: Some(AgentCmd::Ping),
+        } => {
+            let v = crate::connect::ping()?;
+            Out {
+                ok: v["ok"] == true,
                 value: v,
                 kind: Kind::Other,
             }
@@ -682,6 +786,41 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
+/// Declared sources, generically: label, id, kind, status, count, error.
+fn declared_lines(o: &mut String, list: &Value, agent_declared: bool) {
+    let list: Vec<&Value> = list.as_array().into_iter().flatten().collect();
+    if list.is_empty() {
+        o.push_str(
+            "Declared sources: none yet (the agent declares them with `nod ingest sources`)\n",
+        );
+        return;
+    }
+    o.push_str(if agent_declared {
+        "Declared sources:\n"
+    } else {
+        "Declared sources (derived until the agent declares them):\n"
+    });
+    for x in list {
+        let mark = match s(&x["status"]) {
+            "ok" => "✓",
+            "stale" => "…",
+            _ => "✗",
+        };
+        let mut line = format!(
+            "  {mark} {:<16} {} · {} · {} items",
+            s(&x["label"]),
+            s(&x["id"]),
+            s(&x["kind"]),
+            x["item_count"].as_u64().unwrap_or(0)
+        );
+        if let Some(e) = x["error"].as_str() {
+            line.push_str(&format!(" · {e}"));
+        }
+        o.push_str(&line);
+        o.push('\n');
+    }
+}
+
 fn source_line(v: &Value) -> String {
     let enabled = v["enabled"].as_bool().unwrap_or(false);
     let state: SourceState = serde_json::from_value(v["state"].clone()).unwrap_or(SourceState::Off);
@@ -761,7 +900,8 @@ fn render(kind: Kind, v: &Value) -> String {
                 s(&v["progress"]),
                 if v["ready"] == true { " ✓" } else { "" },
             ));
-            o.push_str("Sources:\n");
+            declared_lines(&mut o, &v["declared_sources"], v["agent_declared"] == true);
+            o.push_str("Local sources:\n");
             for x in v["sources"].as_array().into_iter().flatten() {
                 o.push_str(&source_line(x));
                 if let Some(l) = provider_line(&v["providers"][s(&x["kind"])]) {
@@ -793,6 +933,13 @@ fn render(kind: Kind, v: &Value) -> String {
             }
         }
         Kind::Sources => match v {
+            Value::Object(m) if m.contains_key("local") => {
+                declared_lines(&mut o, &v["sources"], v["agent_declared"] == true);
+                o.push_str("Local sources:\n");
+                for x in v["local"].as_array().into_iter().flatten() {
+                    o.push_str(&source_line(x));
+                }
+            }
             Value::Array(a) => a.iter().for_each(|x| o.push_str(&source_line(x))),
             one => o.push_str(&source_line(one)),
         },
@@ -840,7 +987,7 @@ fn render(kind: Kind, v: &Value) -> String {
         }
         Kind::Agent => {
             o.push_str(&format!(
-                "Agent: {} · config {} · secret {}\n",
+                "Agent: {} · config {} · {}\n",
                 s(&v["agent_name"]),
                 s(&v["config"]),
                 s(&v["secret"])
@@ -867,6 +1014,7 @@ fn render(kind: Kind, v: &Value) -> String {
                 s(&v["mode"]),
                 v["source"]
                     .as_str()
+                    .or(v["source_id"].as_str())
                     .map(|x| format!(", {x}"))
                     .unwrap_or_default(),
             ));
@@ -940,7 +1088,8 @@ mod tests {
         let v = runtime::status_json(&store, &daily_updater::UpdateState::Idle, false).unwrap();
         let t = render(Kind::Status, &v);
         assert!(t.contains("app not running"));
-        assert!(t.contains("sources 0/4 ready"));
+        // GitHub was enabled, so it counts (an existing install that uses gh).
+        assert!(t.contains("sources 0/3 ready"), "{t}");
         assert!(t.contains("github"));
         assert!(t.contains("Next steps:"));
         assert!(t.contains("setup --complete"));

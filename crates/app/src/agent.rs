@@ -23,7 +23,8 @@
 )]
 
 use chrono::{DateTime, Utc};
-use daily_agentlink::webhook::{self, AgentConfig, RequestBody, Secret};
+use daily_agentlink::webhook::{self, AgentConfig, RequestBody};
+use daily_connection::{Connection, SecretStore, transport::Header};
 use daily_core::matters::{ActivityCounts, ActivityEntry, ActivityState, Matter, MatterRef};
 use daily_core::{
     AgentDelivery, AgentItem, AgentItemType, AgentKind, AgentResult, Error, Result, SyncEvent,
@@ -235,19 +236,59 @@ pub struct Pending {
 // Config
 // ---------------------------------------------------------------------------
 
-/// `~/.nod` (or `DAILY_HOME`).
+/// `~/.nod` (or `NOD_HOME`, or the old `DAILY_HOME`).
 pub fn dir() -> PathBuf {
     daily_agentlink::setup_dir()
 }
 
 /// The agent config, if present and valid.
 pub fn config() -> Option<AgentConfig> {
-    webhook::load_config(&dir()).ok().flatten()
+    connection().map(|c| c.agent_config())
+}
+
+/// The connection (URL, name, auth mode; the secret is in the Keychain). Owner: daily-update.
+pub fn connection() -> Option<Connection> {
+    daily_connection::load(&dir()).ok().flatten()
+}
+
+/// Where the connection secret is kept: the Keychain (an in-memory store in unit tests).
+pub fn secret_store() -> Box<dyn SecretStore> {
+    #[cfg(test)]
+    return Box::new(daily_connection::MemoryStore::default());
+    #[cfg(not(test))]
+    {
+        // Debug builds only: scripts/connection-e2e.sh points this at a stub `security`.
+        #[cfg(debug_assertions)]
+        if let Some(p) = std::env::var_os("NOD_SECURITY_BIN") {
+            return Box::new(daily_connection::SecurityCli {
+                program: p.into(),
+                ..Default::default()
+            });
+        }
+        Box::new(daily_connection::SecurityCli::default())
+    }
 }
 
 /// Is an agent configured? (Otherwise the views show "Connect your agent".)
 pub fn configured() -> bool {
     config().is_some()
+}
+
+/// The webhook is set up and can sign: a valid `agent.json` in the Nod home (`~/.nod`, or
+/// `NOD_HOME`) and its secret in the Keychain (or a 0.5.x secret file not migrated yet). A
+/// Keychain that cannot be asked right now (locked) counts as configured: the connection exists.
+pub fn webhook_configured_in(dir: &std::path::Path, secrets: &dyn SecretStore) -> bool {
+    use daily_connection::SecretState as S;
+    daily_connection::load(dir).ok().flatten().is_some()
+        && matches!(
+            daily_connection::secret_state(dir, secrets),
+            S::Keychain | S::FileMigrationPending | S::KeychainUnavailable
+        )
+}
+
+/// [`webhook_configured_in`] for the app (Nod home + the Keychain).
+pub fn webhook_configured() -> bool {
+    webhook_configured_in(&dir(), secret_store().as_ref())
 }
 
 /// The agent's display name ("your agent" when not set).
@@ -2063,90 +2104,16 @@ pub fn item_of(e: &OutboxEntry) -> Option<AgentItem> {
 // Delivery
 // ---------------------------------------------------------------------------
 
-/// Sends one signed body; `Ok(http status)` or `Err(reason)` (never the URL).
-pub type SendFn =
-    dyn Fn(&AgentConfig, &[u8], &str) -> std::result::Result<u16, String> + Send + Sync;
+/// Sends one body with its auth headers; `Ok(http status)` or `Err(reason)` (never the URL).
+pub type SendFn = daily_connection::transport::SendFn;
 
-/// POST through the system curl. The URL and headers go in a curl config on stdin and the body
-/// in a private temp file, so neither shows up in the process list.
+/// POST through the system curl (URL and headers on stdin, body in a private temp file).
 pub fn curl_send(
     cfg: &AgentConfig,
     body: &[u8],
-    signature: &str,
+    headers: &[Header],
 ) -> std::result::Result<u16, String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::process::{Command, Stdio};
-    // The per-user temp dir ($TMPDIR is private to the user on macOS); the file itself is 0600.
-    let tmp = std::env::temp_dir().join(format!(
-        "nod-agent-out-{}-{}.json",
-        std::process::id(),
-        webhook::new_request_id().map_err(|e| e.to_string())?
-    ));
-    let write = || -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(body)
-    };
-    write().map_err(|e| format!("could not stage the request: {}", e.kind()))?;
-    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let config = format!(
-        "url = \"{}\"\nheader = \"Content-Type: application/json\"\nheader = \"X-Daily-Signature: {}\"\ndata-binary = \"@{}\"\n",
-        q(&cfg.webhook_url),
-        q(signature),
-        q(&tmp.to_string_lossy())
-    );
-    let proto = if cfg.is_loopback_http() {
-        "=http,https"
-    } else {
-        "=https"
-    };
-    let out = Command::new("/usr/bin/curl")
-        .args([
-            "-sS",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "--max-time",
-            "20",
-            "--connect-timeout",
-            "8",
-            "--proto",
-            proto,
-            "--proto-redir",
-            "=https",
-            "-X",
-            "POST",
-            "-K",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut c| {
-            if let Some(mut stdin) = c.stdin.take() {
-                stdin.write_all(config.as_bytes())?;
-            }
-            c.wait_with_output()
-        });
-    let _ = std::fs::remove_file(&tmp);
-    let out = out.map_err(|e| format!("could not run curl: {}", e.kind()))?;
-    let code: u16 = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    if code == 0 {
-        return Err(format!(
-            "could not reach the webhook (curl exit {})",
-            out.status.code().unwrap_or(-1)
-        ));
-    }
-    Ok(code)
+    daily_connection::transport::curl_send(cfg, body, headers)
 }
 
 fn backoff(attempts: u32) -> i64 {
@@ -2157,6 +2124,7 @@ fn backoff(attempts: u32) -> i64 {
 /// The delivery loop's state (one per app).
 pub struct Worker {
     send: Box<SendFn>,
+    secrets: Box<dyn SecretStore>,
     last_flush: i64,
     last_step_flush: i64,
     /// Requests already reported as waiting for a config (reported once).
@@ -2167,6 +2135,7 @@ impl Worker {
     pub fn new(send: Box<SendFn>) -> Self {
         Self {
             send,
+            secrets: secret_store(),
             last_flush: 0,
             last_step_flush: 0,
             told_unconfigured: HashSet::new(),
@@ -2306,7 +2275,7 @@ impl Worker {
     pub fn step(
         &mut self,
         store: &mut Store,
-        cfg: Option<&AgentConfig>,
+        cfg: Option<&Connection>,
         secret_dir: &Path,
         now: DateTime<Utc>,
         emit: &dyn Fn(SyncEvent),
@@ -2315,7 +2284,14 @@ impl Worker {
         self.flush_marks(store, t, emit)?;
         self.flush_steps(store, t, emit)?;
         let due = store.outbox_due(t, 25)?;
-        let Some(cfg) = cfg else {
+        // Connected but no secret (Keychain item gone): requests wait as if unconfigured.
+        let ready = match cfg {
+            Some(c) if due.is_empty() => Some((c, None)),
+            Some(c) => daily_connection::load_secret(secret_dir, self.secrets.as_ref())?
+                .map(|s| (c, Some(s))),
+            None => None,
+        };
+        let Some((conn, secret)) = ready else {
             for e in &due {
                 if self.told_unconfigured.insert(e.request_id.clone())
                     && let Some(kind) = kind_of(e)
@@ -2329,12 +2305,17 @@ impl Worker {
             }
             return Ok(Duration::from_secs(5));
         };
-        if !due.is_empty() {
-            let secret: Secret = webhook::load_or_create_secret(secret_dir)?;
+        if let Some(secret) = secret {
+            let cfg = conn.agent_config();
             for e in due {
                 let Some(kind) = kind_of(&e) else { continue };
-                let sig = secret.signature(Utc::now().timestamp(), e.body.as_bytes());
-                let outcome = (self.send)(cfg, e.body.as_bytes(), &sig);
+                let headers = daily_connection::auth_headers(
+                    &conn.auth,
+                    &secret,
+                    Utc::now().timestamp(),
+                    e.body.as_bytes(),
+                );
+                let outcome = (self.send)(&cfg, e.body.as_bytes(), &headers);
                 let now = Utc::now().timestamp();
                 match outcome {
                     Ok(code) if (200..300).contains(&code) => {
@@ -2386,10 +2367,16 @@ pub fn run(mut store: Store, emit: &dyn Fn(SyncEvent)) {
     if let Ok(mut g) = WAKE.get_or_init(|| Mutex::new(None)).lock() {
         *g = Some(tx);
     }
+    // 0.5.x plaintext secret -> Keychain (retried on every start until it moves).
+    if let daily_connection::Migration::Pending { reason } =
+        daily_connection::migrate(&dir(), secret_store().as_ref())
+    {
+        eprintln!("nod: agent secret stays in its file for now ({reason})");
+    }
     let mut worker = Worker::new(Box::new(curl_send));
     let mut was_configured = false;
     loop {
-        let cfg = config();
+        let cfg = connection();
         if cfg.is_some() && !was_configured {
             // An agent was just connected: what waited goes out now.
             let _ = store.outbox_retry_all(Utc::now().timestamp());
@@ -2405,10 +2392,10 @@ pub fn run(mut store: Store, emit: &dyn Fn(SyncEvent)) {
 /// `nod agent test`: send one signed `ask` ping now and report the HTTP result. The entry is
 /// parked out of the app worker's reach first, so it is sent exactly once (by this call).
 pub fn test_delivery(store: &Store) -> Result<Value> {
-    let Some(cfg) = webhook::load_config(&dir())? else {
+    let Some(conn) = daily_connection::load(&dir())? else {
         return Ok(json!({
             "delivered": false,
-            "error": "no agent configured: write ~/.nod/agent.json with {\"webhook_url\": \"https://...\"}",
+            "error": "no agent connected: run `nod agent connect`",
         }));
     };
     let now = Utc::now();
@@ -2425,17 +2412,27 @@ pub fn test_delivery(store: &Store) -> Result<Value> {
     let e = store
         .outbox_get(&id)?
         .ok_or_else(|| Error::Storage("test request vanished".into()))?;
-    let secret = webhook::load_or_create_secret(&dir())?;
-    let sig = secret.signature(Utc::now().timestamp(), e.body.as_bytes());
-    Ok(match curl_send(&cfg, e.body.as_bytes(), &sig) {
-        Ok(code) if (200..300).contains(&code) => {
-            store.outbox_delivered(&id, Utc::now().timestamp())?;
-            json!({ "delivered": true, "http": code, "request_id": id })
-        }
-        Ok(code) => json!({ "delivered": false, "http": code, "request_id": id,
+    let Some(secret) = daily_connection::load_secret(&dir(), secret_store().as_ref())? else {
+        return Ok(json!({ "delivered": false, "request_id": id,
+                          "error": "no secret: run `nod agent connect`" }));
+    };
+    let headers = daily_connection::auth_headers(
+        &conn.auth,
+        &secret,
+        Utc::now().timestamp(),
+        e.body.as_bytes(),
+    );
+    Ok(
+        match curl_send(&conn.agent_config(), e.body.as_bytes(), &headers) {
+            Ok(code) if (200..300).contains(&code) => {
+                store.outbox_delivered(&id, Utc::now().timestamp())?;
+                json!({ "delivered": true, "http": code, "request_id": id })
+            }
+            Ok(code) => json!({ "delivered": false, "http": code, "request_id": id,
                             "error": format!("the webhook answered HTTP {code}") }),
-        Err(err) => json!({ "delivered": false, "request_id": id, "error": err }),
-    })
+            Err(err) => json!({ "delivered": false, "request_id": id, "error": err }),
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2444,20 +2441,24 @@ pub fn test_delivery(store: &Store) -> Result<Value> {
 
 pub fn status_json(store: &Store) -> Result<Value> {
     let d = dir();
-    let cfg = webhook::load_config(&d);
+    let cfg = daily_connection::load(&d).map(|c| c.map(|c| c.agent_config()));
     let c = store.outbox_counts()?;
-    Ok(json!({
+    let conn = daily_connection::status_json(&d, secret_store().as_ref());
+    let mut v = json!({
         "configured": matches!(cfg, Ok(Some(_))),
         "config": match &cfg {
             Ok(Some(_)) => "present".to_owned(),
-            Ok(None) => "missing: write ~/.nod/agent.json with {\"webhook_url\": \"https://...\"}".to_owned(),
+            Ok(None) => "missing: run `nod agent connect` (or connect in Settings > Agent)".to_owned(),
             Err(e) => format!("invalid: {e}"),
         },
         "agent_name": cfg.ok().flatten().map_or_else(|| webhook::DEFAULT_AGENT_NAME.to_owned(), |c| c.agent_name().to_owned()),
-        "secret": if webhook::secret_present(&d) { "present" } else { "not created yet (created on first delivery)" },
         "outbox": outbox_json(&c),
         "last_delivery": c.last_delivery.map(ts),
-    }))
+    });
+    for k in ["connected", "auth", "header_name", "secret_state", "secret"] {
+        v[k] = conn[k].clone();
+    }
+    Ok(v)
 }
 
 pub fn outbox_json(c: &daily_store::OutboxCounts) -> Value {
@@ -2489,6 +2490,8 @@ mod tests {
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&d).unwrap();
+        // A 0.5.x-style secret file: unit tests sign with it (their Keychain is in memory).
+        webhook::load_or_create_secret(&d).unwrap();
         d
     }
 
@@ -2538,10 +2541,11 @@ mod tests {
         Mock { url, got }
     }
 
-    fn cfg(url: &str) -> AgentConfig {
-        AgentConfig {
+    fn cfg(url: &str) -> Connection {
+        Connection {
             webhook_url: url.into(),
             agent_name: Some("Ada".into()),
+            auth: daily_connection::AuthMode::Hmac,
         }
     }
 
@@ -2670,7 +2674,7 @@ mod tests {
         mark_in(&store, &ids(&["m2"]), false, t0).unwrap(); // last wins
         let sent = Arc::new(Mutex::new(Vec::new()));
         let s = sent.clone();
-        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &str| {
+        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &[Header]| {
             s.lock()
                 .unwrap()
                 .push(serde_json::from_slice::<Value>(b).unwrap());
@@ -2725,7 +2729,7 @@ mod tests {
         )
         .unwrap();
         let events = std::cell::RefCell::new(Vec::new());
-        let mut w = Worker::new(Box::new(|_: &AgentConfig, _: &[u8], _: &str| {
+        let mut w = Worker::new(Box::new(|_: &AgentConfig, _: &[u8], _: &[Header]| {
             panic!("no send")
         }));
         for _ in 0..2 {
@@ -2738,10 +2742,6 @@ mod tests {
         assert_eq!(
             pending_in(&store, &id, false).unwrap().delivery,
             AgentDelivery::NotConfigured
-        );
-        assert!(
-            !webhook::secret_present(&d),
-            "no secret until the first delivery"
         );
         let s = status_json(&store).unwrap();
         assert_eq!(s["outbox"]["pending"], 1);
@@ -2840,7 +2840,7 @@ mod tests {
         assert!(!m.next_steps[1].done);
         let sent = Arc::new(Mutex::new(Vec::new()));
         let s = sent.clone();
-        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &str| {
+        let mut w = Worker::new(Box::new(move |_: &AgentConfig, b: &[u8], _: &[Header]| {
             s.lock()
                 .unwrap()
                 .push(serde_json::from_slice::<Value>(b).unwrap());
@@ -5167,5 +5167,50 @@ mod tests {
         assert!(b.validate().is_err());
         crate::memory::set_path_for_tests(None);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// First run on a fresh install: no `~/.daily`, only the Nod home. The flag follows the
+    /// resolved home and the Keychain, never `$HOME/agent.json` or `~/.daily`.
+    #[test]
+    fn webhook_configured_uses_the_nod_home_and_keychain() {
+        use daily_connection::{AuthMode, Connection, MemoryStore, SecretStore as _};
+        let home = temp_dir();
+        let nod = home.join(".nod");
+        let keychain = MemoryStore::default();
+        assert!(!home.join(".daily").exists());
+        assert!(!webhook_configured_in(&nod, &keychain), "nothing yet");
+        let c = Connection {
+            webhook_url: "https://agent.example.invalid/hook".into(),
+            agent_name: None,
+            auth: AuthMode::Hmac,
+        };
+        daily_connection::save(&nod, &c).unwrap();
+        assert!(!webhook_configured_in(&nod, &keychain), "no secret yet");
+        keychain
+            .set(&daily_connection::generate_hmac_secret().unwrap())
+            .unwrap();
+        assert!(
+            webhook_configured_in(&nod, &keychain),
+            "agent.json + Keychain secret"
+        );
+        assert!(
+            !home.join(".daily").exists(),
+            "nothing created under ~/.daily"
+        );
+        keychain.set_unavailable(true);
+        assert!(
+            webhook_configured_in(&nod, &keychain),
+            "a locked Keychain still counts"
+        );
+        // The old place alone does not count (it is migrated at startup, not read here).
+        let other = temp_dir();
+        std::fs::create_dir_all(other.join(".daily")).unwrap();
+        daily_connection::save(&other.join(".daily"), &c).unwrap();
+        assert!(!webhook_configured_in(
+            &other.join(".nod"),
+            &MemoryStore::default()
+        ));
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(other);
     }
 }

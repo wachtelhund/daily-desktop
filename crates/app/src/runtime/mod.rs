@@ -109,6 +109,9 @@ pub fn status_json(
         "fixtures": fixtures_mode(),
         "data_dir": tilde(&daily_store::data_dir()),
         "sources": sources,
+        // Generic: what the agent declared (or, before it did, what this install derived).
+        "declared_sources": store.declared_sources()?,
+        "agent_declared": store.agent_declared()?,
         "update": update,
         // Resolved CLI paths (`null` = not found), as the sources see them.
         "tools": tools_json(),

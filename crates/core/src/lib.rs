@@ -17,6 +17,7 @@ pub mod matters;
 pub mod migrate;
 pub mod process;
 pub mod rank;
+pub mod sources;
 pub mod text;
 pub mod tools;
 
@@ -393,6 +394,12 @@ pub struct Snapshot {
     /// What is going on (pushed by the agent), in agent order ([`matters::sort_matters`]).
     #[serde(default)]
     pub matters: Vec<matters::Matter>,
+    /// Declared sources (Settings > Sources, matter chips), in display order. See [`sources`].
+    #[serde(default)]
+    pub declared: Vec<sources::DeclaredSource>,
+    /// Generic evidence items referenced by the loaded matters (see [`Snapshot::evidence_for`]).
+    #[serde(default)]
+    pub evidence: Vec<sources::EvidenceItem>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1054,16 @@ pub enum SyncEvent {
         kind: AgentKind,
         state: AgentDelivery,
     },
+    /// The declared source list changed (agent declaration, adapter, local sync): the full
+    /// list in display order.
+    SourcesDeclared(Vec<sources::DeclaredSource>),
+    /// Generic evidence items pushed in (`nod ingest items`); `new` holds their keys
+    /// ([`sources::evidence_key`]) the app had not seen before. Removals come as
+    /// `Removed { feed: Evidence, ids: keys }`.
+    EvidenceUpserted {
+        items: Vec<sources::EvidenceItem>,
+        new: Vec<String>,
+    },
 }
 
 /// Where a request to the agent is on its way out.
@@ -1063,7 +1080,7 @@ pub enum AgentDelivery {
         next_attempt: DateTime<Utc>,
         error: String,
     },
-    /// No agent configured (`~/.daily/agent.json` missing): kept until one is.
+    /// No agent configured (no `agent.json` in the Nod home): kept until one is.
     NotConfigured,
     /// The agent's result arrived.
     Answered,
@@ -1077,6 +1094,8 @@ pub enum Feed {
     Events,
     Arc,
     Matters,
+    /// Generic evidence items; ids are keys (`source_id:id`).
+    Evidence,
 }
 
 fn upsert_by_id<T: Clone>(list: &mut Vec<T>, items: Vec<T>, id: impl Fn(&T) -> &str) {
@@ -1136,7 +1155,18 @@ impl Snapshot {
                 Feed::Events => self.events.retain(|e| !ids.contains(&e.id)),
                 Feed::Arc => self.arc.retain(|a| !ids.contains(&a.id)),
                 Feed::Matters => self.matters.retain(|m| !ids.contains(&m.id)),
+                Feed::Evidence => self.evidence.retain(|e| !ids.contains(&e.key())),
             },
+            SyncEvent::SourcesDeclared(v) => self.declared = v,
+            SyncEvent::EvidenceUpserted { items, .. } => {
+                for it in items {
+                    let k = it.key();
+                    match self.evidence.iter_mut().find(|x| x.key() == k) {
+                        Some(slot) => *slot = it,
+                        None => self.evidence.push(it),
+                    }
+                }
+            }
             SyncEvent::MattersUpserted { items, .. } => {
                 upsert_by_id(&mut self.matters, items, |m| &m.id);
                 matters::sort_matters(&mut self.matters);
@@ -1152,6 +1182,19 @@ impl Snapshot {
 
     pub fn insight_for(&self, item: &ItemRef) -> Option<&Insight> {
         self.insights.iter().find(|i| &i.item == item)
+    }
+
+    /// The declared source with this id.
+    pub fn declared_source(&self, id: &str) -> Option<&sources::DeclaredSource> {
+        self.declared.iter().find(|d| d.id == id)
+    }
+
+    /// The generic evidence item a matter ref points at, if Nod has it.
+    pub fn evidence_for(&self, s: &matters::MatterSource) -> Option<&sources::EvidenceItem> {
+        let sid = s.source_id()?;
+        self.evidence
+            .iter()
+            .find(|e| e.source_id == sid && e.id == s.reference)
     }
 }
 

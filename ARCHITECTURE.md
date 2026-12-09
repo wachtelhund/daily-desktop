@@ -44,6 +44,7 @@ crates/
   ai/         daily-ai         AiEngine: ClaudeCli (claude -p, JSON, timeouts), FixtureAi
   agentlink/  daily-agentlink  first-run state + handshake, unix-socket JSON-RPC control, MCP stdio
   updater/    daily-updater    self-update: UpdateSource trait, GithubReleases, verify, health marker
+  connection/ daily-connection agent connection: agent.json, auth modes, Keychain secret, migration, ping
   app/        daily-app        binary `daily`: iced UI + CLI + background runtime + theme
 ```
 
@@ -434,6 +435,42 @@ local `claude -p` path only keeps priority/insight badges.
 - **CLI**: `daily agent status` (config/secret presence, outbox counts, last delivery), `daily agent
   outbox` (counts), `daily agent test` (one signed `ask` ping now; exit 1 if not delivered).
 
+## Agent connection: Keychain secret, auth modes, ping (v0.6.0)
+
+`crates/connection` (daily-connection; owner daily-update) owns how Nod reaches the user's agent;
+`app/src/agent.rs` only asks it for the connection, the secret and the auth headers.
+
+- **Connection** = webhook URL + auth. `~/.nod/agent.json` (0600, dir 0700) keeps `webhook_url`,
+  `agent_name`, and for header mode `auth: "header"` + `header_name` (hmac writes neither key, so
+  0.5.x still reads the file). The secret (HMAC key or header value) is ONLY in the Keychain,
+  service `dev.wachtelhund.nod`, account `agent-webhook`.
+- **Auth**: `hmac` sends `X-Daily-Signature` and `X-Nod-Signature` (same value, the 0.5.x format);
+  `header` sends `<header_name>: <secret>` (e.g. `Authorization: Bearer …`). Transport headers and
+  the signature names are refused as header names.
+- **Keychain access** goes through `/usr/bin/security` (`SecretStore` trait; `MemoryStore` in tests).
+  Writes go through `security -i` on stdin (value as hex, never in argv) and are read back, because
+  `security -i` exits 0 on failure. Debug builds honour `NOD_SECURITY_BIN` (the e2e's stub).
+- **No default connection**: nothing is configured until `nod agent connect` / onboarding. A
+  connection whose Keychain item is gone waits like an unconfigured one.
+- **Migration** (agent worker start, every start until done): `agent-webhook-secret` → Keychain
+  (hmac), read back, THEN the file is deleted. Keychain unavailable (locked, ssh): the file stays,
+  keeps signing, and status says `secret file (migration pending)`; a different secret already in
+  the Keychain is never overwritten. Never logged.
+- **Ping**: `{"schema":"v1","request_id":…,"kind":"ping","title":"Connection test"}`, signed like
+  any request; the agent answers 2xx and takes no action. Only on an explicit click / `nod agent
+  ping`; the result is `{ok, http, latency_ms, error?}`.
+- **CLI**: `nod agent connect --url U --auth hmac|header [--header-name N] [--name A]
+  --secret-stdin|--generate-secret` (a generated secret is printed once), `nod agent disconnect`,
+  `nod agent ping`; `nod agent status` adds `connected`, `auth`, `header_name`, `secret_state` and
+  `secret` ("secret in Keychain" / "secret file (migration pending)").
+- **UI API** (Settings > Agent, onboarding): `daily_connection::{load, connect, disconnect,
+  generate_hmac_secret, migration_pending, secret_state, ping}` with `agent::secret_store()` and
+  `daily_connection::transport::curl_send`; or `crate::connect::{connect, disconnect, ping}`
+  returning the CLI's JSON.
+- **e2e**: `scripts/connection-e2e.sh` (temp HOME, stub Keychain, local verifying receiver): a 0.5.x
+  data dir keeps delivering while the Keychain is locked, migrates on the next start and delivers
+  with the migrated secret; ping, header mode and disconnect.
+
 ## Matters and activity (v0.4.0)
 
 Daily is an abstraction layer over the user's agent, not a mirror of mail, GitHub or Arc. Its home
@@ -572,9 +609,28 @@ is synced within seconds, and it re-syncs every 5 min regardless.
 
 ### Raw items
 
-- There are no list pages for mail, calendar, GitHub or Arc (v0.4.1). Raw items are
-  evidence: a matter's Sources chip opens one item read-only (`ui/pages/evidence.rs`),
-  with a way back to the matter. Sync and ingest still store every item.
+- There are no list pages for raw items (v0.4.1). Raw items are evidence: a matter's
+  source chip opens one item read-only (`ui/pages/evidence.rs`), with a way back to the
+  matter. Sync and ingest still store every item.
+
+### Agent-declared sources in the UI (v0.6.0)
+
+- Nod has no built-in source list. `ui/sources.rs` is the UI's view of the agent's
+  declaration (`nod ingest sources`, schema in the docs): id, label, kind, icon from the
+  fixed set (`ui/icons.rs`: mail, calendar, code, ticket, folder, doc, chat, people,
+  bolt, dot; monochrome line drawings, unknown names draw a dot), status ok / error /
+  stale, item count, synced at, error, url.
+- Settings > Sources, the top-bar sync label, the onboarding checklist and matter chips
+  read only `sources::declared(app)`. With no declaration they say "Your agent hasn't
+  declared any sources yet." The list is `Snapshot::declared` from the store registry
+  (before the agent declares, the store derives it from enabled local sources), kept
+  current by `SyncEvent::SourcesDeclared`; cited items are `Snapshot::evidence`.
+- Matter refs are `{source_id, id, label}`. Legacy `{type, ref}` refs map to mail /
+  calendar / github / arc (`MatterSource::source_id`). Evidence uses the mail or calendar view only
+  when the declared source's kind is `mail` / `calendar`. Anything else is a generic item
+  (`nod ingest items`): title, subtitle, time, fields table, body, open the original.
+- Fixtures (`crates/app/fixtures/sources.json`, `items.json`) are fabricated and neutral.
+  A test keeps provider and company names out of them.
 
 ### General
 
@@ -731,8 +787,10 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   (`example.com`).
 - Three layers: (1) a gitleaks pre-commit hook (`core.hooksPath`, never `--no-verify`); (2) `scripts/gate.sh`
   runs `gitleaks detect --redact` over the full history; (3) GitHub secret scanning with push protection.
-- Runtime data lives only in `~/Library/Application Support/Nod` (override: `DAILY_DATA_DIR`) and
-  `~/.nod/` (`SETUP.md`, `setup.json`, `daily.sock`; override: `DAILY_HOME`). Nothing is stored inside the repo.
+- Runtime data lives only in `~/Library/Application Support/Nod` (override: `NOD_DATA_DIR`, old
+  `DAILY_DATA_DIR`) and `~/.nod/` (`SETUP.md`, `setup.json`, `agent.json`, `memory.sqlite`, `nod.sock`;
+  override: `NOD_HOME`, old `DAILY_HOME`); the webhook secret is in the Keychain. The first-run "webhook
+  configured" flag is `agent::webhook_configured` (that home + the Keychain). Nothing is stored inside the repo.
 - Daily never reads `gh` or `claude` credentials; those CLIs handle their own authentication.
 
 ## Gate

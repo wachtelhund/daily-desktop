@@ -8,10 +8,11 @@
 //! shows [`view`] (and nothing else) while [`State::is_first_run`].
 
 use super::Message;
+use super::sources::{Declared, Status};
 use super::widgets::{mono, muted};
 use crate::theme::{self, color, layout, size, space};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
-use daily_core::{Snapshot, SourceState};
+use daily_core::SourceState;
 use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 
@@ -24,14 +25,14 @@ pub struct State {
     handshake: Option<daily_agentlink::Handshake>,
     /// One line of feedback under the first-run button.
     note: Option<Result<String, String>>,
-    /// The agent's webhook config (`~/.daily/agent.json`) exists: AI actions
-    /// (drafts, "Let AI fix it", ask) can reach the agent. Presence only; the
-    /// file is never read here.
+    /// The agent's webhook is configured (`agent.json` in the Nod home and its
+    /// secret in the Keychain, see `agent::webhook_configured`): AI actions
+    /// (drafts, "Let AI fix it", ask) can reach the agent.
     pub webhook: bool,
 }
 
-/// Whether `~/.daily/agent.json` exists (follows `DAILY_HOME`). Tests and
-/// screenshots never look at the real home.
+/// Whether the agent's webhook is configured (the resolved Nod home, `~/.nod` or
+/// `NOD_HOME`, plus the Keychain). Tests and screenshots never look at the real home.
 fn webhook_configured() -> bool {
     #[cfg(test)]
     {
@@ -39,9 +40,7 @@ fn webhook_configured() -> bool {
     }
     #[cfg(not(test))]
     {
-        daily_agentlink::setup::home_dir()
-            .join("agent.json")
-            .is_file()
+        crate::agent::webhook_configured()
     }
 }
 
@@ -188,50 +187,60 @@ pub fn checklist_mark(s: &SourceState) -> Mark {
     }
 }
 
-/// The live checklist while the agent configures Daily: one row per source, nothing to click.
-fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
-    let (green, total) = daily_agentlink::state::progress(&snap.sources);
+/// The live checklist while the agent configures Nod: one row per source the
+/// agent has declared (none are built in), then the agent webhook. Nothing
+/// to click.
+fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Message> {
+    let green = declared.iter().filter(|d| d.status == Status::Ok).count();
     let mut col = column![
         row![
             text("Your agent is setting up Nod")
                 .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
                 .width(Length::Fill),
-            container(
-                mono(format!("{green}/{total}"))
-                    .size(size::BODY)
-                    .font(theme::MONO_BOLD)
-            )
-            .padding([space::XXS, space::MD])
-            .style(theme::counter),
+            // No counter until there is something to count.
+            (!declared.is_empty()).then(|| {
+                container(
+                    mono(format!("{green}/{}", declared.len()))
+                        .size(size::BODY)
+                        .font(theme::MONO_BOLD),
+                )
+                .padding([space::XXS, space::MD])
+                .style(theme::counter)
+            }),
         ]
         .spacing(space::MD)
         .align_y(Alignment::Center)
     ]
     .spacing(space::MD);
-    for kind in daily_core::SourceKind::ALL {
-        let status = snap.sources.iter().find(|s| s.kind == kind);
-        let state = status
-            .filter(|s| s.enabled)
-            .map_or(SourceState::Off, |s| s.state.clone());
-        let m = checklist_mark(&state);
-        let detail = if state == SourceState::Off {
-            "waiting".to_owned()
-        } else {
-            state.describe()
-        };
-        let detail_color = match state {
-            SourceState::Error { .. } => color::URGENT,
-            _ if state.needs_action() => color::ACCENT,
-            _ => color::TEXT_MUTED,
+    if declared.is_empty() {
+        col = col.push(
+            column![
+                text(super::settings::NO_SOURCES).size(size::BODY),
+                text("It declares the sources it reads for you; each one shows up here.")
+                    .size(size::SMALL)
+                    .color(color::TEXT_FAINT),
+            ]
+            .spacing(space::XS),
+        );
+    }
+    for d in declared {
+        let (c, detail, detail_color) = match d.status {
+            Status::Ok => (color::OK, "ok".to_owned(), color::TEXT_MUTED),
+            Status::Stale => (color::TEXT_MUTED, "stale".to_owned(), color::TEXT_MUTED),
+            Status::Error => (
+                color::URGENT,
+                d.error.clone().unwrap_or_else(|| "error".to_owned()),
+                color::URGENT,
+            ),
         };
         col = col.push(
             row![
                 container(iced::widget::space())
                     .width(Length::Fixed(layout::DOT))
                     .height(Length::Fixed(layout::DOT))
-                    .style(theme::status_dot(m.color, m.filled)),
-                text(kind.label())
+                    .style(theme::status_dot(c, true)),
+                text(d.label.clone())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
                 super::widgets::fit_owned(detail, size::SMALL, detail_color),
@@ -299,13 +308,13 @@ fn centred<'a>(el: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
 /// `clock` drives the boot reveal.
 pub fn view<'a>(
     state: &'a State,
-    snap: &'a Snapshot,
+    declared: &[Declared],
     clock: &crate::motion::Clock,
 ) -> Element<'a, Message> {
     use super::anim;
     use crate::motion;
     if state.phase == SetupPhase::AgentConnected {
-        return centred(setup_checklist(snap, state.webhook));
+        return centred(setup_checklist(declared, state.webhook));
     }
     let reveal = |i: usize| motion::stagger(clock.boot, i + 2, clock.now);
     let logo = container(text("◆").size(size::BODY).color(color::TEXT_ON_ACCENT))

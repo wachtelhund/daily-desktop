@@ -1,0 +1,9 @@
+{"schema":"v1","source_id":"tracker","mode":"replace","items":[
+  {"id":"T-123","title":"Fix meter rounding in the monthly report","subtitle":"Team board · In review",
+   "url":"https://tracker.example.invalid/t/123","timestamp":"2026-12-08T07:40:00Z",
+   "fields":{"State":"In review","Assignee":"Example Person","Priority":"High","Estimate":"2 days"},
+   "body":"Monthly totals round each meter reading before summing, so large sites drift by up to 0.4 %.\n\nSum first, then round once per report line. The fix is ready for review."},
+  {"id":"T-124","title":"Export the quote as PDF","subtitle":"Team board · Backlog",
+   "url":"https://tracker.example.invalid/t/124","timestamp":"2026-12-07T15:20:00Z",
+   "fields":{"State":"Backlog","Assignee":"Example Person"}}
+ ],"deleted":[]}
