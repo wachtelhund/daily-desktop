@@ -64,8 +64,6 @@ pub mod dur {
     pub const POP: Duration = ms(300);
     /// Waiting-dot breathing period.
     pub const BREATHE: Duration = ms(1600);
-    /// A working card's rarity glow: one calm in-out breath (v0.8.2).
-    pub const GLOW: Duration = ms(2400);
     /// Active-card border flow: one full rotation.
     pub const FLOW: Duration = ms(6000);
     /// Ambient grid drift: one grid cell.
@@ -335,29 +333,6 @@ pub fn breathe(origin: Instant, now: Instant) -> f32 {
     0.5 - 0.5 * (c * std::f32::consts::TAU).cos()
 }
 
-/// The rarity glow strength of an Ongoing card (v0.8.2): 1 at rest; while
-/// its matter is working, a calm low-amplitude breath (eased in and out over
-/// [`dur::GLOW`]); under Reduce motion a static, slightly brighter glow.
-pub fn glow_strength(working: bool, origin: Instant, now: Instant) -> f32 {
-    glow_k(working, reduced(), cycle(origin, dur::GLOW, now))
-}
-
-/// [`glow_strength`] at breath phase `c` (0..1), pure.
-pub fn glow_k(working: bool, reduced: bool, c: f32) -> f32 {
-    if !working {
-        return 1.0;
-    }
-    if reduced {
-        return GLOW_STILL;
-    }
-    1.0 + GLOW_SWING * (0.5 - 0.5 * (c * std::f32::consts::TAU).cos())
-}
-
-/// How much brighter a working card's glow gets at the top of its breath.
-pub const GLOW_SWING: f32 = 0.6;
-/// A working card's glow under Reduce motion (static).
-pub const GLOW_STILL: f32 = 1.3;
-
 /// The frame clock. `now` advances only on frames; animations extend
 /// `until`, and the frame subscription runs while `now < until` or while a
 /// continuous animation is live (`continuous`).
@@ -418,24 +393,6 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// v0.8.2: the rarity glow is still unless the card works; then it
-    /// breathes between 1 and 1 + swing, ending where it began; under Reduce
-    /// motion it is static and slightly brighter.
-    #[test]
-    fn glow_breathes_only_while_working() {
-        for c in [0.0, 0.1, 0.25, 0.5, 0.75, 0.99] {
-            assert_eq!(glow_k(false, false, c), 1.0);
-            assert_eq!(glow_k(false, true, c), 1.0);
-            assert_eq!(glow_k(true, true, c), GLOW_STILL);
-            let k = glow_k(true, false, c);
-            assert!((1.0..=1.0 + GLOW_SWING + 1e-4).contains(&k), "{c}: {k}");
-        }
-        assert!((glow_k(true, false, 0.0) - 1.0).abs() < 1e-4);
-        assert!((glow_k(true, false, 0.5) - (1.0 + GLOW_SWING)).abs() < 1e-4);
-        const { assert!(GLOW_STILL > 1.0 && GLOW_STILL < 1.0 + GLOW_SWING) };
-        assert_eq!(dur::GLOW, Duration::from_millis(2400));
-    }
 
     #[test]
     fn curves_hit_their_ends() {
