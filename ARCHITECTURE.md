@@ -480,8 +480,10 @@ characters (80 bits from `/dev/urandom`); the link holds no webhook URL, secret 
 - **Store** `~/.nod/pairing.json` (0600): SHA-256(per-code salt ‖ code), expiry (15 min), wrong attempts
   (5 burn the code), and after use who paired (agent name, URL host). One code at a time: a new link
   replaces the old. Every change happens under an exclusive lock on `pairing.lock`.
-- **Exchange** (by the agent, on the Mac): `nod agent pair <CODE|link> --url U [--auth hmac|header
-  --header-name N] [--name A] [--secret-stdin]`. Argument errors cost no attempt. hmac without stdin: Nod
+- **Exchange** (by the agent, on the Mac): `nod agent pair --code-stdin --url U [--auth hmac|header
+  --header-name N] [--name A] [--secret-stdin]`; stdin line 1 = the code (or the whole link), line 2 =
+  the secret when `--secret-stdin` is given too (v0.7.1). The 0.7.0 positional `<CODE>` still works but
+  is deprecated and warns on stderr (an argument is visible in the process list). Argument errors cost no attempt. hmac without stdin: Nod
   generates the secret and prints it once (`secret` in the JSON). The connection is saved (Keychain +
   agent.json) inside the locked redeem; the code is consumed only if that worked. Then one signed `ping`;
   the output carries `{ok, http, latency_ms}`. Exit 1 when the code is refused (the JSON says why).

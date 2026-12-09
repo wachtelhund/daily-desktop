@@ -238,9 +238,19 @@ pub enum AgentCmd {
     Disconnect,
     /// Pair with a connection link's code (run by the agent on this Mac). hmac: Nod makes the
     /// secret and prints it once; header mode: the header value comes on stdin.
+    /// Pair with a connection link's code, read from stdin (`--code-stdin`).
+    ///
+    /// stdin: line 1 = the code (or the whole link); with `--secret-stdin` too, line 2 = the
+    /// secret. With only `--secret-stdin` (deprecated positional code), stdin is the secret.
+    #[command(verbatim_doc_comment)]
     Pair {
-        /// The code from the link (`#nod-pair=NODP-…`), or the whole link.
-        code: String,
+        /// Deprecated (0.7.0): the code as an argument is visible in the process list. Use
+        /// --code-stdin.
+        #[arg(conflicts_with = "code_stdin", required_unless_present = "code_stdin")]
+        code: Option<String>,
+        /// Read the code (or the whole link) from stdin, line 1.
+        #[arg(long)]
+        code_stdin: bool,
         /// The agent's webhook URL (https; http only to localhost).
         #[arg(long)]
         url: String,
@@ -252,7 +262,8 @@ pub enum AgentCmd {
         /// The agent's name, shown in the app.
         #[arg(long)]
         name: Option<String>,
-        /// Read the secret from stdin (required for header mode; hmac generates one otherwise).
+        /// Read the secret from stdin (line 2 with --code-stdin; required for header mode;
+        /// hmac generates one otherwise).
         #[arg(long)]
         secret_stdin: bool,
     },
@@ -696,6 +707,7 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
             action:
                 Some(AgentCmd::Pair {
                     code,
+                    code_stdin,
                     url,
                     auth,
                     header_name,
@@ -704,11 +716,20 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
                 }),
         } => {
             let auth = auth_mode(auth, header_name)?;
-            let secret = if secret_stdin {
-                Some(read_secret_stdin()?)
+            if code.is_some() {
+                eprintln!(
+                    "warning: a pairing code on the command line is visible to other processes; \
+                     this form is deprecated, use `nod agent pair --code-stdin` (code on stdin)"
+                );
+            }
+            let stdin = if code_stdin || secret_stdin {
+                read_secret_stdin()?
             } else {
-                None
+                String::new()
             };
+            let (from_stdin, secret) =
+                crate::connect::split_pair_stdin(&stdin, code_stdin, secret_stdin)?;
+            let code = code.or(from_stdin).unwrap_or_default();
             let v = crate::connect::pair(crate::connect::PairArgs {
                 code,
                 url,
