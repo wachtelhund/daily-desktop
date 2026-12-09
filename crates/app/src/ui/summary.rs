@@ -1,0 +1,451 @@
+//! The summary box at the top of every Act / chat view (v0.8.1): what you
+//! are acting on, built locally from data already pushed (no agent call).
+//!
+//! A matter shows its title, status line, state, blocking / waiting on / due
+//! when present, its steps (done ones struck) and source chips. An item shows
+//! its kind, title and one context line. Both show the latest reply or
+//! proposal from the agent when there is one. Expanded while the thread is
+//! empty; collapsed by default once it has content ("Show summary").
+
+use super::fix::{self, Kind, State};
+use super::sources::Ref;
+use super::widgets::{faint, muted};
+use super::{App, Message};
+use crate::theme::{self, color, layout, size, space};
+use iced::widget::{Column, Row, button, column, container, row, text};
+use iced::{Alignment, Element, Length};
+
+/// Longest title in the input placeholder before it is ellipsized.
+pub const PLACEHOLDER_TITLE: usize = 48;
+/// "Latest from your agent": about two lines of the panel.
+pub const LATEST_CHARS: usize = 160;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub text: String,
+    pub done: bool,
+}
+
+/// Everything the box shows, already as display text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Summary {
+    /// "MATTER · WAITING", "MAIL", "EVENT".
+    pub kind: String,
+    pub title: String,
+    /// The matter's status line, or an item's context line (sender, time).
+    pub status: Option<String>,
+    /// "Blocking: …", "Waiting on: …", "Due …" (only those present).
+    pub facts: Vec<String>,
+    pub steps: Vec<Step>,
+    pub sources: Vec<Ref>,
+    /// The latest reply or proposal from the agent, shortened.
+    pub latest: Option<String>,
+}
+
+/// "What should I do about <title>?", the title ellipsized when long.
+pub fn placeholder(title: &str) -> String {
+    let t = title.trim();
+    if t.is_empty() {
+        return "What should I do about this?".into();
+    }
+    format!(
+        "What should I do about {}?",
+        super::widgets::ellipsize(t, PLACEHOLDER_TITLE)
+    )
+}
+
+fn short(s: &str) -> Option<String> {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!s.is_empty()).then(|| super::widgets::ellipsize(&s, LATEST_CHARS).into_owned())
+}
+
+/// What the agent last said or proposed in a live request, if settled.
+fn latest_of(f: &fix::Fix) -> Option<String> {
+    match &f.state {
+        State::Proposal { summary, actions } => short(summary).or_else(|| {
+            actions
+                .first()
+                .and_then(|a| short(&format!("Proposed: {}", a.label)))
+        }),
+        _ => None,
+    }
+}
+
+/// The matter's summary; `None` when it is no longer in the snapshot.
+pub fn for_matter(app: &App, matter_id: &str) -> Option<Summary> {
+    let m = app.snap.matters.iter().find(|m| m.id == matter_id)?;
+    let mut facts = Vec::new();
+    let mut push = |k: &str, v: &Option<String>| {
+        if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            facts.push(format!("{k}: {v}"));
+        }
+    };
+    push("Blocking", &m.blocking);
+    push("Waiting on", &m.waiting_on);
+    if let Some(d) = m.due {
+        facts.push(super::ongoing::due_label(d, app.now));
+    }
+    let steps = (0..m.next_steps.len())
+        .map(|i| Step {
+            text: m.next_steps[i].text.clone(),
+            done: super::ongoing::step_done(app, m, i),
+        })
+        .collect();
+    // Newest first: this session's requests, then the stored thread, then a
+    // proposal the agent pushed on the matter itself.
+    let live = app
+        .fixes
+        .list
+        .iter()
+        .rev()
+        .filter(|f| f.target.kind == Kind::Matter && f.target.id == m.id)
+        .find_map(latest_of);
+    let stored = || {
+        app.chat
+            .as_ref()
+            .filter(|c| c.matter_id == m.id)
+            .and_then(|c| {
+                c.history
+                    .iter()
+                    .rev()
+                    .find(|t| t.role == super::chat::Role::Agent)
+            })
+            .and_then(|t| short(&t.text))
+    };
+    let pushed = || {
+        m.actions
+            .iter()
+            .find(|a| a.status == daily_core::ActionStatus::Proposed)
+            .and_then(|a| short(&format!("Proposed: {}", a.label)))
+    };
+    Some(Summary {
+        kind: format!("MATTER · {}", super::ongoing::state_label(m.state)),
+        title: daily_core::text::decode_entities(&m.title).into_owned(),
+        status: short(&m.status)
+            .map(|_| daily_core::text::decode_entities(m.status.trim()).into_owned()),
+        facts,
+        steps,
+        sources: super::sources::refs_of(&m.sources),
+        latest: live.or_else(stored).or_else(pushed),
+    })
+}
+
+/// An item's summary: kind, title, its context line, and the latest
+/// proposal of an Act on it (index into `App::fixes`).
+pub fn for_item(app: &App, kind: &str, title: &str, sub: &str, fix: Option<usize>) -> Summary {
+    Summary {
+        kind: kind.to_owned(),
+        title: title.to_owned(),
+        status: short(sub),
+        latest: fix.and_then(|i| app.fixes.list.get(i)).and_then(latest_of),
+        ..Default::default()
+    }
+}
+
+/// The box shows expanded: as chosen, else while the thread is empty.
+pub fn expanded(choice: Option<bool>, thread_empty: bool) -> bool {
+    choice.unwrap_or(thread_empty)
+}
+
+fn toggle<'a>(open: bool) -> Element<'a, Message> {
+    button(
+        text(if open { "Hide summary" } else { "Show summary" })
+            .size(size::SMALL)
+            .color(color::TEXT_MUTED),
+    )
+    .padding(0)
+    .style(theme::button_link)
+    .on_press(Message::ToggleSummary)
+    .into()
+}
+
+fn chip<'a>(app: &App, r: &Ref) -> Element<'a, Message> {
+    let mut c = row![].spacing(space::XS).align_y(Alignment::Center);
+    if let Some(d) = super::sources::source_of(app, r) {
+        c = c.push(super::icons::icon(d.icon, color::TEXT_MUTED));
+    }
+    c = c.push(
+        text(super::widgets::ellipsize(&r.label, 40).into_owned())
+            .size(size::SMALL)
+            .color(color::TEXT_MUTED)
+            .wrapping(text::Wrapping::None),
+    );
+    container(c)
+        .padding([space::XXS, space::SM])
+        .style(theme::pill(color::TEXT_MUTED))
+        .into()
+}
+
+/// The box. `collapsible`: the thread has content, so it can fold away.
+pub fn view<'a>(app: &App, s: &Summary, open: bool, collapsible: bool) -> Element<'a, Message> {
+    let head = {
+        let mut r = row![
+            text(s.kind.clone())
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
+                .color(color::TEXT_MUTED)
+                .width(Length::Fill)
+        ]
+        .align_y(Alignment::Center);
+        if collapsible {
+            r = r.push(toggle(open));
+        }
+        r
+    };
+    if !open {
+        let body = row![
+            text(super::widgets::ellipsize(&s.title, 60).into_owned())
+                .size(size::SMALL)
+                .wrapping(text::Wrapping::None)
+                .width(Length::Fill),
+            toggle(false),
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center);
+        return container(body)
+            .padding([space::SM, space::MD])
+            .width(Length::Fill)
+            .style(theme::inset)
+            .into();
+    }
+    let mut c = Column::new().spacing(space::SM).push(head).push(
+        text(s.title.clone())
+            .size(size::BODY)
+            .font(theme::SANS_SEMIBOLD)
+            .wrapping(text::Wrapping::WordOrGlyph),
+    );
+    if let Some(st) = &s.status {
+        c = c.push(
+            muted(st.clone())
+                .size(size::SMALL)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
+    }
+    if !s.facts.is_empty() {
+        c = c.push(faint(s.facts.join(" · ")).size(size::SMALL));
+    }
+    if !s.steps.is_empty() {
+        let mut steps = Column::new().spacing(space::XXS);
+        for st in &s.steps {
+            let tone = if st.done {
+                color::TEXT_FAINT
+            } else {
+                color::TEXT
+            };
+            steps = steps.push(
+                row![
+                    container(if st.done {
+                        text("✓").size(size::SMALL).color(color::TEXT_ON_ACCENT)
+                    } else {
+                        text("")
+                    })
+                    .center_x(Length::Fixed(layout::CHECK))
+                    .center_y(Length::Fixed(layout::CHECK))
+                    .style(theme::checkbox(st.done)),
+                    super::anim::strike(
+                        text(st.text.clone())
+                            .size(size::SMALL)
+                            .color(tone)
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                        if st.done { 1.0 } else { 0.0 },
+                        color::TEXT_FAINT
+                    ),
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Center),
+            );
+        }
+        c = c.push(column![faint("Steps").size(size::SMALL), steps].spacing(space::XS));
+    }
+    if !s.sources.is_empty() {
+        let mut chips = Row::new().spacing(space::XS);
+        for r in &s.sources {
+            chips = chips.push(chip(app, r));
+        }
+        c = c.push(chips.wrap().vertical_spacing(space::XS));
+    }
+    if let Some(l) = &s.latest {
+        c = c.push(
+            column![
+                faint("Latest from your agent").size(size::SMALL),
+                text(l.clone())
+                    .size(size::SMALL)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(space::XXS),
+        );
+    }
+    container(c)
+        .padding(space::MD)
+        .width(Length::Fill)
+        .style(theme::inset)
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_is_contextual_and_short() {
+        assert_eq!(
+            placeholder("Harbor Street grid"),
+            "What should I do about Harbor Street grid?"
+        );
+        let long = placeholder(&"Northwind pilot contract ".repeat(5));
+        assert!(long.ends_with("…?"), "{long}");
+        assert!(long.chars().count() <= "What should I do about ?".len() + PLACEHOLDER_TITLE + 1);
+        assert_eq!(placeholder("  "), "What should I do about this?");
+    }
+
+    use crate::ui::{chat, demo, snap::demo_app};
+    use std::time::Instant;
+
+    fn live(id: &str, kind: Kind, target: &str, state: State) -> fix::Fix {
+        fix::Fix {
+            request_id: id.into(),
+            target: fix::Target {
+                kind,
+                id: target.into(),
+            },
+            title: "t".into(),
+            prompt: Some("Chase the offer".into()),
+            label: "ACT",
+            step_id: None,
+            step_ids: Vec::new(),
+            since: Instant::now(),
+            state,
+        }
+    }
+
+    /// The demo app with a matter's chat open; the matter has no actions.
+    fn with_chat(mi: usize) -> (App, String) {
+        let mut app = demo_app(demo::snapshot());
+        app.snap.matters[mi].actions.clear();
+        let m = &app.snap.matters[mi];
+        let id = m.id.clone();
+        app.chat = Some(chat::Chat::open(id.clone(), m.title.clone()));
+        if let Some(c) = app.chat.as_mut() {
+            c.history.clear();
+        }
+        (app, id)
+    }
+
+    #[test]
+    fn empty_thread_shows_the_full_summary_and_a_contextual_placeholder() {
+        let (app, id) = with_chat(0);
+        let c = app.chat.as_ref().unwrap();
+        assert!(chat::thread_empty(&app, c));
+        assert!(expanded(c.summary_open, chat::thread_empty(&app, c)));
+        let s = for_matter(&app, &id).unwrap();
+        let m = &app.snap.matters[0];
+        assert!(s.kind.starts_with("MATTER · "));
+        assert_eq!(s.title, m.title);
+        assert!(s.status.is_some());
+        assert_eq!(s.steps.len(), m.next_steps.len());
+        assert_eq!(s.sources.len(), m.sources.len());
+        assert_eq!(
+            placeholder(&c.title),
+            format!("What should I do about {}?", m.title)
+        );
+    }
+
+    #[test]
+    fn a_matter_without_steps_has_no_steps_section() {
+        let (mut app, id) = with_chat(0);
+        app.snap.matters[0].next_steps.clear();
+        app.snap.matters[0].blocking = None;
+        app.snap.matters[0].waiting_on = Some("  ".into());
+        app.snap.matters[0].due = None;
+        let s = for_matter(&app, &id).unwrap();
+        assert!(s.steps.is_empty());
+        assert!(
+            s.facts.is_empty(),
+            "blank values add nothing: {:?}",
+            s.facts
+        );
+        // Done steps stay listed, marked done (the user's tick wins).
+        let (mut app, id) = with_chat(0);
+        let sid = app.snap.matters[0].next_steps[0].id.clone();
+        app.step_overrides.insert((id.clone(), sid), true);
+        assert!(for_matter(&app, &id).unwrap().steps[0].done);
+    }
+
+    #[test]
+    fn item_variant_shows_kind_title_context_and_proposal() {
+        let mut app = demo_app(demo::snapshot());
+        let s = for_item(&app, "MAIL", "Invoice 1042", "Example Person · 09:12", None);
+        assert_eq!(
+            (s.kind.as_str(), s.title.as_str()),
+            ("MAIL", "Invoice 1042")
+        );
+        assert_eq!(s.status.as_deref(), Some("Example Person · 09:12"));
+        assert!(s.steps.is_empty() && s.sources.is_empty() && s.latest.is_none());
+        app.fixes.list.push(live(
+            "r1",
+            Kind::Mail,
+            "mail-1",
+            State::Proposal {
+                summary: "Pay it this week; the amount matches the order.".into(),
+                actions: Vec::new(),
+            },
+        ));
+        let s = for_item(&app, "MAIL", "Invoice 1042", "x", Some(0));
+        assert_eq!(
+            s.latest.as_deref(),
+            Some("Pay it this week; the amount matches the order.")
+        );
+    }
+
+    #[test]
+    fn summary_collapses_once_the_thread_has_content_and_toggles() {
+        let (mut app, id) = with_chat(0);
+        app.fixes
+            .list
+            .push(live("r1", Kind::Matter, &id, State::Pending));
+        let c = app.chat.as_ref().unwrap();
+        assert!(!chat::thread_empty(&app, c));
+        assert!(!expanded(c.summary_open, false), "collapsed by default");
+        let _ = app.update(Message::ToggleSummary);
+        assert_eq!(app.chat.as_ref().unwrap().summary_open, Some(true));
+        let _ = app.update(Message::ToggleSummary);
+        assert_eq!(app.chat.as_ref().unwrap().summary_open, Some(false));
+    }
+
+    #[test]
+    fn latest_agent_reply_or_proposal_is_shown() {
+        let (mut app, id) = with_chat(0);
+        assert_eq!(for_matter(&app, &id).unwrap().latest, None);
+        // A stored agent turn.
+        app.chat.as_mut().unwrap().history.push(chat::Turn {
+            role: chat::Role::Agent,
+            text: "I asked the grid operator for a date.".into(),
+            ts: chrono::Utc::now(),
+            request_id: "r0".into(),
+        });
+        assert_eq!(
+            for_matter(&app, &id).unwrap().latest.as_deref(),
+            Some("I asked the grid operator for a date.")
+        );
+        // A live proposal is newer and wins; a long one is shortened.
+        app.fixes.list.push(live(
+            "r1",
+            Kind::Matter,
+            &id,
+            State::Proposal {
+                summary: "word ".repeat(80),
+                actions: Vec::new(),
+            },
+        ));
+        let l = for_matter(&app, &id).unwrap().latest.unwrap();
+        assert!(l.ends_with('…') && l.chars().count() <= LATEST_CHARS);
+    }
+
+    #[test]
+    fn expanded_follows_the_thread_unless_chosen() {
+        assert!(expanded(None, true));
+        assert!(!expanded(None, false));
+        assert!(expanded(Some(true), false));
+        assert!(!expanded(Some(false), true));
+    }
+}
