@@ -526,6 +526,7 @@ pub fn apply_agent(
     let mut warnings = b.warnings;
     let mut rejected: Vec<crate::agent::IngestWarning> = Vec::new();
     let (mut new, mut updated, mut ignored) = (0usize, 0usize, 0usize);
+    let mut memory = crate::memory::Applied::default();
     let mut events = Vec::new();
     let mut ids = Vec::new();
     for u in b.items {
@@ -554,6 +555,13 @@ pub fn apply_agent(
             continue;
         }
         let step_id = u.step_id.clone();
+        let mut u = u;
+        let mem = u.memory.take();
+        for w in std::mem::take(&mut u.memory_warnings) {
+            let m = format!("{id}: {w}");
+            rejected.push(warn(m.clone()));
+            warnings.push(m);
+        }
         let prev: Option<AgentResult> = store
             .agent_result(&id)?
             .and_then(|j| serde_json::from_str(&j).ok());
@@ -576,6 +584,24 @@ pub fn apply_agent(
         }
         crate::agent::apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
         store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
+        // Memory: the result's matter, else the request's (an approve's: its proposal's).
+        if let Some(c) = mem.filter(|c| !c.is_empty()) {
+            let matter = r
+                .matter_id
+                .clone()
+                .or_else(|| crate::agent::origin_matter(store, &sent));
+            match matter {
+                Some(m) => {
+                    let db = crate::memory::open()?;
+                    memory.add(crate::memory::apply_in(&db, &m, &c, now, Some(&id))?);
+                }
+                None => {
+                    let m = format!("{id}: memory_add/memory_remove without a matter; ignored");
+                    rejected.push(warn(m.clone()));
+                    warnings.push(m);
+                }
+            }
+        }
         if was_new {
             new += 1;
         } else {
@@ -660,6 +686,7 @@ pub fn apply_agent(
             "new": new,
             "updated": updated,
             "ignored": ignored,
+            "memory": memory.json(),
             "warnings": warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
             "more_warnings": more,
         }),

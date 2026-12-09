@@ -359,16 +359,21 @@ local `claude -p` path only keeps priority/insight badges.
   step the matter's `updated_at` becomes now. Matters accept `merge` pushes (`deleted` removes).
 - **Sync state**: `agent::sync_state() -> Idle | Running{since} | Done{at} | Failed{at, error}` from the
   store, so the button and the tray survive restarts; no answer within 30 min counts as failed.
-- **Act chat (v0.5.2)**: Act on a matter is a per-matter chat. `crate::thread` keeps the turns in
-  `<NOD_HOME>/threads/<safe matter_id>.json` (dir 0700, files 0600, atomic rename, at most 200 turns;
-  `[A-Za-z0-9._-]` kept, other bytes as `%XX`). Turn `{role: user|agent, text, ts, request_id}`. A user
-  turn is added when a matter act (or do_it) is queued; the agent turn for that `request_id` is upserted from
-  results (summary or error, then `[<action_id> <type>: <status>] <title>` per action, rewritten as statuses
-  move, including optimistic approve/dismiss and approve/dismiss results). Matter `act` bodies carry
-  top-level `matter_id` (= `item.id`) and `thread` (the last <= 20 turns before the message, oldest first,
-  texts cut to 4000 chars + "…"; `[]` first); the new message is only in `prompt`. API:
-  `agent::send_act(matter_id, text)`, `agent::thread(matter_id)`; re-read on `AgentResult` /
-  `AgentRequest`. Texts are never logged. SETUP.md: "Act chat thread (Nod >= 0.5.2)".
+- **Act chat and matter memory (v0.5.2)**: `daily_store::memory::MemoryDb` is a separate SQLite file,
+  `<NOD_HOME or ~/.nod>/memory.sqlite` (dir 0700, file 0600, WAL, own `user_version` migrations), with
+  tables `turns`, `decisions`, `facts` keyed by `matter_id` (memory may exist for a matter not pushed yet);
+  `crate::memory` is the app API. Turn `{role: user|agent, text, ts, request_id}`: a user turn when a matter
+  act (or do_it) is queued; the agent turn for that `request_id` is upserted from results (summary or error,
+  then `[<action_id> <type>: <status>] <title>` per action, rewritten as statuses move); at most 200 per
+  matter. Requests: act/ask/do_it/fix about a matter carry top-level `matter_id` and `memory: {decisions,
+  facts}` (newest 50 each, newest last); act also `thread` (the last <= 20 turns before the message, texts
+  cut to 4000 + "…", `[]` first; the new message only in `prompt`). Results' `memory_add` (upsert by id; new
+  `d-`/`f-<uuid>`; same fact key replaces; identical decision text deduped; ts/source/request_id filled) and
+  `memory_remove` apply to the result's matter, else the request's; bad entries are warnings (also on the
+  request in the tray), never a rejection. `nod ingest memory` (schema 1, merge) and `nod memory show` run
+  in the CLI process. UI API: `agent::{send_act, thread, memory}`, `memory::{add_decision, add_fact,
+  edit_decision, edit_fact, delete, revision}`. Texts are never logged. SETUP.md: "Act chat thread" and
+  "Matter memory".
 - **Sync now (v0.4.1)**: request kind `sync`, body exactly `{schema: "v1", request_id, kind: "sync",
   title: "Syncing everything", scope: "all"}` (`scope` is accepted for `sync` only and must be `"all"`),
   over the same signed webhook and persistent outbox. The agent refreshes everything it feeds Daily

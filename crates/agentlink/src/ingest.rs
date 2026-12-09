@@ -1368,6 +1368,11 @@ struct AgentV1 {
     step_id: Option<String>,
     #[serde(default)]
     error_code: Option<String>,
+    /// Parsed leniently by [`memory_change`]: a bad entry is a warning, not a rejection.
+    #[serde(default)]
+    memory_add: Option<Value>,
+    #[serde(default)]
+    memory_remove: Option<Value>,
 }
 
 /// One action update: fields the agent sent (absent = keep what Nod has).
@@ -1408,6 +1413,10 @@ pub struct AgentUpdate {
     /// The matter step this result completes (Daily ticks it once an action is done/sent).
     pub step_id: Option<String>,
     pub error_code: Option<String>,
+    /// `memory_add` / `memory_remove` (absent = keep everything).
+    pub memory: Option<daily_core::matters::MemoryChange>,
+    /// Memory entries that were skipped or cut (the rest of the result is kept).
+    pub memory_warnings: Vec<String>,
 }
 
 /// A validated `nod ingest agent` payload.
@@ -1504,6 +1513,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     let mut ids = HashSet::new();
     let mut items = Vec::new();
     for (i, raw) in env.items.into_iter().enumerate() {
+        let mut memory_warnings = Vec::new();
         let raw_actions: Vec<Value> = raw
             .pointer("/proposal/actions")
             .and_then(Value::as_array)
@@ -1627,12 +1637,264 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             matter_id: a
                 .matter_id
                 .filter(|m| !m.trim().is_empty() && m.len() <= MAX_ID_LEN),
+            memory: (a.memory_add.is_some() || a.memory_remove.is_some()).then(|| {
+                memory_change(
+                    &p(""),
+                    a.memory_add.as_ref(),
+                    a.memory_remove.as_ref(),
+                    &mut memory_warnings,
+                )
+            }),
+            memory_warnings,
         });
     }
     e.finish()?;
     Ok(AgentBatch {
         items,
         warnings: Vec::new(),
+    })
+}
+
+fn memory_ts(v: Option<&Value>) -> Option<DateTime<Utc>> {
+    v.and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&Utc))
+}
+
+fn memory_source(v: Option<&Value>) -> Option<daily_core::matters::MemorySource> {
+    match v.and_then(Value::as_str) {
+        Some("user") => Some(daily_core::matters::MemorySource::User),
+        Some("agent") => Some(daily_core::matters::MemorySource::Agent),
+        _ => None,
+    }
+}
+
+/// One memory entry: `None` (with a warning) when it can't be used. Unknown fields are ignored.
+fn memory_entry(
+    path: &str,
+    v: &Value,
+    prefix: &str,
+    warnings: &mut Vec<String>,
+) -> Option<(Option<String>, Option<String>, daily_core::matters::FactIn)> {
+    use daily_core::matters::{FactIn, MEMORY_KEY_MAX, MEMORY_TEXT_MAX};
+    let Some(o) = v.as_object() else {
+        warnings.push(format!("{path}: not an object; skipped"));
+        return None;
+    };
+    let text = o
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|t| decode_entities(t).trim().to_owned())
+        .unwrap_or_default();
+    if text.is_empty() {
+        warnings.push(format!("{path}.text: missing or empty; skipped"));
+        return None;
+    }
+    let text = if text.chars().count() > MEMORY_TEXT_MAX {
+        warnings.push(format!(
+            "{path}.text: longer than {MEMORY_TEXT_MAX} characters; cut"
+        ));
+        text.chars().take(MEMORY_TEXT_MAX).collect()
+    } else {
+        text
+    };
+    let id = match o.get("id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.starts_with(prefix) && s.len() <= MAX_ID_LEN => Some(s.clone()),
+        Some(_) => {
+            warnings.push(format!(
+                "{path}.id: must be a string starting with {prefix:?}; skipped"
+            ));
+            return None;
+        }
+    };
+    let key = match o.get("key") {
+        Some(Value::String(k)) if !k.trim().is_empty() => {
+            let k = k.trim();
+            if k.chars().count() > MEMORY_KEY_MAX {
+                warnings.push(format!(
+                    "{path}.key: longer than {MEMORY_KEY_MAX} characters; cut"
+                ));
+            }
+            Some(k.chars().take(MEMORY_KEY_MAX).collect())
+        }
+        _ => None,
+    };
+    let request_id = o
+        .get("request_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_ID_LEN)
+        .map(str::to_owned);
+    Some((
+        id.clone(),
+        key.clone(),
+        FactIn {
+            id,
+            key,
+            text,
+            ts: memory_ts(o.get("ts")),
+            source: memory_source(o.get("source")),
+            request_id,
+        },
+    ))
+}
+
+/// `{"decisions":[...],"facts":[...]}` + a list of ids to remove, parsed leniently: bad
+/// entries are skipped with a warning, the rest is kept.
+pub fn memory_change(
+    path: &str,
+    add: Option<&Value>,
+    remove: Option<&Value>,
+    warnings: &mut Vec<String>,
+) -> daily_core::matters::MemoryChange {
+    use daily_core::matters::{DecisionIn, MemoryChange};
+    let path = path.trim_end_matches('.');
+    let mut out = MemoryChange::default();
+    let list = |v: Option<&Value>, f: &str, warnings: &mut Vec<String>| -> Vec<Value> {
+        match v {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a.clone(),
+            Some(_) => {
+                warnings.push(format!("{path}.{f}: not an array; ignored"));
+                Vec::new()
+            }
+        }
+    };
+    if let Some(add) = add.filter(|v| !v.is_null()) {
+        if add.is_object() {
+            for (k, v) in list(add.get("decisions"), "memory_add.decisions", warnings)
+                .iter()
+                .enumerate()
+            {
+                let q = format!("{path}.memory_add.decisions[{k}]");
+                if let Some((_, _, x)) = memory_entry(&q, v, "d-", warnings) {
+                    out.decisions.push(DecisionIn {
+                        id: x.id,
+                        text: x.text,
+                        ts: x.ts,
+                        source: x.source,
+                        request_id: x.request_id,
+                    });
+                }
+            }
+            for (k, v) in list(add.get("facts"), "memory_add.facts", warnings)
+                .iter()
+                .enumerate()
+            {
+                let q = format!("{path}.memory_add.facts[{k}]");
+                if let Some((_, _, x)) = memory_entry(&q, v, "f-", warnings) {
+                    out.facts.push(x);
+                }
+            }
+        } else {
+            warnings.push(format!("{path}.memory_add: not an object; ignored"));
+        }
+    }
+    for (k, v) in list(remove, "memory_remove", warnings).iter().enumerate() {
+        match v.as_str() {
+            Some(s) if (s.starts_with("d-") || s.starts_with("f-")) && s.len() <= MAX_ID_LEN => {
+                out.remove.push(s.to_owned());
+            }
+            _ => warnings.push(format!(
+                "{path}.memory_remove[{k}]: not a \"d-...\" or \"f-...\" id; skipped"
+            )),
+        }
+    }
+    out
+}
+
+/// One matter of a `nod ingest memory` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryMatter {
+    pub matter_id: String,
+    pub change: daily_core::matters::MemoryChange,
+}
+
+/// A parsed `nod ingest memory` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryBatch {
+    /// The file's top-level `source` (`"agent"` unless `"user"`).
+    pub source: daily_core::matters::MemorySource,
+    pub matters: Vec<MemoryMatter>,
+    pub warnings: Vec<String>,
+}
+
+/// Validate a `nod ingest memory` file: `{"schema":1,"source":"agent","mode":"merge",
+/// "matters":[{"matter_id","decisions","facts","remove"}]}`. The envelope is strict; entries
+/// are lenient (a bad one is a warning).
+pub fn parse_memory(v: &Value) -> Result<MemoryBatch, IngestError> {
+    let mut e = Errs(Vec::new());
+    let Some(o) = v.as_object() else {
+        e.push("$", "expected a JSON object");
+        return Err(IngestError { errors: e.0 });
+    };
+    match o.get("schema") {
+        Some(Value::Number(n)) if n.as_u64() == Some(1) => {}
+        Some(Value::String(s)) if s == SCHEMA || s == "1" => {}
+        Some(_) => e.push("schema", "unsupported version; use 1"),
+        None => e.push("schema", "missing; set \"schema\": 1"),
+    }
+    match o.get("mode").and_then(Value::as_str) {
+        None | Some("merge") => {}
+        Some(_) => e.push("mode", "only \"merge\" is supported"),
+    }
+    let source = match o.get("source") {
+        None | Some(Value::Null) => daily_core::matters::MemorySource::Agent,
+        v => memory_source(v).unwrap_or_else(|| {
+            e.push("source", "must be \"agent\" or \"user\"");
+            daily_core::matters::MemorySource::Agent
+        }),
+    };
+    let mut warnings = Vec::new();
+    let mut matters = Vec::new();
+    match o.get("matters") {
+        Some(Value::Array(a)) => {
+            if a.len() > MAX_ITEMS {
+                e.push("matters", format!("at most {MAX_ITEMS} per file"));
+            }
+            for (i, m) in a.iter().enumerate() {
+                let p = format!("matters[{i}]");
+                let Some(mid) = m
+                    .get("matter_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty() && s.len() <= MAX_ID_LEN)
+                else {
+                    e.push(format!("{p}.matter_id"), "required (the matter's id)");
+                    continue;
+                };
+                let add = serde_json::json!({
+                    "decisions": m.get("decisions").cloned().unwrap_or(Value::Null),
+                    "facts": m.get("facts").cloned().unwrap_or(Value::Null),
+                });
+                let mut change = memory_change(&p, Some(&add), m.get("remove"), &mut warnings);
+                // The file's paths read `matters[i].decisions`, not `memory_add.decisions`.
+                for w in &mut warnings {
+                    *w = w
+                        .replace(".memory_add.", ".")
+                        .replace(".memory_remove", ".remove");
+                }
+                for x in &mut change.decisions {
+                    x.source = x.source.or(Some(source));
+                }
+                for x in &mut change.facts {
+                    x.source = x.source.or(Some(source));
+                }
+                matters.push(MemoryMatter {
+                    matter_id: mid.to_owned(),
+                    change,
+                });
+            }
+        }
+        _ => e.push(
+            "matters",
+            "required: an array of {matter_id, decisions, facts, remove}",
+        ),
+    }
+    e.finish()?;
+    Ok(MemoryBatch {
+        source,
+        matters,
+        warnings,
     })
 }
 
