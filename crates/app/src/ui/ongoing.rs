@@ -104,7 +104,9 @@ pub fn actionable(app: &App, m: &Matter) -> bool {
     if m.state == MatterState::Done {
         return false;
     }
-    m.do_it.is_some()
+    // The user's own matters are on home until they complete them.
+    m.is_personal()
+        || m.do_it.is_some()
         || (0..m.next_steps.len()).any(|i| !step_done(app, m, i))
         || m.actions
             .iter()
@@ -345,7 +347,8 @@ fn step_row<'a>(
     }
     // Matter page: the left box picks steps for the agent ("Do selected");
     // done steps can't be picked. "Done" on the right is the user's own tick.
-    let pick: Element<'a, Message> = if done {
+    // A personal matter's steps are the user's own: nothing to pick for the agent.
+    let pick: Element<'a, Message> = if done || m.is_personal() {
         Space::new().width(layout::CHECK).into()
     } else {
         let on = app.step_select.contains(&(m.id.clone(), s.id.clone()));
@@ -396,7 +399,7 @@ fn step_row<'a>(
 /// above the buttons; once it is done, failed or needs you the buttons are
 /// back and the line says how it went (v0.8.0, v0.8.1).
 fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
-    run_buttons(mi, m, app.matter_run(&m.id).as_ref())
+    run_buttons(mi, m, app.matter_run(&m.id).as_ref(), !app.agent_missing)
 }
 
 /// The run line for `m`, if it has a run to show (full card width, above
@@ -439,7 +442,12 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
     line.into()
 }
 
-fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> Element<'a, Message> {
+fn run_buttons<'a>(
+    mi: u32,
+    m: &'a Matter,
+    run: Option<&super::MatterRun>,
+    agent: bool,
+) -> Element<'a, Message> {
     use super::RunPhase as P;
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(run) = run.filter(|r| r.phase == P::Working) {
@@ -471,6 +479,8 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
         } else {
             b.into()
         });
+    } else if m.is_personal() {
+        r = r.push(super::quick_add::hand_button(mi, agent));
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -551,28 +561,37 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
         .spacing(space::SM)
         .align_y(Alignment::Center);
+    if m.is_personal() {
+        head = head.push(super::quick_add::personal_chip());
+    }
     for t in m.tags.iter().take(2) {
         head = head.push(faint(format!("#{t}")).size(size::SMALL));
     }
     head = head
         .push(Space::new().width(Length::Fill))
         .push(meta_line(app, m));
-    let title: Element<'a, Message> = column![
-        super::widgets::clamp_in(
-            &m.title,
+    let mut title = column![super::widgets::clamp_in(
+        &m.title,
+        size::BODY.get(),
+        theme::SANS_SEMIBOLD.get(),
+        if done {
+            color::TEXT_MUTED.get()
+        } else {
+            color::TEXT.get()
+        },
+        2
+    ),]
+    .spacing(space::XS);
+    // A personal matter may have no notes.
+    if !m.status.trim().is_empty() {
+        title = title.push(clamp(
+            &m.status,
             size::BODY.get(),
-            theme::SANS_SEMIBOLD.get(),
-            if done {
-                color::TEXT_MUTED.get()
-            } else {
-                color::TEXT.get()
-            },
-            2
-        ),
-        clamp(&m.status, size::BODY.get(), color::TEXT_MUTED.get(), 2),
-    ]
-    .spacing(space::XS)
-    .into();
+            color::TEXT_MUTED.get(),
+            2,
+        ));
+    }
+    let title: Element<'a, Message> = title.into();
     // Quest: the quest marker ("!" / "?") left of the title (v0.9.0).
     let title = match super::marker::of(app, m).filter(|_| theme::quest()) {
         Some(mk) => row![super::marker::view(mk), title]
@@ -783,7 +802,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
     Some(super::page::Header {
         title: super::names::ongoing(),
         subtitle: sub.into(),
-        actions: None,
+        actions: Some(super::quick_add::new_button()),
     })
 }
 
@@ -809,6 +828,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn list_view(app: &App) -> Element<'_, Message> {
+    match super::quick_add::undo_bar(app) {
+        Some(bar) => column![bar, list_body(app)].spacing(space::LG).into(),
+        None => list_body(app),
+    }
+}
+
+fn list_body(app: &App) -> Element<'_, Message> {
     if app.derived.ongoing.is_empty() {
         return match when_empty(app) {
             Empty::Loading => skeleton_cards(),
@@ -1151,6 +1177,8 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
                 } else {
                     action(l, Some(Message::DoIt(mi, None)))
                 });
+            } else if m.is_personal() {
+                left.push(super::quick_add::hand_action(mi, !app.agent_missing));
             }
         }
     }
@@ -1159,6 +1187,10 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
         Some(Message::ActFor(super::FixSubject::Matter(mi))),
     ));
     let mut right = Vec::new();
+    if m.is_personal() && !card {
+        right.push(action("Edit", Some(Message::EditMatter(mi))));
+        right.push(action("Delete", Some(Message::DeleteMatter(mi))));
+    }
     if m.state != MatterState::Done {
         right.push(action(
             super::names::resolve(true),
@@ -1176,6 +1208,9 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
         .spacing(space::SM)
         .align_y(Alignment::Center);
+    if m.is_personal() {
+        head = head.push(super::quick_add::personal_chip());
+    }
     for t in &m.tags {
         head = head.push(faint(format!("#{t}")).size(size::SMALL));
     }
@@ -1197,6 +1232,9 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     // Quest: the buttons live in the window's footer bar.
     if !theme::quest() {
         top = top.push(actions(app, mi, m));
+        if m.is_personal() {
+            top = top.push(super::quick_add::manage_row(mi));
+        }
     }
 
     let quest = theme::quest();
@@ -1260,7 +1298,8 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     let open = (0..m.next_steps.len())
         .filter(|&i| !step_done(app, m, i))
         .count();
-    if open > 0 {
+    // Personal: the user ticks their own steps ("Hand to agent" sends them all).
+    if open > 0 && !m.is_personal() {
         let picked = (0..m.next_steps.len())
             .filter(|&i| {
                 !step_done(app, m, i)

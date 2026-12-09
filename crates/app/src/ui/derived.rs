@@ -87,6 +87,8 @@ pub enum Target {
     ReduceMotion,
     /// A matter (index into `snap.matters`): opens it on Ongoing.
     Matter(u32),
+    /// The new personal matter sheet (v0.10.0).
+    NewMatter,
 }
 
 pub struct Entry {
@@ -190,6 +192,13 @@ impl Derived {
             "Sync now".to_owned(),
             "sync every source and ask your agent for fresh matters".to_owned(),
             "r",
+        ));
+        palette.push(Entry::new(
+            Target::NewMatter,
+            Group::Actions,
+            super::quick_add::new_label().to_owned(),
+            "your own, kept on this Mac".to_owned(),
+            "⌘N",
         ));
         palette.push(Entry::new(
             Target::Ai,
@@ -319,6 +328,7 @@ mod tests {
                 | Target::Help
                 | Target::Ai
                 | Target::ReduceMotion
+                | Target::NewMatter
         )));
         assert!(d.search("raw sources").is_empty());
         assert!(d.search("zzzz").is_empty());
