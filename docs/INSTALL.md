@@ -24,22 +24,19 @@ for the built-in updater; you do not need them.)
 
 ## 3. First open
 
-Unless the release says it is notarized, macOS does not know the developer and blocks the
-first open with "Nod cannot be opened because the developer cannot be verified" (or "Apple
-could not verify Nod is free of malware"). Use **one** of these, once:
+Open **Nod** from Applications. Releases from 0.7.1 on are signed with a Developer ID and
+notarized by Apple, so macOS only shows its usual one-time question for apps from the
+internet ("Nod is an app downloaded from the Internet. Are you sure you want to open it?").
+Click **Open**. No other step is needed, and updates install themselves in the background.
 
-- **Right-click → Open.** In Finder, open Applications, right-click (or Control-click)
-  **Nod**, choose **Open**, then **Open** again in the dialog.
-- **System Settings.** Try to open Nod once, then go to **System Settings → Privacy &
-  Security**, scroll to the message about Nod and click **Open Anyway**. Confirm with your
-  password or Touch ID.
-- **Terminal.** Remove the download quarantine flag:
+### If you have an older, unsigned build (0.7.0 or earlier)
 
-  ```sh
-  xattr -dr com.apple.quarantine /Applications/Nod.app
-  ```
-
-After that, Nod opens normally, and updates install themselves in the background.
+macOS blocks the first open of those builds with "Nod cannot be opened because the developer
+cannot be verified". Use **one** of these, once: in Finder, right-click (or Control-click)
+**Nod** in Applications and choose **Open**, then **Open** again; or try to open it, then
+click **Open Anyway** in **System Settings → Privacy & Security**; or run
+`xattr -dr com.apple.quarantine /Applications/Nod.app` in Terminal. Updating to a signed
+release removes the need for this.
 
 ## 4. Connect your agent
 
@@ -47,16 +44,16 @@ On first open Nod shows its onboarding. Nod does nothing on its own: your own ag
 example Claude or Grok Bot) fetches your mail, calendar and other sources and tells Nod what
 is going on, and Nod sends your requests back to it.
 
-1. Name your agent.
-2. Enter your agent's webhook URL (your agent's setup tells you which one), for example
-   `https://example.invalid/hook`.
-3. Choose how Nod signs requests: **HMAC** (Nod can generate the secret; copy it into your
-   agent once) or **Header** (a header name and value your agent gave you).
-4. Click **Test connection**. Your agent should answer and do nothing else.
-5. Click **Done**.
+1. Click **Copy connection link** (onboarding, or later **Settings → Agent**).
+2. Paste the link to your agent in a chat. It reads the setup page the link points to,
+   connects itself and starts syncing. The link is valid for 15 minutes and works once.
+3. Nod shows **Connected: <agent name>** when the agent is paired.
 
-The secret is kept in your macOS Keychain, never in a file. See `docs/agent-protocol.md`
-and the guides under `integrations/` for setting up the agent side.
+The link holds no secret: it is a one-time pairing code. The long-lived secret is created by
+Nod, kept in your macOS Keychain and handed to the agent once on your Mac. See
+`docs/agent-setup.md` (what the agent does, and the security model) and
+`docs/agent-protocol.md`. You can also connect manually in **Settings → Agent** (webhook URL,
+HMAC or header auth, **Test connection**).
 
 ### macOS permissions
 
@@ -64,6 +61,9 @@ Nod asks only for what a source you enable needs: **Notifications** (banners whe
 agent finishes something), and, only if you use the local mail or calendar reader instead
 of your agent, **Calendars** and **Full Disk Access**. Grant them in **System Settings →
 Privacy & Security** when Nod or your agent asks.
+
+Updating from an unsigned build (0.7.0 or earlier) to a signed one changes Nod's signature, so
+macOS asks **once more** for permissions Nod already had. After that, signed updates keep them.
 
 ## Uninstall
 
@@ -78,9 +78,9 @@ Quit Nod, drag `/Applications/Nod.app` to the Trash, and if you want to remove i
 `scripts/release.sh <version>` builds `Nod.app`, the updater zips and `Nod-<version>.dmg`
 (via `scripts/make-dmg.sh`), each with a `.sha256`.
 
-- **Ad-hoc (default).** Without a Developer ID identity the app is ad-hoc signed. It runs on
-  other Macs after the first-open step above. macOS may ask again for permissions after an
-  update, because every ad-hoc build has a new signature.
+- **Ad-hoc (fallback).** Without a Developer ID identity the app is ad-hoc signed. It runs on
+  other Macs only after the older-build first-open step above, and macOS may ask again for
+  permissions after each update, because every ad-hoc build has a new signature.
 - **Developer ID.** If the login keychain has a *Developer ID Application* certificate
   (from an Apple Developer Program membership), `release.sh` uses it automatically, or set
   `NOD_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"`. The app is signed
@@ -95,8 +95,12 @@ Quit Nod, drag `/Applications/Nod.app` to the Trash, and if you want to remove i
   NOD_NOTARY_PROFILE=nod-notary scripts/release.sh <version>
   ```
 
-  `release.sh` then notarizes and staples the app and the dmg. The Apple ID, team id and
-  app-specific password live only in the keychain profile; never put them in the repo,
-  in scripts or in CI logs.
+  `release.sh` then notarizes and staples the app inside the updater zips (the `Nod` and the
+  legacy `Daily` variant, each signed separately because their bundle ids differ) and the
+  dmg, verifies them (`codesign --verify --deep --strict`, `spctl`, `xcrun stapler
+  validate`), and fails the release on any failed step. `NOD_NOTARY_PROFILE` defaults to
+  `nod-notary`. The Apple ID, team id and app-specific password live only in the keychain
+  profile; never put them in the repo, in scripts or in CI logs. See
+  `docs/UPDATING-SIGNED.md` for how installed updaters handle the switch to a signed build.
 
 `scripts/test-make-dmg.sh` checks the dmg layout on a dummy bundle (no build, no identity).
