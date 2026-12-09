@@ -581,6 +581,13 @@ pub fn parse_events(v: &Value) -> Result<EventBatch, IngestError> {
         if end < start {
             e.push(p("end"), "is before start");
         }
+        // An all-day event sent with end == start (an inclusive end date) lasts that day; a
+        // zero-length event falls out of every day's window.
+        let end = if ev.all_day && end <= start {
+            start + chrono::Duration::days(1)
+        } else {
+            end
+        };
         if let Some(u) = &ev.meeting_url
             && !u.starts_with("https://")
         {

@@ -172,6 +172,18 @@ pub const MIGRATIONS: &[&str] = &[
 const KEY_SETUP: &str = "setup_complete";
 const KEY_BRIEF: &str = "brief";
 
+/// The smallest string greater than every string starting with `prefix` (for range scans).
+fn prefix_end(prefix: &str) -> String {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    while let Some(c) = chars.pop() {
+        if let Some(n) = char::from_u32(c as u32 + 1) {
+            chars.push(n);
+            return chars.into_iter().collect();
+        }
+    }
+    char::MAX.to_string()
+}
+
 fn st(e: rusqlite::Error) -> Error {
     Error::Storage(e.to_string())
 }
@@ -539,6 +551,30 @@ impl Store {
             }
         }
         tx.commit().map_err(st)
+    }
+
+    /// Every kv key starting with `prefix` (a range scan on the primary key; no LIKE, so ids
+    /// with `%`, `_` or any other character are matched literally).
+    pub fn kv_keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key FROM kv WHERE key >= ?1 AND key < ?2")
+            .map_err(st)?;
+        let rows = stmt
+            .query_map(params![prefix, prefix_end(prefix)], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(st)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(st)
+    }
+
+    /// Delete every kv key starting with `prefix`; returns how many there were.
+    pub fn delete_kv_prefix(&mut self, prefix: &str) -> Result<usize> {
+        self.conn
+            .prepare_cached("DELETE FROM kv WHERE key >= ?1 AND key < ?2")
+            .map_err(st)?
+            .execute(params![prefix, prefix_end(prefix)])
+            .map_err(st)
     }
 
     /// Delete keys in one transaction; returns how many existed.
@@ -1723,5 +1759,26 @@ mod tests {
             h.join().unwrap().unwrap();
         }
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn kv_prefix_scan_is_literal() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.set_kv_many(&[
+            ("p.a%".into(), "1".into()),
+            ("p.a_b".into(), "2".into()),
+            ("p.".into(), "3".into()),
+            ("p/".into(), "x".into()),
+            ("pa".into(), "x".into()),
+            ("q".into(), "x".into()),
+        ])
+        .unwrap();
+        assert_eq!(
+            s.kv_keys_with_prefix("p.").unwrap(),
+            ["p.", "p.a%", "p.a_b"]
+        );
+        assert_eq!(s.kv_keys_with_prefix("p.a%").unwrap(), ["p.a%"]);
+        assert_eq!(s.delete_kv_prefix("p.").unwrap(), 3);
+        assert_eq!(s.kv_keys_with_prefix("p").unwrap(), ["p/", "pa"]);
     }
 }

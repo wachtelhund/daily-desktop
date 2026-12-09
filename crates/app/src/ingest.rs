@@ -222,6 +222,7 @@ pub fn apply_mail(
         .collect();
     pairs.extend(meta_pairs(store, Collection::Mail, &b.meta)?);
     store.set_kv_many(&pairs)?;
+    providers::prune_bridge_kv(store, Collection::Mail)?;
 
     let total = store.count(Collection::Mail)?;
     let o = Outcome {
@@ -311,6 +312,7 @@ pub fn apply_events(
     store.delete_kv_many(&gone)?;
     let pairs = meta_pairs(store, Collection::Events, &b.meta)?;
     store.set_kv_many(&pairs)?;
+    providers::prune_bridge_kv(store, Collection::Events)?;
 
     let total = store.count(Collection::Events)?;
     let o = Outcome {
@@ -1138,5 +1140,115 @@ mod tests {
         }
         assert_eq!(snap.mail.len(), 1);
         assert_eq!(snap.mail[0].id, "msg-18c2f0a1");
+    }
+
+    fn kv_keys(store: &Store) -> Vec<String> {
+        let mut v = store.kv_keys_with_prefix("bridge.body.").unwrap();
+        v.extend(store.kv_keys_with_prefix("bridge.meta.").unwrap());
+        v.sort();
+        v
+    }
+
+    /// Bug hunt 1: bodies and extra fields of mail that is no longer cached (left by older
+    /// versions or a provider switch) were never pruned. Ids with ':', '@', spaces, '%' and
+    /// '_' must round-trip through the keys.
+    #[test]
+    fn mail_push_prunes_orphan_bridge_kv_with_odd_ids() {
+        let mut store = Store::open_in_memory().unwrap();
+        let ids = ["a:b@example.com", "with space", "100%_x", "<x@y>"];
+        let items: Vec<Value> = ids
+            .iter()
+            .map(|id| mail(id, "2026-12-08T09:00:00Z"))
+            .collect();
+        push(
+            &mut store,
+            SourceKind::Mail,
+            json!({"schema": "v1", "mode": "merge", "items": items}),
+        );
+        // Orphans an older version left behind.
+        store
+            .set_kv_many(&[
+                (providers::body_key("gone:1@example.com"), "old".into()),
+                (providers::meta_key(Collection::Mail, "gone 2"), "{}".into()),
+                (
+                    providers::meta_key(Collection::Events, "cal:ev_2026@x"),
+                    "{}".into(),
+                ),
+            ])
+            .unwrap();
+        // A tombstone for one real id.
+        push(
+            &mut store,
+            SourceKind::Mail,
+            json!({"schema": "v1", "mode": "merge", "items": [], "deleted": ["with space"]}),
+        );
+        let keys = kv_keys(&store);
+        for id in ["a:b@example.com", "100%_x", "<x@y>"] {
+            assert!(keys.contains(&providers::body_key(id)), "{id}: {keys:?}");
+            assert!(
+                keys.contains(&providers::meta_key(Collection::Mail, id)),
+                "{id}"
+            );
+            assert_eq!(
+                store.get_kv(&providers::body_key(id)).unwrap().as_deref(),
+                Some(format!("Body {id}").as_str())
+            );
+        }
+        assert!(!keys.iter().any(|k| k.contains("with space")), "{keys:?}");
+        assert!(!keys.iter().any(|k| k.contains("gone")), "{keys:?}");
+        // Events are pruned by calendar pushes, not mail pushes.
+        assert!(keys.iter().any(|k| k.contains("cal:ev_2026@x")));
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            json!({"schema": "v1", "mode": "merge", "items": []}),
+        );
+        assert!(!kv_keys(&store).iter().any(|k| k.contains("cal:ev_2026@x")));
+    }
+
+    #[test]
+    fn replace_and_tombstones_drop_event_meta() {
+        let mut store = Store::open_in_memory().unwrap();
+        let ev = |id: &str| {
+            json!({"id": id, "calendar": "Work", "title": "T", "start": "2026-12-13T09:00:00Z",
+                   "end": "2026-12-13T10:00:00Z", "attendees_count": 3})
+        };
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            json!({"schema": "v1", "mode": "merge",
+                   "items": [ev("work:e1_20261213T090000Z"), ev("e2@example.com")]}),
+        );
+        assert_eq!(kv_keys(&store).len(), 2);
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            json!({"schema": "v1", "mode": "replace", "items": [ev("e2@example.com")]}),
+        );
+        assert_eq!(
+            kv_keys(&store),
+            [providers::meta_key(Collection::Events, "e2@example.com")]
+        );
+    }
+
+    /// Bug hunt 1: an all-day event pushed with end == start had zero length and fell out
+    /// of the day's window (`ts_end > from`).
+    #[test]
+    fn all_day_event_with_inclusive_end_lasts_the_day() {
+        let mut store = Store::open_in_memory().unwrap();
+        push(
+            &mut store,
+            SourceKind::Calendar,
+            json!({"schema": "v1", "items": [
+                {"id": "d1", "title": "Holiday", "start": "2026-12-24T00:00:00Z",
+                 "end": "2026-12-24T00:00:00Z", "all_day": true}]}),
+        );
+        let day = daily_core::Window {
+            from: "2026-12-24T00:00:00Z".parse().unwrap(),
+            to: "2026-12-25T00:00:00Z".parse().unwrap(),
+        };
+        let v = store.events_between(day, 10).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].end - v[0].start, chrono::Duration::days(1));
     }
 }

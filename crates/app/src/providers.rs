@@ -40,7 +40,43 @@ pub fn body_key(id: &str) -> String {
 }
 
 pub fn meta_key(c: Collection, id: &str) -> String {
-    format!("bridge.meta.{}.{id}", c.as_str())
+    format!("{}{id}", meta_prefix(c))
+}
+
+/// Prefix of every pushed body key.
+pub const BODY_PREFIX: &str = "bridge.body.mail.";
+
+/// Prefix of every extra-fields key of one collection.
+pub fn meta_prefix(c: Collection) -> String {
+    format!("bridge.meta.{}.", c.as_str())
+}
+
+/// The bridge kv prefixes that belong to the items of `c`.
+fn bridge_prefixes(c: Collection) -> Vec<String> {
+    let mut v = vec![meta_prefix(c)];
+    if c == Collection::Mail {
+        v.push(BODY_PREFIX.to_owned());
+    }
+    v
+}
+
+/// Remove pushed bodies and extra fields whose item is no longer in the cache (left behind by
+/// older versions, a provider switch, or items removed another way). Returns how many went.
+pub fn prune_bridge_kv(store: &mut Store, c: Collection) -> Result<usize> {
+    let ids: std::collections::HashSet<String> = store.ids(c)?.into_iter().collect();
+    let mut gone = Vec::new();
+    for prefix in bridge_prefixes(c) {
+        gone.extend(
+            store
+                .kv_keys_with_prefix(&prefix)?
+                .into_iter()
+                .filter(|k| !ids.contains(&k[prefix.len()..])),
+        );
+    }
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    store.delete_kv_many(&gone)
 }
 
 fn stats_key(kind: SourceKind) -> String {
@@ -72,11 +108,24 @@ pub fn set_provider(store: &mut Store, kind: SourceKind, p: ProviderId) -> Resul
     }
     store.set_kv(&provider_key(kind), p.as_str())?;
     store.delete_kv_many(&[stats_key(kind)])?;
-    match kind {
-        SourceKind::Mail => store.replace::<MailItem>(&[])?,
-        SourceKind::Calendar => store.replace::<CalendarEvent>(&[])?,
-        SourceKind::Arc => store.replace::<daily_core::ArcItem>(&[])?,
-        SourceKind::Github | SourceKind::Ai => {}
+    let c = match kind {
+        SourceKind::Mail => {
+            store.replace::<MailItem>(&[])?;
+            Some(Collection::Mail)
+        }
+        SourceKind::Calendar => {
+            store.replace::<CalendarEvent>(&[])?;
+            Some(Collection::Events)
+        }
+        SourceKind::Arc => {
+            store.replace::<daily_core::ArcItem>(&[])?;
+            Some(Collection::Arc)
+        }
+        SourceKind::Github | SourceKind::Ai => None,
+    };
+    // The pushed bodies and extra fields go with the items.
+    for prefix in c.map(bridge_prefixes).unwrap_or_default() {
+        store.delete_kv_prefix(&prefix)?;
     }
     Ok(true)
 }
@@ -507,5 +556,32 @@ mod tests {
         assert_eq!(info["stale"], true);
         assert_eq!(info["items"], 3);
         assert_eq!(info["source"], "gmail");
+    }
+
+    /// Bug hunt 1: switching a source's provider cleared its items but left the pushed bodies
+    /// and extra fields in kv for good.
+    #[test]
+    fn provider_switch_clears_bridge_kv() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.set_kv_many(&[
+            (body_key("m:1@example.com"), "body".into()),
+            (meta_key(Collection::Mail, "m:1@example.com"), "{}".into()),
+            (meta_key(Collection::Events, "e1"), "{}".into()),
+        ])
+        .unwrap();
+        assert!(set_provider(&mut s, SourceKind::Mail, ProviderId::MacosLocal).unwrap());
+        assert!(s.kv_keys_with_prefix(BODY_PREFIX).unwrap().is_empty());
+        assert!(
+            s.kv_keys_with_prefix(&meta_prefix(Collection::Mail))
+                .unwrap()
+                .is_empty()
+        );
+        // Other sources keep theirs.
+        assert_eq!(
+            s.kv_keys_with_prefix(&meta_prefix(Collection::Events))
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
