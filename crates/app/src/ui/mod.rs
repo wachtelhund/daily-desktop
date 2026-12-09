@@ -3340,6 +3340,7 @@ mod tests {
         proposal: Option<daily_core::Proposal>,
     ) -> daily_core::AgentResult {
         daily_core::AgentResult {
+            format: Default::default(),
             request_id: id.into(),
             matter_id: None,
             error_code: None,

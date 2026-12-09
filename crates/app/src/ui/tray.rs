@@ -955,6 +955,7 @@ pub(crate) mod tests {
 
     fn result(id: &str, status: ResultStatus) -> AgentResult {
         AgentResult {
+            format: Default::default(),
             request_id: id.into(),
             matter_id: None,
             error_code: None,

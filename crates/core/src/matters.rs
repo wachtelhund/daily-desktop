@@ -127,6 +127,51 @@ pub struct Matter {
     pub sources: Vec<MatterSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// How much it matters to this user (v0.8.2); missing or unknown = common.
+    #[serde(default, skip_serializing_if = "Rarity::is_common")]
+    pub rarity: Rarity,
+}
+
+/// A matter's rarity (v0.8.2): the card's glow colour. Unknown values read as `common`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Rarity {
+    Rare,
+    Epic,
+    Legendary,
+    /// Routine / FYI (default; also any value Nod does not know).
+    #[default]
+    #[serde(other)]
+    Common,
+}
+
+impl Rarity {
+    pub fn is_common(&self) -> bool {
+        *self == Self::Common
+    }
+
+    /// `"common" | "rare" | "epic" | "legendary"` (case-insensitive); else `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "common" => Some(Self::Common),
+            "rare" => Some(Self::Rare),
+            "epic" => Some(Self::Epic),
+            "legendary" => Some(Self::Legendary),
+            _ => None,
+        }
+    }
+
+    /// The glow colour (sRGB hex): common neutral, rare blue, epic purple, legendary orange.
+    pub fn hex(self) -> &'static str {
+        match self {
+            Self::Common => "#e8e8e8",
+            Self::Rare => "#0070dd",
+            Self::Epic => "#a335ee",
+            Self::Legendary => "#ff8000",
+        }
+    }
 }
 
 /// Done matters stay this long after their last update.
@@ -176,6 +221,12 @@ pub struct Turn {
     /// RFC 3339 UTC.
     pub ts: DateTime<Utc>,
     pub request_id: String,
+    /// How `text` reads (v0.8.2): the agent's result format; the user's own turns are text.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::format::MessageFormat::is_markdown"
+    )]
+    pub format: crate::format::MessageFormat,
 }
 
 /// Who wrote a memory entry.
@@ -427,6 +478,7 @@ mod tests {
 
     fn m(id: &str, prio: u32, hours_ago: i64, state: MatterState) -> Matter {
         Matter {
+            rarity: Rarity::Common,
             id: id.into(),
             title: format!("Matter {id}"),
             status: "ok".into(),

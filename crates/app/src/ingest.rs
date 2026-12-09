@@ -604,6 +604,10 @@ pub fn apply_agent(
             rejected.push(warn(m.clone()));
             warnings.push(m);
         }
+        // Tolerated (v0.8.2): in the output for the agent, never on the Activity row.
+        for n in std::mem::take(&mut u.notes) {
+            warnings.push(format!("{id}: {n}"));
+        }
         let prev: Option<AgentResult> = store
             .agent_result(&id)?
             .and_then(|j| serde_json::from_str(&j).ok());

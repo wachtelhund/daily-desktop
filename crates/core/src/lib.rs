@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub mod fixtures;
+pub mod format;
 pub mod matters;
 pub mod migrate;
 pub mod preferences;
@@ -978,6 +979,9 @@ pub struct AgentResult {
     /// Machine-readable error, e.g. [`PROPOSAL_EXPIRED`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// How summary/draft/proposal text reads (v0.8.2; absent = markdown).
+    #[serde(default, skip_serializing_if = "format::MessageFormat::is_markdown")]
+    pub format: format::MessageFormat,
     pub received_at: DateTime<Utc>,
 }
 
