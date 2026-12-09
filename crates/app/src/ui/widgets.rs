@@ -40,11 +40,11 @@ pub fn mono<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 }
 
 pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(size::SMALL).color(color::TEXT_MUTED)
+    text(s).size(size::HELPER).color(color::TEXT_MUTED)
 }
 
 pub fn faint<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(size::SMALL).color(color::TEXT_FAINT)
+    text(s).size(size::HELPER).color(color::TEXT_FAINT)
 }
 
 /// Small-caps section label ("TODAY IN BRIEF"). Pass the text in capitals.

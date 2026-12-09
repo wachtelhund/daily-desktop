@@ -26,6 +26,7 @@ mod demo;
 mod derived;
 mod first_run;
 mod fix;
+mod font_runs;
 mod fuzzy;
 mod icons;
 mod keys;
