@@ -33,6 +33,7 @@ fn kind_label(k: Kind) -> &'static str {
     }
 }
 
+pub use daily_core::format::MessageFormat;
 pub use daily_core::{ActionStatus, ProposalAction as Action};
 
 fn status_label(s: ActionStatus) -> &'static str {
@@ -246,6 +247,8 @@ pub struct Update {
     pub failed: Option<String>,
     pub summary: Option<String>,
     pub actions: Vec<Action>,
+    /// How the agent's text reads (markdown when absent).
+    pub format: MessageFormat,
 }
 
 impl From<&daily_core::AgentResult> for Update {
@@ -274,6 +277,7 @@ impl From<&daily_core::AgentResult> for Update {
             failed,
             summary,
             actions,
+            format: r.format,
         }
     }
 }
@@ -357,6 +361,8 @@ pub struct Fixes {
     ops: std::collections::HashMap<String, (String, String, bool)>,
     /// Dismiss was pressed on this action: its optional comment ("why not").
     pub dismissing: Option<(Slot, String)>,
+    /// The format of each request's latest result text (absent: markdown).
+    formats: std::collections::HashMap<String, MessageFormat>,
 }
 
 /// Longest dismiss comment.
@@ -765,7 +771,13 @@ impl Fixes {
     }
 
     /// Upsert an agent result (by request id, then action id).
+    /// How request `rid`'s summary text reads.
+    pub fn format_of(&self, rid: &str) -> MessageFormat {
+        self.formats.get(rid).copied().unwrap_or_default()
+    }
+
     pub fn apply(&mut self, mut u: Update) -> bool {
+        self.formats.insert(u.request_id.clone(), u.format);
         for a in &mut u.actions {
             a.normalize();
         }
@@ -1903,6 +1915,7 @@ mod tests {
             panic!("no request")
         };
         assert!(fx.apply(Update {
+            format: Default::default(),
             request_id: request_id.clone(),
             working: false,
             failed: None,
@@ -1987,6 +2000,7 @@ mod tests {
         let mut done = act("a1", ActionStatus::Done);
         done.link = Some("https://example.invalid/pr/1".into());
         fx.apply(Update {
+            format: Default::default(),
             request_id: rid,
             working: false,
             failed: None,
@@ -2011,6 +2025,7 @@ mod tests {
     fn unknown_request_is_ignored_and_failure_allows_retry() {
         let mut fx = Fixes::default();
         assert!(!fx.apply(Update {
+            format: Default::default(),
             request_id: "nope".into(),
             working: false,
             failed: None,
@@ -2022,6 +2037,7 @@ mod tests {
             panic!()
         };
         fx.apply(Update {
+            format: Default::default(),
             request_id,
             working: false,
             failed: Some("timeout".into()),
@@ -2050,6 +2066,7 @@ mod tests {
             panic!()
         };
         fx.apply(Update {
+            format: Default::default(),
             request_id: request_id.clone(),
             working: false,
             failed: None,
@@ -2123,6 +2140,7 @@ mod tests {
             panic!("no request")
         };
         fx.apply(Update {
+            format: Default::default(),
             request_id: request_id.clone(),
             working: false,
             failed: None,

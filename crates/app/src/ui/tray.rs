@@ -147,6 +147,8 @@ pub struct Tray {
     pub expanded: Option<usize>,
     /// Rows the user dismissed (request ids): never shown again.
     pub dismissed: std::collections::HashSet<String>,
+    /// How each request's summary text reads (absent: markdown).
+    pub formats: std::collections::HashMap<String, daily_core::format::MessageFormat>,
     /// Keyboard focus (Up/Down, Enter opens, Delete dismisses).
     pub focus: Option<usize>,
     /// The row under the pointer (reveals its "Dismiss").
@@ -422,6 +424,7 @@ impl Tray {
 
     /// The agent's result (or a later push of it).
     pub fn on_result(&mut self, r: &AgentResult) {
+        self.formats.insert(r.request_id.clone(), r.format);
         let Some(e) = self.find(&r.request_id) else {
             return;
         };
@@ -770,19 +773,26 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     }
     let expanded = app.tray.expanded == Some(i);
     if let Some(s) = &e.summary {
-        let s = if expanded || s.chars().count() <= 140 {
-            s.clone()
+        // The agent's text is markdown unless the result says otherwise:
+        // formatted when expanded, a one-line excerpt otherwise.
+        let fmt = app
+            .tray
+            .formats
+            .get(&e.request_id)
+            .copied()
+            .unwrap_or_default();
+        let blocks = super::rich::parse(s, fmt);
+        let body: Element<'_, Message> = if expanded {
+            super::rich::view(&blocks, size::SMALL, color::TEXT_MUTED)
         } else {
-            s.chars().take(139).collect::<String>() + "…"
+            text(super::rich::plain(&super::rich::excerpt(&blocks, 140)))
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into()
         };
         col = col.push(
-            container(
-                text(s)
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
+            container(body).padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
         );
     }
     if let Some(w) = &e.warning {

@@ -187,11 +187,9 @@ fn agent<'a>(name: &str, when: String, body: Element<'a, Message>) -> Element<'a
         .into()
 }
 
-fn plain<'a>(t: &'a str) -> Element<'a, Message> {
-    text(t)
-        .size(size::BODY)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .into()
+/// An agent message in its format (per result / turn; markdown by default).
+fn formatted<'a>(t: &str, format: super::rich::Format) -> Element<'a, Message> {
+    super::rich::render(t, format, size::BODY, color::TEXT)
 }
 
 /// The agent's side of a live request: working line, proposal or failure.
@@ -222,7 +220,7 @@ fn answer<'a>(app: &'a App, fi: usize) -> Element<'a, Message> {
         State::Proposal { summary, actions } => {
             let mut c = Column::new().spacing(space::SM);
             if !summary.is_empty() {
-                c = c.push(plain(summary));
+                c = c.push(formatted(summary, fixes.format_of(&f.request_id)));
             }
             for (ai, a) in actions.iter().enumerate() {
                 c = c.push(fix::action_card(
@@ -381,7 +379,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
                     let when = clock(t.ts.with_timezone(&Local));
                     match t.role {
                         Role::User => user(t.text.clone(), when),
-                        Role::Agent => agent(name, when, plain(&t.text)),
+                        Role::Agent => agent(name, when, formatted(&t.text, t.format)),
                     }
                 }
                 Entry::Live(fi) => {
