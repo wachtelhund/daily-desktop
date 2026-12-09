@@ -412,6 +412,23 @@ pub fn matter() -> daily_core::matters::Matter {
     }
 }
 
+/// The first four Ongoing cards (in shown order) get one rarity each:
+/// common, rare, epic, legendary.
+fn rarity_four(a: &mut App) {
+    use daily_core::matters::Rarity as R;
+    a.rebuild();
+    let shown = super::ongoing::split(a).0;
+    for (n, r) in [R::Common, R::Rare, R::Epic, R::Legendary]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(&mi) = shown.get(n) {
+            a.snap.matters[mi as usize].rarity = r;
+        }
+    }
+    a.rebuild();
+}
+
 /// The app with a fix for PR 0 at `stage` (None = still pending).
 /// A fix whose proposed reply dd-link's dedupe guard blocked (you sent the
 /// latest mail in the thread): "Already replied", dimmed, no Approve & send.
@@ -571,6 +588,31 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                     }
                 }
                 a.rebuild();
+            }),
+        ),
+        (
+            "ongoing-rarity",
+            "v0.8.2: one card per rarity: common, rare, epic, legendary (soft static glow)",
+            with(demo_app(demo::snapshot()), rarity_four),
+        ),
+        (
+            "ongoing-rarity-working",
+            "v0.8.2: the legendary card works (Do it for me): its glow at the top of its calm breath",
+            with(demo_app(demo::snapshot()), |a| {
+                rarity_four(a);
+                let mi = a
+                    .snap
+                    .matters
+                    .iter()
+                    .position(|m| m.rarity == daily_core::matters::Rarity::Legendary)
+                    .unwrap_or(0);
+                let _ = a.update(Message::DoIt(mi as u32, None));
+                a.close_modal();
+                // Halfway through the breath: the brightest it gets.
+                let at = a.clock.now - crate::motion::dur::GLOW / 2;
+                for e in &mut a.tray.list {
+                    e.since = at;
+                }
             }),
         ),
         (

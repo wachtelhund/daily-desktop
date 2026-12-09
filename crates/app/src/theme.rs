@@ -88,6 +88,14 @@ pub mod color {
 
     /// Dimmed backdrop behind modal sheets (palette, AI sheet, help).
     pub const BACKDROP: Color = alpha(BG, 0.78);
+
+    /// Matter rarity (v0.8.2), WoW style. Only as the soft glow under an
+    /// Ongoing card ([`super::card_glow`]), never as text or fills.
+    /// Same values as `daily_core::matters::Rarity::hex` (a test checks).
+    pub const RARITY_COMMON: Color = hex(0xe8e8e8);
+    pub const RARITY_RARE: Color = hex(0x0070dd);
+    pub const RARITY_EPIC: Color = hex(0xa335ee);
+    pub const RARITY_LEGENDARY: Color = hex(0xff8000);
 }
 
 /// Fixed layout metrics (virtualised lists and the week grid rely on them).
@@ -1100,8 +1108,90 @@ pub fn focus_ring(_: &Theme) -> container::Style {
     }
 }
 
+/// The glow colour of a matter's rarity (v0.8.2).
+pub fn rarity_color(r: daily_core::matters::Rarity) -> Color {
+    use daily_core::matters::Rarity as R;
+    match r {
+        R::Common => color::RARITY_COMMON,
+        R::Rare => color::RARITY_RARE,
+        R::Epic => color::RARITY_EPIC,
+        R::Legendary => color::RARITY_LEGENDARY,
+    }
+}
+
+/// How far the rarity glow spreads (soft, not an edge).
+pub const GLOW_BLUR: f32 = 28.0;
+
+/// The soft glow beneath and around an Ongoing card of rarity `r`
+/// (v0.8.2, the one shadow calm allows): low alpha, blurred, static. `k`
+/// is its strength, 1 at rest; a working card breathes it a little.
+pub fn rarity_glow(r: daily_core::matters::Rarity, k: f32) -> Shadow {
+    use daily_core::matters::Rarity as R;
+    let a = match r {
+        R::Common => 0.05,
+        R::Rare => 0.22,
+        R::Epic => 0.25,
+        R::Legendary => 0.28,
+    };
+    Shadow {
+        color: alpha(rarity_color(r), (a * k).clamp(0.0, 0.45)),
+        offset: iced::Vector::new(0.0, 6.0),
+        blur_radius: GLOW_BLUR,
+    }
+}
+
+/// Card style `base` with the rarity glow under it (no hover change: the
+/// card's hover is its 1px edge, see ui/press.rs).
+pub fn card_glow(
+    base: fn(&Theme) -> container::Style,
+    r: daily_core::matters::Rarity,
+    k: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    move |t| container::Style {
+        shadow: rarity_glow(r, k),
+        ..base(t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// v0.8.2: rarity colours as specified; the glow is faint for common,
+    /// rises with rarity, stays low-alpha even at the top of a breath, and
+    /// is blurred (soft), not an edge.
+    #[test]
+    fn rarity_glow_colours_and_strength() {
+        use daily_core::matters::Rarity as R;
+        assert_eq!(rarity_color(R::Rare), hex(0x0070dd));
+        assert_eq!(rarity_color(R::Epic), hex(0xa335ee));
+        assert_eq!(rarity_color(R::Legendary), hex(0xff8000));
+        assert_eq!(rarity_color(R::Common), hex(0xe8e8e8));
+        // One source of truth with core's Rarity::hex.
+        for r in [R::Common, R::Rare, R::Epic, R::Legendary] {
+            let h = u32::from_str_radix(r.hex().trim_start_matches('#'), 16).unwrap();
+            assert_eq!(rarity_color(r), hex(h), "{r:?}");
+        }
+        let a = |r, k| rarity_glow(r, k).color.a;
+        assert!(a(R::Common, 1.0) <= 0.06);
+        assert!(a(R::Common, 1.0) < a(R::Rare, 1.0));
+        assert!(a(R::Rare, 1.0) < a(R::Epic, 1.0));
+        assert!(a(R::Epic, 1.0) < a(R::Legendary, 1.0));
+        const { assert!(GLOW_BLUR >= 20.0) };
+        for r in [R::Common, R::Rare, R::Epic, R::Legendary] {
+            let g = rarity_glow(r, 1.0 + crate::motion::GLOW_SWING);
+            assert!(g.color.a <= 0.45);
+            let rgb = |c: Color| (c.r, c.g, c.b);
+            assert_eq!(rgb(g.color), rgb(rarity_color(r)));
+            // The card style keeps its fill and border; only the glow is added.
+            let s = card_glow(card, r, 1.0)(&Theme::Dark);
+            assert_eq!(
+                (s.background, s.border),
+                (card(&Theme::Dark).background, card(&Theme::Dark).border)
+            );
+            assert_eq!(s.shadow, rarity_glow(r, 1.0));
+        }
+    }
+
     use super::*;
 
     fn lum(c: Color) -> f32 {
