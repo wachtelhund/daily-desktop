@@ -106,13 +106,20 @@ impl MemoryDb {
             std::fs::create_dir_all(d)?;
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
         }
-        let conn = Connection::open(path).map_err(st)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(st)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(st)?;
-        let mut db = Self { conn };
-        db.migrate()?;
+        // Opened by the app and `nod` commands at once on a clean install: see migrate_conn.
+        let db = crate::open_retrying(|| {
+            let conn = Connection::open(path).map_err(st)?;
+            conn.busy_timeout(std::time::Duration::from_secs(10))
+                .map_err(st)?;
+            conn.pragma_update(None, "journal_mode", "WAL")
+                .map_err(st)?;
+            let mut db = Self { conn };
+            db.migrate()?;
+            db.conn
+                .busy_timeout(std::time::Duration::from_secs(5))
+                .map_err(st)?;
+            Ok(db)
+        })?;
         for suffix in ["", "-wal", "-shm"] {
             let p = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
             if p.exists() {
@@ -123,18 +130,7 @@ impl MemoryDb {
     }
 
     fn migrate(&mut self) -> Result<()> {
-        let v: i64 = self
-            .conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(st)?;
-        for (i, m) in MIGRATIONS.iter().enumerate().skip(v.max(0) as usize) {
-            let tx = self.conn.transaction().map_err(st)?;
-            tx.execute_batch(m).map_err(st)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)
-                .map_err(st)?;
-            tx.commit().map_err(st)?;
-        }
-        Ok(())
+        crate::migrate_conn(&mut self.conn, MIGRATIONS)
     }
 
     fn bump(&self) -> Result<()> {
