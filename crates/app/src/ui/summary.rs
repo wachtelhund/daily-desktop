@@ -38,7 +38,8 @@ pub struct Summary {
     pub facts: Vec<String>,
     pub steps: Vec<Step>,
     pub sources: Vec<Ref>,
-    /// The latest reply or proposal from the agent, shortened.
+    /// The latest reply or proposal from the agent, as written (markdown by
+    /// default; shown as a short formatted excerpt).
     pub latest: Option<String>,
 }
 
@@ -54,6 +55,12 @@ pub fn placeholder(title: &str) -> String {
     )
 }
 
+/// The agent's own text, kept as written (it is formatted when shown).
+fn raw(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
 fn short(s: &str) -> Option<String> {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     (!s.is_empty()).then(|| super::widgets::ellipsize(&s, LATEST_CHARS).into_owned())
@@ -62,7 +69,7 @@ fn short(s: &str) -> Option<String> {
 /// What the agent last said or proposed in a live request, if settled.
 fn latest_of(f: &fix::Fix) -> Option<String> {
     match &f.state {
-        State::Proposal { summary, actions } => short(summary).or_else(|| {
+        State::Proposal { summary, actions } => raw(summary).or_else(|| {
             actions
                 .first()
                 .and_then(|a| short(&format!("Proposed: {}", a.label)))
@@ -110,7 +117,7 @@ pub fn for_matter(app: &App, matter_id: &str) -> Option<Summary> {
                     .rev()
                     .find(|t| t.role == super::chat::Role::Agent)
             })
-            .and_then(|t| short(&t.text))
+            .and_then(|t| raw(&t.text))
     };
     let pushed = || {
         m.actions
@@ -268,9 +275,14 @@ pub fn view<'a>(app: &App, s: &Summary, open: bool, collapsible: bool) -> Elemen
         c = c.push(
             column![
                 faint("Latest from your agent").size(size::SMALL),
-                text(l.clone())
-                    .size(size::SMALL)
-                    .wrapping(text::Wrapping::WordOrGlyph),
+                super::rich::view(
+                    &super::rich::excerpt(
+                        &super::rich::parse(l, super::rich::Format::default()),
+                        LATEST_CHARS
+                    ),
+                    size::SMALL,
+                    color::TEXT
+                ),
             ]
             .spacing(space::XXS),
         );
@@ -438,7 +450,12 @@ mod tests {
             },
         ));
         let l = for_matter(&app, &id).unwrap().latest.unwrap();
-        assert!(l.ends_with('…') && l.chars().count() <= LATEST_CHARS);
+        assert_eq!(l, "word ".repeat(80).trim());
+        let shown = super::super::rich::plain(&super::super::rich::excerpt(
+            &super::super::rich::parse(&l, super::super::rich::Format::Markdown),
+            LATEST_CHARS,
+        ));
+        assert!(shown.ends_with('…') && shown.chars().count() <= LATEST_CHARS);
     }
 
     #[test]

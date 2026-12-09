@@ -178,6 +178,42 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_app(0),
         ),
         (
+            "chat-formatted",
+            "Act chat: a markdown reply (list, bold, link, code, small table)",
+            with(chat_app(0), |a| {
+                use super::chat::{Role, Turn};
+                let at = |m: i64| {
+                    (demo::now() - chrono::Duration::minutes(m)).with_timezone(&chrono::Utc)
+                };
+                let Some(c) = a.chat.as_mut() else {
+                    return;
+                };
+                c.history = vec![
+                    Turn {
+                        role: Role::User,
+                        text: "Where do we stand on the grid connection?".into(),
+                        ts: at(6),
+                        request_id: "req-fmt".into(),
+                    },
+                    Turn {
+                        role: Role::Agent,
+                        text: "**Short version:** the application is accepted; one document is missing.\n\n\
+                               ### What is left\n\
+                               1. Send the revised single-line diagram (`rev C`)\n\
+                               2. Confirm the capacity with the depot owner\n   \
+                               - *Lena Ortiz* prefers a call before Thursday\n\
+                               3. Book the transformer survey\n\n\
+                               | Item | Owner | Due |\n|---|---|---|\n\
+                               | Diagram | You | Fri 11 Dec |\n| Capacity | Lena Ortiz | Thu 10 Dec |\n\n\
+                               Details are in the [operator portal](https://grid.example.invalid/applications/1182)."
+                            .into(),
+                        ts: at(5),
+                        request_id: "req-fmt".into(),
+                    },
+                ];
+            }),
+        ),
+        (
             "act-chat-memory",
             "Act chat: Decisions & facts, one fact in edit mode",
             with(chat_app(1), |a| {

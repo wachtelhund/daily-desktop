@@ -770,19 +770,20 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     }
     let expanded = app.tray.expanded == Some(i);
     if let Some(s) = &e.summary {
-        let s = if expanded || s.chars().count() <= 140 {
-            s.clone()
+        // The agent's text is markdown unless the result says otherwise:
+        // formatted when expanded, a one-line excerpt otherwise.
+        let blocks = super::rich::parse(s, super::rich::Format::default());
+        let body: Element<'_, Message> = if expanded {
+            super::rich::view(&blocks, size::SMALL, color::TEXT_MUTED)
         } else {
-            s.chars().take(139).collect::<String>() + "…"
+            text(super::rich::plain(&super::rich::excerpt(&blocks, 140)))
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into()
         };
         col = col.push(
-            container(
-                text(s)
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            )
-            .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
+            container(body).padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
         );
     }
     if let Some(w) = &e.warning {

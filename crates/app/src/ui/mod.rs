@@ -31,6 +31,7 @@ mod pages;
 mod pair;
 mod palette;
 mod press;
+mod rich;
 mod settings;
 mod shell;
 mod shift;
