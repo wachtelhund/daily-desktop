@@ -370,7 +370,7 @@ pub fn connect_hint<'a>() -> Element<'a, Message> {
     )
     .padding(space::LG)
     .width(Length::Fill)
-    .style(theme::update_pill(color::URGENT, false))
+    .style(theme::update_pill(color::URGENT.get(), false))
     .into()
 }
 
@@ -394,12 +394,12 @@ fn tag_kind(tag: &str) -> ActionKind {
 
 fn kind_label(k: ActionKind) -> (&'static str, Color) {
     match k {
-        ActionKind::Reply => ("Reply", color::ACCENT),
-        ActionKind::Schedule => ("Schedule", color::ACCENT),
-        ActionKind::Review => ("Review", color::ACCENT),
-        ActionKind::FollowUp => ("Follow up", color::URGENT),
-        ActionKind::Read => ("Read", color::ACCENT),
-        ActionKind::Other => ("Next step", color::TEXT_MUTED),
+        ActionKind::Reply => ("Reply", color::ACCENT.get()),
+        ActionKind::Schedule => ("Schedule", color::ACCENT.get()),
+        ActionKind::Review => ("Review", color::ACCENT.get()),
+        ActionKind::FollowUp => ("Follow up", color::URGENT.get()),
+        ActionKind::Read => ("Read", color::ACCENT.get()),
+        ActionKind::Other => ("Next step", color::TEXT_MUTED.get()),
     }
 }
 
@@ -597,7 +597,7 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                 container(iced::widget::space())
                     .width(Length::Fixed(theme::layout::DOT))
                     .height(Length::Fixed(theme::layout::DOT))
-                    .style(theme::status_dot(color::ACCENT, true)),
+                    .style(theme::status_dot(color::ACCENT.get(), true)),
                 text("Reading your context…")
                     .size(size::SMALL)
                     .color(color::ACCENT),
@@ -625,7 +625,7 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                     container(iced::widget::space())
                         .width(Length::Fixed(theme::layout::DOT))
                         .height(Length::Fixed(theme::layout::DOT))
-                        .style(theme::status_dot(color::ACCENT, true)),
+                        .style(theme::status_dot(color::ACCENT.get(), true)),
                 );
             }
             let mut text_row = row![text(&s.stream).size(size::BODY)];

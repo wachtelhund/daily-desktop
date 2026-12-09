@@ -27,7 +27,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into(),
         None => body,
     };
-    let content = super::anim::slide(content, app.view_progress(), color::BG);
+    let content = super::anim::slide(content, app.view_progress(), color::BG.get());
     row![
         sidebar(app),
         divider_v(),
@@ -41,7 +41,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
     let mut r = row![
         column![
-            text(h.title).size(size::PAGE).font(theme::SANS_BOLD),
+            text(h.title)
+                .size(size::PAGE)
+                .font(theme::HEADING)
+                .color(theme::color::HEADING),
             muted(h.subtitle).size(size::BODY),
         ]
         .spacing(space::XS)
@@ -79,7 +82,7 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
         container(Space::new())
             .width(Length::Fixed(layout::ACCENT_BAR_W))
             .height(Length::Fixed(layout::ACCENT_BAR_H))
-            .style(theme::accent_bar(color::ACCENT))
+            .style(theme::accent_bar(color::ACCENT.get()))
             .into()
     } else {
         Space::new()
@@ -119,6 +122,11 @@ pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
 }
 
 fn sidebar(app: &App) -> Element<'_, Message> {
+    // Quest: the sidebar is the stone frame (light text on stone).
+    theme::on_stone(|| sidebar_body(app))
+}
+
+fn sidebar_body(app: &App) -> Element<'_, Message> {
     let mut nav = Column::new().spacing(space::XXS);
     for p in Page::NAV {
         nav = nav.push(nav_item(app, p));
@@ -180,24 +188,24 @@ fn sync_indicator(app: &App) -> Element<'_, Message> {
         .filter(|d| d.status == Status::Error)
         .count();
     let (c, msg): (iced::Color, String) = if syncing {
-        (color::ACCENT, "Syncing".to_owned())
+        (color::ACCENT.get(), "Syncing".to_owned())
     } else if errors > 0 {
         (
-            color::URGENT,
+            color::URGENT.get(),
             format!("{errors} source error{}", plural(errors)),
         )
     } else if declared.is_empty() {
-        (color::TEXT_FAINT, "No sources yet".to_owned())
+        (color::TEXT_FAINT.get(), "No sources yet".to_owned())
     } else if let Some(t) = declared.iter().filter_map(|d| d.synced_at).max() {
         (
-            color::OK,
+            color::OK.get(),
             format!(
                 "Synced {}",
                 derived::ago(t.with_timezone(&chrono::Local), app.now)
             ),
         )
     } else {
-        (color::TEXT_FAINT, "Not synced yet".to_owned())
+        (color::TEXT_FAINT.get(), "Not synced yet".to_owned())
     };
     let mut r = row![dot(c), mono(msg).size(size::SMALL).color(color::TEXT_MUTED)]
         .spacing(space::SM)

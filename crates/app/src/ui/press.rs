@@ -182,7 +182,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Hover<'_> {
                 border: Border {
                     color: Color {
                         a: h,
-                        ..color::BORDER_HOVER
+                        ..color::BORDER_HOVER.get()
                     },
                     width: stroke::HAIRLINE,
                     radius: self.radius.into(),

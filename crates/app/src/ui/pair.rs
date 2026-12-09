@@ -227,11 +227,11 @@ pub fn view<'a>(p: &'a Pair, lead: bool) -> Element<'a, Message> {
                 .size(size::SMALL)
                 .into()
         }
-        State::Starting => small("Creating a link…".into(), color::TEXT_MUTED),
+        State::Starting => small("Creating a link…".into(), color::TEXT_MUTED.get()),
         State::Waiting { .. } => column![
             small(
                 "Link copied. Valid 15 minutes, one use.".into(),
-                color::TEXT
+                color::TEXT.get()
             ),
             row![
                 text("Waiting for your agent…")
@@ -264,8 +264,11 @@ pub fn view<'a>(p: &'a Pair, lead: bool) -> Element<'a, Message> {
             }
             r.into()
         }
-        State::Expired => small("Link expired. Copy a new one.".into(), color::TEXT_MUTED),
-        State::Failed(e) => small(e.clone(), color::URGENT),
+        State::Expired => small(
+            "Link expired. Copy a new one.".into(),
+            color::TEXT_MUTED.get(),
+        ),
+        State::Failed(e) => small(e.clone(), color::URGENT.get()),
     };
     column![row![button].width(Length::Fill), lines]
         .spacing(space::SM)

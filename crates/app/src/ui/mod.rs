@@ -11,10 +11,13 @@ mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;
+mod appearance;
 mod aura;
 mod behavior;
 mod bench;
 mod chat;
+#[cfg(test)]
+mod classic_baseline;
 mod connect;
 #[cfg(test)]
 mod demo;
@@ -38,6 +41,8 @@ mod shell;
 mod shift;
 #[cfg(test)]
 mod snap;
+#[cfg(test)]
+mod snap_theme;
 #[cfg(test)]
 mod snap_ui3;
 mod sources;
@@ -336,8 +341,10 @@ pub struct App {
     read_local: HashMap<String, (bool, Instant)>,
     /// Evidence open on Ongoing: (matter id, source index).
     evidence: Option<(String, usize)>,
-    /// Settings > General or Behavior.
+    /// Settings > General, Behavior or Appearance.
     settings_tab: settings::Tab,
+    /// Settings > Appearance: the look (Classic by default), applied live.
+    look: theme::Kind,
     /// Settings > Behavior: the preferences sent with every request.
     behavior: behavior::State,
 
@@ -390,6 +397,8 @@ pub enum Message {
     /// Show the whole "Latest from your agent" text / back to the excerpt.
     ToggleLatest,
     SettingsTab(settings::Tab),
+    /// Settings > Appearance: switch the look (applies at once, persisted).
+    SetLook(theme::Kind),
     /// "Sync now" (top bar, palette, `r`).
     SyncNow,
     /// One second passed while "Sync now" counts down (redraw only).
@@ -481,9 +490,12 @@ pub fn run() -> iced::Result {
     }
     let mut app = iced::application(boot, update, view)
         .title(daily_core::APP_NAME)
-        .theme(|_: &App| theme::theme())
+        .theme(|a: &App| {
+            theme::set_kind(a.look);
+            theme::theme()
+        })
         .subscription(subscription)
-        .default_font(theme::SANS)
+        .default_font(theme::DEFAULT_FONT)
         .window_size((1280.0, 820.0))
         // MSAA only affects canvas/mesh widgets (none used); skipping it saves a pipeline at startup.
         .antialiasing(false);
@@ -576,6 +588,7 @@ impl App {
             read_local: HashMap::new(),
             evidence: None,
             settings_tab: settings::Tab::General,
+            look: crate::appearance::load(),
             behavior: behavior::State::default(),
             fixes: fix::Fixes::default(),
             agent_name: None,
@@ -2626,6 +2639,13 @@ impl App {
             Message::Connect(m) => return self.connect_msg(m),
             Message::Behavior(m) => return self.behavior.update(m),
             Message::SettingsTab(t) => self.settings_tab = t,
+            Message::SetLook(k) => {
+                self.look = k;
+                theme::set_kind(k);
+                if crate::appearance::save(k).is_err() {
+                    self.notice = Some("Couldn't save the appearance; it applies until you quit.");
+                }
+            }
             Message::ToggleSummary => self.toggle_summary(),
             Message::ToggleLatest => {
                 if let Some(c) = self.chat.as_mut() {
@@ -3025,6 +3045,8 @@ fn clock_stream() -> impl iced::futures::Stream<Item = Message> {
 // ---------------------------------------------------------------------------
 
 fn view(app: &App) -> Element<'_, Message> {
+    // The look every token reads while this frame is built and drawn.
+    theme::set_kind(app.look);
     if !app.drawn {
         startup::mark("view");
     }
@@ -3064,7 +3086,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
                 let out = anim::slide_from(
                     sheet,
                     (1.0 - p).clamp(0.0, 1.0),
-                    theme::color::BG,
+                    theme::color::BG.get(),
                     motion::dist::PANEL,
                 );
                 return stack![
@@ -3085,7 +3107,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
                 palette::view(app),
                 motion::Tween::new(app.modal_since, motion::dur::PANEL, motion::ease::out_cubic)
                     .at(app.clock.now),
-                theme::color::BG_RAISED,
+                theme::color::BG_RAISED.get(),
             ),
             true,
         ),
@@ -3095,7 +3117,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             anim::slide_from(
                 ai_sheet::view(app, s),
                 app.panel_progress(app.modal_since),
-                theme::color::BG,
+                theme::color::BG.get(),
                 motion::dist::PANEL,
             ),
             false,
@@ -3104,7 +3126,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             anim::slide_from(
                 tray::panel(app),
                 app.panel_progress(app.modal_since),
-                theme::color::BG,
+                theme::color::BG.get(),
                 motion::dist::PANEL,
             ),
             false,
