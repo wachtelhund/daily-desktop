@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: integrations/claude/install.sh fills the @...@ values. No secrets here:
+     the bridge reads the webhook secret from the Keychain item Nod stores. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.wachtelhund.nod.claude-bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@PYTHON@</string>
+    <string>@BRIDGE@</string>
+    <string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>CLAUDE_BIN</key>
+    <string>@CLAUDE_BIN@</string>
+    <key>NOD_BIN</key>
+    <string>@NOD_BIN@</string>
+    <key>NOD_BRIDGE_PORT</key>
+    <string>@PORT@</string>
+    <key>NOD_BRIDGE_READ_TOOLS</key>
+    <string>@READ_TOOLS@</string>
+    <key>NOD_BRIDGE_WRITE_TOOLS</key>
+    <string>@WRITE_TOOLS@</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/nod-claude-bridge.log</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/nod-claude-bridge.log</string>
+</dict>
+</plist>

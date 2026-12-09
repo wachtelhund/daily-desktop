@@ -9,6 +9,9 @@ echo "== cargo clippy (-D warnings)"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "== cargo test"
 cargo test --workspace
+echo "== Claude bridge tests (fake claude/nod, no API calls)"
+PYTHONDONTWRITEBYTECODE=1 python3 integrations/claude/bridge/test_bridge.py 2>/dev/null \
+  || PYTHONDONTWRITEBYTECODE=1 python3 integrations/claude/bridge/test_bridge.py
 echo "== English-only check"
 scripts/check-english.sh
 echo "== Calm check (no hover shadow / transform, no gradients)"
