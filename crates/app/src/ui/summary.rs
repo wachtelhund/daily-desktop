@@ -430,6 +430,7 @@ mod tests {
         assert_eq!(for_matter(&app, &id).unwrap().latest, None);
         // A stored agent turn.
         app.chat.as_mut().unwrap().history.push(chat::Turn {
+            format: Default::default(),
             role: chat::Role::Agent,
             text: "I asked the grid operator for a date.".into(),
             ts: chrono::Utc::now(),

@@ -494,6 +494,7 @@ mod tests {
         fixes.list.push(fix("r3", "m-a", "DO IT FOR ME"));
         fixes.list.push(fix("r4", "m-a", "FIX"));
         let turn = |rid: &str, role| Turn {
+            format: Default::default(),
             role,
             text: "t".into(),
             ts: Utc::now(),

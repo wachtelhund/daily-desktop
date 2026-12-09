@@ -83,6 +83,7 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
         ActionKind::Other => "other",
     };
     let r = daily_core::AgentResult {
+        format: Default::default(),
         request_id: rid,
         kind: daily_core::AgentKind::Ask,
         status: daily_core::ResultStatus::Ok,
@@ -229,6 +230,7 @@ fn push_result(
     link: Option<&str>,
 ) {
     let r = daily_core::AgentResult {
+        format: Default::default(),
         request_id: request_id.into(),
         matter_id: None,
         error_code: None,
@@ -299,6 +301,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             .unwrap_or_default();
         a.fixes.apply(fix_update(&rid, false, 0));
         let mut r = daily_core::AgentResult {
+            format: Default::default(),
             request_id: rid,
             matter_id: None,
             error_code: None,
@@ -332,6 +335,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
             .map(|e| e.request_id.clone())
             .unwrap_or_default();
         let mut f = daily_core::AgentResult {
+            format: Default::default(),
             request_id: fid,
             matter_id: None,
             error_code: None,
@@ -376,6 +380,7 @@ pub fn matter() -> daily_core::matters::Matter {
         do_it,
     };
     Matter {
+        rarity: Default::default(),
         id: "m-harbor-grid".into(),
         title: "Harbor Street battery: grid connection".into(),
         status: "Waiting on the grid operator to confirm the meter swap date".into(),
@@ -441,6 +446,7 @@ pub fn expired_app(tray: bool) -> App {
         .map(|e| e.request_id.clone())
         .unwrap_or_default();
     let r = daily_core::AgentResult {
+        format: Default::default(),
         request_id: approve_id,
         matter_id: None,
         error_code: None,
@@ -596,6 +602,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                     None,
                 );
                 let mut f = daily_core::AgentResult {
+                    format: Default::default(),
                     request_id: ids[2].clone(),
                     matter_id: None,
                     error_code: None,

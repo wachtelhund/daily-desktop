@@ -785,12 +785,14 @@ fn chat_app(stage: u8) -> App {
     };
     c.history = vec![
         Turn {
+            format: Default::default(),
             role: Role::User,
             text: "Where are we with Westbrook Grid?".into(),
             ts: at(52),
             request_id: "req-demo-1".into(),
         },
         Turn {
+            format: Default::default(),
             role: Role::Agent,
             text: "They accepted the application on 2 December. The only open point: they want \
                    the single-line diagram redrawn with the new 1.2 MW inverter. Nothing else is \
@@ -1061,6 +1063,7 @@ fn chat_dismiss_app(done: bool) -> App {
         let ts = (demo::now() - chrono::Duration::minutes(1)).with_timezone(&chrono::Utc);
         if let Some(c) = a.chat.as_mut() {
             c.history.push(super::chat::Turn {
+                format: Default::default(),
                 role: super::chat::Role::User,
                 text: "Dismissed \"Ask Westbrook Grid for the account and portal details\": Already called them"
                     .into(),
