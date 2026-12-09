@@ -138,8 +138,6 @@ pub mod layout {
     pub const EMPTY_W: f32 = 460.0;
     /// First-run logo tile.
     pub const HERO_LOGO: f32 = 64.0;
-    /// Boot scanline thickness.
-    pub const SCANLINE: f32 = 2.0;
     /// Dot ring: resting gap and burst growth.
     pub const RING_MIN: f32 = 3.0;
     pub const RING_GROW: f32 = 7.0;
@@ -394,14 +392,6 @@ pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The boot scanline: a thin cyan line (no glow).
-pub fn scanline(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::CYAN)),
-        shadow: Shadow::default(),
-        ..Default::default()
-    }
-}
-
 /// Decaying hairline ring around a streamed-in item; `a` 0..1.
 pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -1231,14 +1221,6 @@ pub fn activity_badge(_: &Theme) -> container::Style {
         border: none(radius::PILL),
         text_color: Some(color::TEXT_ON_ACCENT),
         ..Default::default()
-    }
-}
-
-/// The soft glow under a hovered card.
-pub fn hover_glow() -> Color {
-    Color {
-        a: 0.28,
-        ..color::MAGENTA
     }
 }
 
