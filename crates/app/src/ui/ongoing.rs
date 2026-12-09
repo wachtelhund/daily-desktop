@@ -507,6 +507,7 @@ fn ghost_width(label: &str) -> f32 {
 }
 
 /// "Mark resolved" when it fits `width`, else "Resolve" (never wraps).
+/// Quest: "Complete".
 pub fn resolve_label(width: f32) -> &'static str {
     super::names::resolve(width >= ghost_width("Mark resolved"))
 }
@@ -547,25 +548,31 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     head = head
         .push(Space::new().width(Length::Fill))
         .push(meta_line(app, m));
-    let mut c = column![
-        head,
-        column![
-            super::widgets::clamp_in(
-                &m.title,
-                size::BODY,
-                theme::SANS_SEMIBOLD.get(),
-                if done {
-                    color::TEXT_MUTED.get()
-                } else {
-                    color::TEXT.get()
-                },
-                2
-            ),
-            clamp(&m.status, size::BODY, color::TEXT_MUTED.get(), 2),
-        ]
-        .spacing(space::XS),
+    let title: Element<'a, Message> = column![
+        super::widgets::clamp_in(
+            &m.title,
+            size::BODY,
+            theme::SANS_SEMIBOLD.get(),
+            if done {
+                color::TEXT_MUTED.get()
+            } else {
+                color::TEXT.get()
+            },
+            2
+        ),
+        clamp(&m.status, size::BODY, color::TEXT_MUTED.get(), 2),
     ]
-    .spacing(space::MD);
+    .spacing(space::XS)
+    .into();
+    // Quest: the quest marker ("!" / "?") left of the title (v0.9.0).
+    let title = match super::marker::of(app, m).filter(|_| theme::quest()) {
+        Some(mk) => row![super::marker::view(mk), title]
+            .spacing(space::SM)
+            .align_y(Alignment::Start)
+            .into(),
+        None => title,
+    };
+    let mut c = column![head, title].spacing(space::MD);
     if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
         c = c.push(p);
     }
@@ -719,10 +726,14 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
     }
     if let Some(mi) = app.open_matter() {
         let m = &app.snap.matters[mi as usize];
-        let back = button(text("← Ongoing").size(size::SMALL).color(color::ACCENT))
-            .padding([space::XS, space::MD])
-            .style(theme::chip(false))
-            .on_press(Message::CloseMatter);
+        let back = button(
+            text(format!("← {}", super::names::ongoing()))
+                .size(size::SMALL)
+                .color(color::ACCENT),
+        )
+        .padding([space::XS, space::MD])
+        .style(theme::chip(false))
+        .on_press(Message::CloseMatter);
         return Some(super::page::Header {
             title: m.title.as_str(),
             subtitle: m.status.as_str().into(),
@@ -743,7 +754,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
         sub.push_str(&format!(" · {needs} blocked"));
     }
     Some(super::page::Header {
-        title: "Ongoing",
+        title: super::names::ongoing(),
         subtitle: sub.into(),
         actions: None,
     })

@@ -1481,6 +1481,13 @@ mod tests {
             }
             assert_eq!(s.shadow, Shadow::default());
         }
+        // Quest: the name on a dark stone plate (white reads on parchment).
+        set_kind(Kind::Quest);
+        let s = rarity_badge(R::Common)(&Theme::Dark);
+        let white = rarity_color(R::Common);
+        set_kind(Kind::Classic);
+        assert_eq!(s.background, Some(Background::Color(quest::STONE)));
+        assert_eq!(s.text_color, Some(white));
     }
 
     use super::*;

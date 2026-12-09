@@ -618,6 +618,62 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "quest-markers",
+            "v0.9.0: every quest marker (Quest look): yellow ! needs you, yellow ? to approve, grey ? working, grey ! waiting on others",
+            with(demo_app(demo::snapshot()), |a| {
+                use daily_core::matters::MatterState as S;
+                a.rebuild();
+                let shown = super::ongoing::split(a).0;
+                let [w, p, g, b] = [shown[0], shown[1], shown[2], shown[3]].map(|i| i as usize);
+                // Grey "!": waiting on others.
+                a.snap.matters[g].state = S::Waiting;
+                // Yellow "!": blocked on the user.
+                a.snap.matters[b].state = S::Blocked;
+                // Waiting cards keep their places for the sheet.
+                for (n, i) in [w, p, g, b].into_iter().enumerate() {
+                    a.snap.matters[i].priority = n as u32;
+                }
+                // Grey "?": the agent is working.
+                let _ = a.update(Message::DoIt(w as u32, None));
+                a.close_modal();
+                // Yellow "?": proposed actions to approve.
+                let _ = a.update(Message::DoIt(p as u32, None));
+                a.close_modal();
+                let rid = a
+                    .fixes
+                    .list
+                    .last()
+                    .map(|f| f.request_id.clone())
+                    .unwrap_or_default();
+                let u = fix_update(&rid, false, 0);
+                let r = daily_core::AgentResult {
+                    request_id: rid,
+                    matter_id: None,
+                    error_code: None,
+                    kind: daily_core::AgentKind::DoIt,
+                    status: daily_core::ResultStatus::NeedsYou,
+                    summary: None,
+                    draft: None,
+                    error: None,
+                    link: None,
+                    actions: vec![],
+                    proposal: Some(daily_core::Proposal {
+                        proposed_at: None,
+                        summary: u.summary.unwrap_or_default(),
+                        actions: u.actions,
+                    }),
+                    item: None,
+                    received_at: chrono::Utc::now(),
+                    format: Default::default(),
+                };
+                let _ = a.update(Message::Bus(Bus::Sync(daily_core::SyncEvent::AgentResult(
+                    r,
+                ))));
+                a.rebuild();
+                super::snap::draw_once(a);
+            }),
+        ),
+        (
             "matter-detail-rarity",
             "v0.8.3: the full-page matter view with its rarity badge next to the state",
             with(demo_app(demo::snapshot()), |a| {
