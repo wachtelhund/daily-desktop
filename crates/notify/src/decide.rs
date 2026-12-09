@@ -9,9 +9,10 @@
 //!   same state twice is announced once).
 //! - A request that shows up already finished after the first look is
 //!   announced (it finished between two looks).
-//! - Nothing is shown while notifications are off or Daily is the active
-//!   app (the activity tray is on screen then); those transitions are still
-//!   recorded so they are not shown later.
+//! - Nothing is shown while notifications are off, Daily is the active
+//!   app (the activity tray is on screen then) or it is quiet hours
+//!   ([`crate::quiet`]); those transitions are still recorded so they are not
+//!   shown later (no burst of banners at 07:00). The badge is not affected.
 //! - More than [`MAX_PER_LOOK`] at once become one summary banner.
 
 use std::collections::HashMap;
@@ -77,6 +78,8 @@ pub struct Policy {
     pub enabled: bool,
     /// Daily is the frontmost app: the tray already shows it.
     pub app_active: bool,
+    /// Inside the user's quiet hours: no banner, no sound (badge still updates).
+    pub quiet: bool,
 }
 
 #[derive(Debug, Default)]
@@ -155,7 +158,7 @@ impl Notifier {
             self.seen
                 .retain(|id, _| entries.iter().any(|e| &e.request_id == id));
         }
-        if !policy.enabled || policy.app_active || fresh.is_empty() {
+        if !policy.enabled || policy.app_active || policy.quiet || fresh.is_empty() {
             return Vec::new();
         }
         let notes: Vec<Note> = fresh.iter().map(|e| note(e, agent)).collect();
@@ -190,6 +193,7 @@ mod tests {
     const ON: Policy = Policy {
         enabled: true,
         app_active: false,
+        quiet: false,
     };
 
     fn e(id: &str, state: State) -> Entry {
@@ -260,7 +264,7 @@ mod tests {
         n.observe(&[e("a", State::Running)], ON, "A");
         let off = Policy {
             enabled: false,
-            app_active: false,
+            ..ON
         };
         assert!(n.observe(&[e("a", State::Done)], off, "A").is_empty());
         // Turning it back on does not replay what happened while off.
@@ -268,13 +272,28 @@ mod tests {
 
         n.observe(&[e("b", State::Running)], ON, "A");
         let active = Policy {
-            enabled: true,
             app_active: true,
+            ..ON
         };
         assert!(
             n.observe(&[e("b", State::NeedsYou)], active, "A")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn quiet_hours_show_nothing_and_do_not_replay_later() {
+        let quiet = Policy { quiet: true, ..ON };
+        let mut n = Notifier::new();
+        n.observe(&[e("a", State::Running), e("b", State::Running)], ON, "A");
+        let v = [e("a", State::Done), e("b", State::NeedsYou)];
+        assert!(n.observe(&v, quiet, "A").is_empty());
+        // The window ends: what finished during it is not announced now.
+        assert!(n.observe(&v, ON, "A").is_empty());
+        // A new transition after the window is announced as usual.
+        let got = n.observe(&[e("a", State::Done), e("b", State::Done)], ON, "A");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].title, "Done: Request b");
     }
 
     #[test]

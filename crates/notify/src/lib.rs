@@ -1,6 +1,7 @@
 //! Desktop notifications and the dock badge for the user's agent requests.
 //!
 //! - [`decide`]: when to show a banner and what the badge says (pure, tested).
+//! - [`quiet`]: quiet hours from Settings > Behavior (pure, tested).
 //! - [`Backend`]: where they go. [`System`] uses macOS `UNUserNotificationCenter`
 //!   (banners, only inside a bundled `Daily.app`) and the dock tile (badge, any
 //!   build); [`Quiet`] does nothing and is used in tests, snapshots, fixture
@@ -13,8 +14,10 @@
 pub mod decide;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod quiet;
 
 pub use decide::{Entry, Note, Notifier, Policy, State, badge_count, badge_label};
+pub use quiet::{Clock, QuietHours};
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
