@@ -1,6 +1,6 @@
 ---
 name: nod
-description: Work as the user's agent for Nod, the local macOS daily-overview app. Use it to sync the user's mail, calendar and other sources into Nod (`nod ingest ...` or the nod MCP tools), to keep Nod's "matters" up to date, and to answer requests Nod sends (ask, fix, act, do_it, draft_reply, approve, dismiss, mark_read, mark_unread, sync, ping).
+description: Work as the user's agent for Nod, the local macOS daily-overview app. Use it to declare the user's sources and sync mail, calendar and any other source (issue trackers, CI, docs, chat) into Nod (`nod ingest ...` or the nod MCP tools), to keep Nod's "matters" up to date, and to answer requests Nod sends (ask, fix, act, do_it, draft_reply, approve, dismiss, mark_read, mark_unread, sync, ping).
 ---
 
 # Nod agent
@@ -16,8 +16,8 @@ summary.
 ## Talking to Nod
 
 Prefer the nod MCP tools when they are available (`claude mcp add --scope user nod -- nod mcp`):
-`mcp__nod__ingest_mail`, `mcp__nod__ingest_calendar`, `mcp__nod__ingest_arc`,
-`mcp__nod__ingest_matters`, `mcp__nod__status`. Each takes the JSON payload below as its
+`mcp__nod__ingest_sources`, `mcp__nod__ingest_items`, `mcp__nod__ingest_mail`,
+`mcp__nod__ingest_calendar`, `mcp__nod__ingest_matters`, `mcp__nod__status`. Each takes the JSON payload below as its
 arguments. Otherwise use the CLI with the payload on stdin:
 
 ```sh
@@ -26,15 +26,34 @@ nod ingest mail - <<'JSON'
 JSON
 ```
 
-Feeds: `mail`, `calendar`, `arc` (projects), `matters`, `memory`, `agent` (results). Every
+Feeds: `sources`, `items`, `mail`, `calendar`, `matters`, `memory`, `agent` (results); `arc`
+is a legacy projects feed. Every
 payload has `"schema":"v1"`. Unknown fields are rejected, so a typo fails loudly: read the
 error (it names the path, e.g. `items[3].date`), fix it and push again. Upserts are
 idempotent by `id`, so pushing the same item twice is safe. Nod answers with counts only.
 
 ## Sync (periodic, and on a `sync` request)
 
-1. **Mail.** Fetch the inbox of the last 3 days (more on the first run, at most 500).
-   Push with `mode: "merge"`:
+Nod has no built-in source list (Nod >= 0.6.0): **you declare which sources exist**, and
+Settings and matter chips show only those. Use only sources the user really has tools for;
+never invent one. Source ids are stable, `[a-z0-9._-]{1,40}`.
+
+1. **Declare sources** (first run, and whenever the set changes) with `mode: "replace"`; a
+   source you leave out disappears from Nod:
+   ```json
+   {"schema":"v1","source":"agent","mode":"replace","sources":[
+     {"id":"mail","label":"Mail","kind":"mail","icon":"mail","status":"ok"},
+     {"id":"calendar","label":"Calendar","kind":"calendar","icon":"calendar","status":"ok"},
+     {"id":"tracker","label":"Issue tracker","kind":"issues","icon":"ticket","status":"ok",
+      "url":"https://tracker.example.invalid/team"}],"deleted":[]}
+   ```
+   `label` <= 40; `kind` free (<= 40; only `mail` and `calendar` get special views);
+   `icon` one of `mail|calendar|code|ticket|folder|doc|chat|people|bolt|dot`; `status`
+   `ok|error|stale`; optional `item_count`, `synced_at` (RFC 3339), `error` (<= 300, with
+   `status:"error"`), `url` (https). Declare mail and calendar too: their ingests below feed
+   the sources with ids `mail` and `calendar`.
+2. **Mail** (source `mail`). Fetch the inbox of the last 3 days (more on the first run, at
+   most 500). Push with `nod ingest mail`, `mode: "merge"`:
    `{"id","thread_id","from":{"name","email"},"to":[{"email"}],"subject","snippet"(<=300),
    "body_text"(plain text, optional),"date"(RFC 3339),"unread","starred","labels",
    "needs_reply"}`.
@@ -42,22 +61,41 @@ idempotent by `id`, so pushing the same item twice is safe. Nod answers with cou
    `needs_reply` only when a real person waits for the user's answer; newsletters,
    notifications and threads where the user wrote last are `false`. Put removed or archived
    ids in `deleted`.
-2. **Calendar.** Fetch from yesterday to 14 days ahead and push with `mode: "replace"` and
-   `"window":{"from":..., "to":...}` (Nod then drops events in that window you did not send):
+3. **Calendar** (source `calendar`). Fetch from yesterday to 14 days ahead and push with
+   `nod ingest calendar`, `mode: "replace"` and `"window":{"from":..., "to":...}` (Nod then
+   drops events in that window you did not send):
    `{"id","calendar","title","start","end","all_day","location","attendees_count",
    "meeting_url","response"}` where `response` is `accepted|tentative|declined|needs_action|
    organizer`. All-day events use `YYYY-MM-DD` dates.
-3. **Matters.** Matters are Nod's home: things where the user has something to decide or do.
-   Derive them from what you read (and from projects, issues or chats you can see). Push the
-   whole set with `mode: "replace"`:
+4. **Every other source** (pull requests, tickets, builds, documents, chat threads): push
+   the items that matter now as generic evidence with `nod ingest items`:
+   ```json
+   {"schema":"v1","source_id":"tracker","mode":"merge","items":[
+     {"id":"T-123","title":"Fix meter rounding","subtitle":"Team Grid · In review",
+      "url":"https://tracker.example.invalid/T-123","timestamp":"2026-12-09T07:40:00Z",
+      "fields":{"State":"In review","Assignee":"Example Person"},"body":"Short plain text"}],
+    "deleted":[]}
+   ```
+   `source_id` must be declared. `id` <= 200 (unique per source), `title` <= 300,
+   `subtitle` <= 300, `url` https, `timestamp` RFC 3339, `fields` a flat string map
+   (<= 20 entries, values <= 500), `body` plain text <= 20000. `mode: "replace"` replaces
+   all items of that source. Keep it to what is relevant (open, recent, involving the
+   user), not the whole system.
+5. **Matters.** Matters are Nod's home: things where the user has something to decide or do.
+   Derive them from what you read. Push the whole set with `mode: "replace"`:
    `{"id"(stable),"title"(<=200),"status"(one line, <=300),"state":"active|waiting|blocked|done",
    "priority"(1 = most important),"phase"?,"progress"?(0..1),"blocking"?,"waiting_on"?,
    "next_steps":[{"id","text","done","do_it"?}](<=20),"do_it"?:{"label","preview"},
-   "due"?,"updated_at","sources":[{"type":"mail|thread|pr|issue|arc|event|discord|doc|other",
-   "ref","label","url"?}],"tags"?}`.
+   "due"?,"updated_at","sources":[{"source_id","id","label"?}],"tags"?}`.
+   Each `sources` entry points at evidence you pushed: `{"source_id":"mail","id":"<message
+   id>"}`, `{"source_id":"calendar","id":"<event id>"}`, `{"source_id":"tracker","id":"T-123"}`.
    Summarize; never copy mail bodies into matters. Pure FYI is not a matter. Keep ids stable
    across runs. Steps the user ticked in Nod (listed in the sync prompt) stay ticked.
-4. Report counts only (e.g. "mail 42, calendar 17, matters 6"), never content.
+6. **Source status.** Item pushes update each source's count and sync time. When a source
+   could not be read (expired login, missing permission), push it again with
+   `nod ingest sources`, `mode: "merge"`, `status:"error"` and a short `error`; a source
+   you could not refresh this time but expect back is `stale`.
+7. Report counts only (e.g. "mail 42, calendar 17, tracker 5, matters 6"), never content.
 
 ## Requests from Nod
 
@@ -81,8 +119,8 @@ only in `prompt`).
 | `sync` | `scope:"all"` | Run the sync above. | (the bridge answers) |
 | `step_done` / `step_undone` | `matter:{id,step_id}` | Bookkeeping: reflect in the next matters push. | none |
 
-Item ids: mail = the provider's message id, event = the event id you pushed, pr/issue =
-`owner/repo#number`, matter = the matter id.
+Item ids: mail = the provider's message id, event = the event id you pushed, other
+evidence = the item `id` you pushed for its source, matter = the matter id.
 
 ### Result
 
