@@ -91,16 +91,25 @@ pub fn agent_text(r: &AgentResult) -> String {
             lines.push(s.to_owned());
         }
     }
+    let html = r.format == daily_core::format::MessageFormat::Html;
     for a in r.proposal.iter().flat_map(|p| &p.actions) {
-        lines.push(format!(
+        let line = format!(
             "[{} {}: {}] {}",
             a.action_id,
             wire_str(&a.kind),
             wire_str(&a.status),
             a.title
-        ));
+        );
+        // In an HTML turn the action lines are text: escaped, one per line.
+        lines.push(if html {
+            line.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        } else {
+            line
+        });
     }
-    lines.join("\n")
+    lines.join(if html { "<br>\n" } else { "\n" })
 }
 
 /// Upsert the agent turn for `r` (by `request_id`). No text yet (still running, nothing said)
@@ -110,7 +119,14 @@ pub fn upsert_agent(matter_id: &str, r: &AgentResult) -> Result<bool> {
     if text.is_empty() {
         return Ok(false);
     }
-    open()?.upsert_agent_turn(matter_id, &r.request_id, &text, r.received_at, MAX_TURNS)
+    open()?.upsert_agent_turn(
+        matter_id,
+        &r.request_id,
+        &text,
+        r.format,
+        r.received_at,
+        MAX_TURNS,
+    )
 }
 
 /// Cut to [`TURN_TEXT_MAX`] characters, with "…" when cut.

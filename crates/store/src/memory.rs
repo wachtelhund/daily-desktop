@@ -5,6 +5,7 @@
 use crate::st;
 use chrono::{DateTime, SecondsFormat, Utc};
 use daily_core::Result;
+use daily_core::format::MessageFormat;
 use daily_core::matters::{
     Decision, Fact, MEMORY_KEY_MAX, MEMORY_TEXT_MAX, Memory, MemorySource, Turn, TurnRole,
 };
@@ -12,7 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &["CREATE TABLE turns (
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE turns (
          seq INTEGER PRIMARY KEY AUTOINCREMENT,
          matter_id TEXT NOT NULL,
          role TEXT NOT NULL,
@@ -44,7 +46,18 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE turns (
      );
      CREATE INDEX facts_by_matter ON facts(matter_id, ts, seq);
      CREATE TABLE meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
-     INSERT INTO meta(k, v) VALUES ('revision', 0), ('seq', 0);"];
+     INSERT INTO meta(k, v) VALUES ('revision', 0), ('seq', 0);",
+    // v0.8.2: how a turn's text reads (markdown | text | html).
+    "ALTER TABLE turns ADD COLUMN format TEXT NOT NULL DEFAULT 'markdown';",
+];
+
+fn format_str(f: MessageFormat) -> &'static str {
+    match f {
+        MessageFormat::Markdown => "markdown",
+        MessageFormat::Text => "text",
+        MessageFormat::Html => "html",
+    }
+}
 
 /// What an add did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +198,7 @@ impl MemoryDb {
         let mut q = self
             .conn
             .prepare_cached(
-                "SELECT role, text, ts, request_id FROM turns WHERE matter_id = ?1 ORDER BY seq",
+                "SELECT role, text, ts, request_id, format FROM turns WHERE matter_id = ?1 ORDER BY seq",
             )
             .map_err(st)?;
         let rows = q
@@ -201,6 +214,7 @@ impl MemoryDb {
                     text: r.get(1)?,
                     ts: ts_parse(&ts),
                     request_id: r.get(3)?,
+                    format: MessageFormat::parse(&r.get::<_, String>(4)?).unwrap_or_default(),
                 })
             })
             .map_err(st)?;
@@ -230,7 +244,7 @@ impl MemoryDb {
     ) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO turns(matter_id, role, text, ts, request_id) VALUES (?1, 'user', ?2, ?3, ?4)",
+                "INSERT INTO turns(matter_id, role, text, ts, request_id, format) VALUES (?1, 'user', ?2, ?3, ?4, 'text')",
                 params![matter_id, text, ts_str(ts), request_id],
             )
             .map_err(st)?;
@@ -240,38 +254,41 @@ impl MemoryDb {
 
     /// Insert or rewrite the agent's turn for `request_id` (its place in the chat stays).
     /// Returns whether anything changed.
+    #[allow(clippy::too_many_arguments, reason = "one row's columns")]
     pub fn upsert_agent_turn(
         &self,
         matter_id: &str,
         request_id: &str,
         text: &str,
+        format: MessageFormat,
         ts: DateTime<Utc>,
         keep: usize,
     ) -> Result<bool> {
-        let old: Option<String> = self
+        let fmt = format_str(format);
+        let old: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT text FROM turns WHERE matter_id = ?1 AND request_id = ?2 AND role = 'agent'",
+                "SELECT text, format FROM turns WHERE matter_id = ?1 AND request_id = ?2 AND role = 'agent'",
                 params![matter_id, request_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(st)?;
         match old {
-            Some(o) if o == text => return Ok(false),
+            Some((o, f)) if o == text && f == fmt => return Ok(false),
             Some(_) => {
                 self.conn
                     .execute(
-                        "UPDATE turns SET text = ?3 WHERE matter_id = ?1 AND request_id = ?2 AND role = 'agent'",
-                        params![matter_id, request_id, text],
+                        "UPDATE turns SET text = ?3, format = ?4 WHERE matter_id = ?1 AND request_id = ?2 AND role = 'agent'",
+                        params![matter_id, request_id, text, fmt],
                     )
                     .map_err(st)?;
             }
             None => {
                 self.conn
                     .execute(
-                        "INSERT INTO turns(matter_id, role, text, ts, request_id) VALUES (?1, 'agent', ?2, ?3, ?4)",
-                        params![matter_id, text, ts_str(ts), request_id],
+                        "INSERT INTO turns(matter_id, role, text, ts, request_id, format) VALUES (?1, 'agent', ?2, ?3, ?4, ?5)",
+                        params![matter_id, text, ts_str(ts), request_id, fmt],
                     )
                     .map_err(st)?;
                 self.prune_turns(matter_id, keep)?;
@@ -538,5 +555,57 @@ mod race_tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// v0.8.2: turns carry their format; a 0.8.1 file gains the column (old turns: markdown).
+    #[test]
+    fn turn_format_and_upgrade_from_v1() {
+        use rusqlite::Connection;
+        let dir = std::env::temp_dir().join(format!("nod-memory-fmt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("memory.sqlite");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.pragma_update(None, "user_version", 1).unwrap();
+            c.execute(
+                "INSERT INTO turns(matter_id, role, text, ts, request_id) VALUES ('m', 'agent', 'old', '2026-12-01T10:00:00Z', 'r0')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = MemoryDb::open(&path).unwrap();
+        let ts = chrono::Utc::now();
+        db.add_user_turn("m", "r1", "*not markdown*", ts, 50)
+            .unwrap();
+        assert!(
+            db.upsert_agent_turn("m", "r1", "<p>Hi</p>", MessageFormat::Html, ts, 50)
+                .unwrap()
+        );
+        // Same text, new format: a change.
+        assert!(
+            db.upsert_agent_turn("m", "r1", "<p>Hi</p>", MessageFormat::Text, ts, 50)
+                .unwrap()
+        );
+        assert!(
+            !db.upsert_agent_turn("m", "r1", "<p>Hi</p>", MessageFormat::Text, ts, 50)
+                .unwrap()
+        );
+        let f: Vec<MessageFormat> = db
+            .turns("m")
+            .unwrap()
+            .into_iter()
+            .map(|t| t.format)
+            .collect();
+        assert_eq!(
+            f,
+            [
+                MessageFormat::Markdown,
+                MessageFormat::Text,
+                MessageFormat::Text
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
