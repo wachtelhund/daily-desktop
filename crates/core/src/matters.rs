@@ -57,15 +57,34 @@ pub enum MatterSourceType {
 }
 
 /// A reference behind a matter: a label and maybe a link, never the content itself.
+///
+/// Two wire forms (`nod ingest matters`): `{source_id, id, label?}` (0.6.0, points at an item of
+/// a declared source) and the legacy `{type, ref, label, url?}`, whose source id is derived
+/// from `type` ([`crate::sources::legacy_source_id`]). Stored matters from before 0.6.0 have
+/// no `source_id` and resolve the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatterSource {
     #[serde(rename = "type")]
     pub kind: MatterSourceType,
+    /// The item id (new form) or the legacy reference.
     #[serde(rename = "ref")]
     pub reference: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The declared source this ref points into (new form).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+}
+
+impl MatterSource {
+    /// The source this ref belongs to: explicit, else mapped from the legacy type. `None` is
+    /// a url-only chip.
+    pub fn source_id(&self) -> Option<&str> {
+        self.source_id
+            .as_deref()
+            .or_else(|| crate::sources::legacy_source_id(self.kind))
+    }
 }
 
 /// One matter, as the agent described it.

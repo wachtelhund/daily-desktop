@@ -95,6 +95,8 @@ fn run_task(store: &mut Store, task: &mut dyn SyncTask, emit: &dyn Fn(SyncEvent)
     }
     store.put_source_status(&status)?;
     emit(SyncEvent::SourceStatus(status));
+    // A local sync keeps its declared source's health and count current.
+    emit(SyncEvent::SourcesDeclared(store.declared_sources()?));
     Ok(())
 }
 

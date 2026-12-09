@@ -22,6 +22,9 @@
 //! share a [`Changes`] hub so listeners learn what changed after each commit.
 
 pub mod memory;
+mod registry;
+
+pub use registry::{Declared, EvidenceWrite, KEY_AGENT_DECLARED};
 
 use chrono::{DateTime, Duration as Dur, Utc};
 use daily_core::{
@@ -145,6 +148,10 @@ pub enum Collection {
     Insights,
     Arc,
     Matters,
+    /// Declared sources (registry, see `registry.rs`).
+    Sources,
+    /// Generic evidence items, keyed `source_id:id`.
+    Evidence,
 }
 
 impl Collection {
@@ -157,6 +164,8 @@ impl Collection {
             Self::Insights => "insight",
             Self::Arc => "arc",
             Self::Matters => "matter",
+            Self::Sources => "source",
+            Self::Evidence => "evidence",
         }
     }
 }
@@ -690,6 +699,7 @@ impl Store {
             .map_err(st)?
             .execute(params![s.kind.as_str(), serde_json::to_string(s)?])
             .map_err(st)?;
+        self.sync_registry(s)?;
         self.notify(Change::Sources);
         Ok(())
     }
@@ -803,7 +813,7 @@ impl Store {
     /// [`Store::load_snapshot`] with an explicit clock and bounds.
     pub fn load_snapshot_at(&self, now: DateTime<Utc>, l: &Limits) -> Result<Snapshot> {
         self.conn.execute_batch("BEGIN DEFERRED").map_err(st)?;
-        let result = (|| {
+        let result = (|| -> Result<Snapshot> {
             Ok(Snapshot {
                 setup_complete: self.setup_complete()?,
                 mail: self.snapshot_mail(l)?,
@@ -831,6 +841,8 @@ impl Store {
                 )?,
                 brief: self.brief()?,
                 sources: self.source_statuses()?,
+                declared: self.declared_sources()?,
+                evidence: Vec::new(),
                 matters: self.matters()?,
                 arc: {
                     let mut v: Vec<ArcItem> = self.query(
@@ -844,7 +856,9 @@ impl Store {
             })
         })();
         self.conn.execute_batch("COMMIT").map_err(st)?;
-        result
+        let mut snap = result?;
+        snap.evidence = self.evidence_for_matters(&snap.matters)?;
+        Ok(snap)
     }
 
     /// Persist a full snapshot (used for fixtures / demo seeding).

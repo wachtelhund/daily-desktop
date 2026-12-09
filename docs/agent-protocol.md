@@ -379,7 +379,7 @@ Legacy refs are mapped to source ids: `mail` and `thread` to `mail`, `event` to 
 and `issue` to `github`, `arc` to `arc`; other types become a link-only chip. New agents should
 use `{"source_id","id"}` refs to items they pushed:
 
-<!-- check: pending-matters -->
+<!-- check: matters -->
 ```json
 {"schema":"v1","source":"agent","mode":"merge",
  "items":[
