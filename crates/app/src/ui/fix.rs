@@ -574,22 +574,34 @@ impl Fixes {
             return None;
         }
         let c = self.compose.take()?;
+        Some(self.send_act(c.target, c.title, prompt, now))
+    }
+
+    /// One Act message (the matter chat sends each one this way): a new
+    /// card, pending until the agent answers.
+    pub fn send_act(
+        &mut self,
+        target: Target,
+        title: String,
+        prompt: String,
+        now: Instant,
+    ) -> Outgoing {
         let request_id = self.next_id();
         self.list.push(Fix {
             request_id: request_id.clone(),
-            target: c.target.clone(),
-            title: c.title,
+            target: target.clone(),
+            title,
             prompt: Some(prompt.clone()),
             label: "ACT",
             step_id: None,
             since: now,
             state: State::Pending,
         });
-        Some(Outgoing::Act {
+        Outgoing::Act {
             request_id,
-            target: c.target,
+            target,
             prompt,
-        })
+        }
     }
 
     /// A local id until the outbox assigns the real one ([`Fixes::rekey`]).
@@ -870,7 +882,7 @@ fn progress<'a>(frac: f32, c: Color, a: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn elapsed(since: Instant, now: Instant) -> String {
+pub(super) fn elapsed(since: Instant, now: Instant) -> String {
     let s = now.saturating_duration_since(since).as_secs();
     if s < 60 {
         format!("{s}s")
@@ -939,7 +951,7 @@ fn close<'a>(fi: usize) -> Element<'a, Message> {
         .into()
 }
 
-fn action_card<'a>(
+pub(super) fn action_card<'a>(
     fixes: &'a Fixes,
     fi: usize,
     ai: usize,

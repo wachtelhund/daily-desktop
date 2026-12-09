@@ -311,6 +311,13 @@ pub struct RequestBody {
     /// `sync`: what to refresh (`"all"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// `act` on a matter: the matter (= `item.id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_id: Option<String>,
+    /// `act` on a matter: the last <= 20 turns before this message, oldest first (`[]` on the
+    /// first message). The new message is only in `prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<Vec<daily_core::matters::Turn>>,
 }
 
 /// Longest request title.
@@ -333,6 +340,8 @@ impl RequestBody {
             matter: None,
             title: None,
             scope: None,
+            matter_id: None,
+            thread: None,
         }
     }
 
@@ -376,6 +385,30 @@ impl RequestBody {
         }
         if self.scope.is_some() && self.kind != AgentKind::Sync {
             return bad("scope is only for sync");
+        }
+        let on_matter = self.kind == AgentKind::Act
+            && self
+                .item
+                .as_ref()
+                .is_some_and(|i| i.kind == daily_core::AgentItemType::Matter);
+        if on_matter {
+            let item_id = self.item.as_ref().map(|i| i.id.as_str());
+            if self.matter_id.as_deref() != item_id {
+                return bad("matter_id must equal item.id on a matter act");
+            }
+            let Some(t) = &self.thread else {
+                return bad("thread is required on a matter act ([] on the first message)");
+            };
+            if t.len() > daily_core::matters::THREAD_SEND_MAX {
+                return bad("thread has at most 20 turns");
+            }
+            if t.iter()
+                .any(|x| x.text.chars().count() > daily_core::matters::TURN_TEXT_MAX + 1)
+            {
+                return bad("a thread turn is longer than 4000 characters");
+            }
+        } else if self.matter_id.is_some() || self.thread.is_some() {
+            return bad("matter_id and thread are only for act on a matter");
         }
         match self.kind {
             AgentKind::Sync => {

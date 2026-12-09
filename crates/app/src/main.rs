@@ -15,6 +15,7 @@ mod providers;
 mod runtime;
 mod startup;
 mod theme;
+mod thread;
 mod ui;
 
 use clap::Parser;
