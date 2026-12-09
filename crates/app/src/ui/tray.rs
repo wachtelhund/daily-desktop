@@ -831,7 +831,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             .unwrap_or_default();
         let blocks = super::rich::parse(s, fmt);
         let body: Element<'_, Message> = if expanded {
-            super::rich::view(&blocks, size::SMALL, color::TEXT_MUTED.get())
+            super::rich::view(&blocks, size::SMALL.get(), color::TEXT_MUTED.get())
         } else {
             text(super::rich::plain(&super::rich::excerpt(&blocks, 140)))
                 .size(size::SMALL)

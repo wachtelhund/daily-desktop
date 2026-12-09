@@ -255,7 +255,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
                 quest_frame::body(d.label.clone())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
-                super::widgets::fit_owned(detail, size::SMALL, detail_color),
+                super::widgets::fit_owned(detail, size::SMALL.get(), detail_color),
             ]
             .spacing(space::MD)
             .align_y(Alignment::Center),
@@ -285,7 +285,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
             quest_frame::body("Agent")
                 .size(size::BODY)
                 .width(Length::Fixed(space::CHECKLIST_LABEL)),
-            super::widgets::fit_owned(detail, size::SMALL, detail_color),
+            super::widgets::fit_owned(detail, size::SMALL.get(), detail_color),
         ]
         .spacing(space::MD)
         .align_y(Alignment::Center),

@@ -578,6 +578,7 @@ fn field<'a>(
     on_submit: Option<Message>,
 ) -> iced::widget::TextInput<'a, Message> {
     let mut t = text_input(placeholder, value)
+        .font(crate::theme::SANS.get())
         .on_input(on_input)
         .size(size::SMALL)
         .padding([space::XS, space::MD])
@@ -710,6 +711,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         "Sent with every request. Plain words work best.",
         column![
             text_editor(&st.instructions)
+                .font(crate::theme::SANS.get())
                 .placeholder(
                     "For example: I lead the depot projects; keep replies to customers short."
                 )

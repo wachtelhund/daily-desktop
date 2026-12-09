@@ -205,7 +205,7 @@ fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Me
         r = r.push(
             container(fit(
                 ph,
-                size::SMALL,
+                size::SMALL.get(),
                 theme::SANS_SEMIBOLD.get(),
                 color::TEXT_MUTED.get(),
             ))
@@ -243,7 +243,7 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::URGENT),
-                fit(b, size::SMALL, theme::SANS.get(), color::TEXT.get()),
+                fit(b, size::SMALL.get(), theme::SANS.get(), color::TEXT.get()),
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center)
@@ -259,7 +259,7 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::ACCENT),
-                fit(w, size::SMALL, theme::SANS.get(), color::TEXT.get()),
+                fit(w, size::SMALL.get(), theme::SANS.get(), color::TEXT.get()),
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center)
@@ -322,7 +322,13 @@ fn step_row<'a>(
         .into()
     } else {
         // Struck over the shortened text only.
-        super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT.get())
+        super::widgets::fit_struck(
+            &s.text,
+            size::SMALL.get(),
+            tone,
+            strike,
+            color::TEXT_FAINT.get(),
+        )
     };
     if !wide {
         // Cards: the box marks the step done.
@@ -423,7 +429,7 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
     if let Some(d) = r.detail {
         line = line.push(super::widgets::fit_owned(
             d,
-            size::SMALL,
+            size::SMALL.get(),
             color::TEXT_MUTED.get(),
         ));
     }
@@ -551,7 +557,7 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let title: Element<'a, Message> = column![
         super::widgets::clamp_in(
             &m.title,
-            size::BODY,
+            size::BODY.get(),
             theme::SANS_SEMIBOLD.get(),
             if done {
                 color::TEXT_MUTED.get()
@@ -560,7 +566,7 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             },
             2
         ),
-        clamp(&m.status, size::BODY, color::TEXT_MUTED.get(), 2),
+        clamp(&m.status, size::BODY.get(), color::TEXT_MUTED.get(), 2),
     ]
     .spacing(space::XS)
     .into();
@@ -639,12 +645,12 @@ fn skeleton_cards<'a>() -> Element<'a, Message> {
     let card = |w: f32| -> Element<'a, Message> {
         container(
             column![
-                bar(0.14, size::SMALL),
-                bar(w, size::BODY),
-                bar(w * 0.8, size::SMALL),
+                bar(0.14, size::SMALL.get()),
+                bar(w, size::BODY.get()),
+                bar(w * 0.8, size::SMALL.get()),
                 bar(0.9, 4.0),
-                bar(0.55, size::SMALL),
-                bar(0.45, size::SMALL),
+                bar(0.55, size::SMALL.get()),
+                bar(0.45, size::SMALL.get()),
             ]
             .spacing(space::MD),
         )
@@ -964,14 +970,14 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
                         state_chip(m.state),
                         container(fit(
                             &m.title,
-                            size::SMALL,
+                            size::SMALL.get(),
                             theme::SANS_SEMIBOLD.get(),
                             color::TEXT.get()
                         ))
                         .width(Length::FillPortion(2)),
                         container(fit(
                             &m.status,
-                            size::SMALL,
+                            size::SMALL.get(),
                             theme::SANS.get(),
                             color::TEXT_MUTED.get()
                         ))
