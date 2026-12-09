@@ -20,7 +20,9 @@ fn debug_only(what: &str) -> Result<()> {
 pub fn request(kind: &str, matter_id: String, step_id: Option<String>) -> Result<Value> {
     debug_only("dev request")?;
     let req = match kind {
+        // Like "Do it for me" on one step: that step is the one asked for.
         "do_it" | "do-it" => crate::agent::Request::DoIt {
+            step_ids: step_id.iter().cloned().collect(),
             matter: MatterRef {
                 id: matter_id,
                 step_id,

@@ -185,6 +185,7 @@ wait_for 20 "do_it delivered" got
 body=$(python3 -I "$T/verify.py" "$T/agent.log" "$secret" do_it)
 ok "do_it delivered, signed"
 expect "do_it matter" "$(jq -r '.matter.id + "/" + .matter.step_id' <<<"$body")" "m-e2e/s1"
+expect "do_it params.step_ids" "$(jq -c '.params.step_ids' <<<"$body")" '["s1"]'
 has() { jq -e "$2" <<<"$1" >/dev/null; } # json filter
 check "do_it carries memory" memory has "$body" 'has("memory")'
 check "do_it carries preferences" preferences has "$body" '.preferences.version == 1'
