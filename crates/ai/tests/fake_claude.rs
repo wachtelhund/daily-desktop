@@ -360,26 +360,47 @@ fn slow_cli_times_out() {
 
 #[test]
 fn runner_cancels_running_and_queued_jobs() {
+    // No wall-clock races: the fake marks its start atomically (rename) with its pid, then
+    // execs a sleep far longer than any test run, and the CLI timeout is longer still. Only
+    // a cancel can end the job; the outcome never depends on how loaded the machine is.
     let f = Fake::new(
-        r#"n=$(cat "$D/count" 2>/dev/null || echo 0); echo $((n+1)) > "$D/count"
-exec sleep 10
+        r#"echo $$ > "$D/started.$$.tmp" && mv "$D/started.$$.tmp" "$D/started.$$"
+exec sleep 3600
 "#,
     );
-    let runner = AiRunner::new(f.cli(), 1, None);
+    let mut cli = f.cli();
+    cli.timeout = Duration::from_secs(7200);
+    let runner = AiRunner::new(cli, 1, None);
     let running = runner.submit(Job::DayOverview { ctx: ctx() });
     let queued = runner.submit(Job::DayOverview { ctx: ctx() });
     assert_eq!(running.events().recv().unwrap(), JobEvent::Started);
-    let until = Instant::now() + Duration::from_secs(5);
-    while f.calls() == 0 && Instant::now() < until {
+    // Wait (event-driven by the fake's marker, no deadline that decides the result) until
+    // the running job's process exists, so the cancel below hits a live process.
+    let started = || -> Vec<String> {
+        std::fs::read_dir(&f.dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("started.") && !n.ends_with(".tmp"))
+            .collect()
+    };
+    while started().is_empty() {
         std::thread::sleep(Duration::from_millis(10));
     }
     queued.cancel();
-    let t = Instant::now();
     running.cancel();
     assert_eq!(running.wait().unwrap_err(), AiError::Cancelled);
     assert_eq!(queued.wait().unwrap_err(), AiError::Cancelled);
-    assert!(t.elapsed() < Duration::from_secs(5));
-    assert_eq!(f.calls(), 1, "the queued job never started a process");
+    let marks = started();
+    assert_eq!(marks.len(), 1, "the queued job never started a process");
+    // The cancelled process was killed and reaped before wait() returned.
+    let pid = std::fs::read_to_string(f.dir.join(&marks[0])).unwrap();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the cancelled claude process is gone");
 }
 
 #[test]
