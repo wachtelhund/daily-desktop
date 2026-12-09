@@ -362,6 +362,9 @@ pub struct RequestBody {
     /// newest last); omitted when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_dismissed: Option<Vec<PreviousDismissed>>,
+    /// Settings > Behavior (v0.8.0), on every request Nod sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<daily_core::preferences::Preferences>,
 }
 
 /// Longest request title.
@@ -388,6 +391,7 @@ impl RequestBody {
             thread: None,
             memory: None,
             previous_dismissed: None,
+            preferences: None,
         }
     }
 

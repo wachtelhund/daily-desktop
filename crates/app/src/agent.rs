@@ -464,6 +464,8 @@ fn push_body(
     title: String,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    let mut body = body;
+    body.preferences = Some(crate::preferences::load());
     body.validate()?;
     store.outbox_push(&OutboxEntry {
         request_id: id.to_owned(),
@@ -2184,6 +2186,7 @@ impl Worker {
                     120,
                 );
                 b.title = Some(title.clone());
+                b.preferences = Some(crate::preferences::load());
                 b.validate()?;
                 out.push(OutboxEntry {
                     request_id: id,
@@ -2240,6 +2243,7 @@ impl Worker {
                         if read { "read" } else { "unread" }
                     );
                     b.title = Some(title.clone());
+                    b.preferences = Some(crate::preferences::load());
                     b.validate()?;
                     out.push(OutboxEntry {
                         request_id: id,
@@ -2320,6 +2324,7 @@ impl Worker {
                 match outcome {
                     Ok(code) if (200..300).contains(&code) => {
                         store.outbox_delivered(&e.request_id, now)?;
+                        note_delivery(store, ts(now), Some(code), None)?;
                         emit(SyncEvent::AgentRequest {
                             request_id: e.request_id,
                             kind,
@@ -2327,10 +2332,12 @@ impl Worker {
                         });
                     }
                     other => {
+                        let http = other.as_ref().ok().copied();
                         let error = match other {
                             Ok(code) => format!("the webhook answered HTTP {code}"),
                             Err(e) => e,
                         };
+                        note_delivery(store, ts(now), http, Some(&error))?;
                         let next = now + backoff(e.attempts + 1);
                         let attempts = store.outbox_failed(&e.request_id, next, &error)?;
                         emit(SyncEvent::AgentRequest {
@@ -2426,6 +2433,7 @@ pub fn test_delivery(store: &Store) -> Result<Value> {
         match curl_send(&conn.agent_config(), e.body.as_bytes(), &headers) {
             Ok(code) if (200..300).contains(&code) => {
                 store.outbox_delivered(&id, Utc::now().timestamp())?;
+                note_delivery(store, Utc::now(), Some(code), None)?;
                 json!({ "delivered": true, "http": code, "request_id": id })
             }
             Ok(code) => json!({ "delivered": false, "http": code, "request_id": id,
@@ -2459,7 +2467,170 @@ pub fn status_json(store: &Store) -> Result<Value> {
         v[k] = conn[k].clone();
     }
     v["pairing"] = crate::connect::pair_status().unwrap_or_default();
+    // Settings > Agent status card (v0.8.0): host only, last answered, last delivery.
+    v["card"] = serde_json::to_value(connection_status_in(store, &d, secret_store().as_ref())?)?;
     Ok(v)
+}
+
+// ---------------------------------------------------------------------------
+// Connection status card (v0.8.0): last answered, last delivery, ping answers
+// ---------------------------------------------------------------------------
+
+/// kv: the last delivery attempt (any request or ping): ok, when, HTTP status, error.
+const LAST_DELIVERY_KEY: &str = "agent.last_delivery";
+/// kv: when the agent last answered (any accepted result, ping answers included).
+const LAST_ANSWERED_KEY: &str = "agent.last_answered";
+/// kv: ping request ids Nod sent (id -> unix time), so their answers are accepted.
+const PINGS_KEY: &str = "agent.pings";
+
+/// The outcome of the last delivery attempt.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LastDelivery {
+    pub ok: bool,
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<u16>,
+    /// Why it failed (never the URL or a header).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Remember a delivery attempt (`error: None` = delivered).
+pub fn note_delivery(
+    store: &Store,
+    at: DateTime<Utc>,
+    http: Option<u16>,
+    error: Option<&str>,
+) -> Result<()> {
+    let d = LastDelivery {
+        ok: error.is_none(),
+        at,
+        http,
+        error: error.map(str::to_owned),
+    };
+    store.set_kv(LAST_DELIVERY_KEY, &serde_json::to_string(&d)?)
+}
+
+/// The agent answered (a result or a ping answer was accepted).
+pub fn note_answered_at(store: &Store, at: DateTime<Utc>) -> Result<()> {
+    store.set_kv(LAST_ANSWERED_KEY, &at.to_rfc3339())
+}
+
+/// What the Settings > Agent status card shows. Presence and times only: the URL is reduced
+/// to its host, and no secret or header ever appears.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConnectionStatus {
+    pub connected: bool,
+    pub agent_name: String,
+    /// The webhook URL's host only.
+    pub host: Option<String>,
+    /// The last result (or ping answer) received from the agent.
+    pub last_answered: Option<DateTime<Utc>>,
+    /// The last delivery attempt (ok, or failed with its error).
+    pub last_delivery: Option<LastDelivery>,
+    pub pending: usize,
+    pub retrying: usize,
+}
+
+/// The host of a URL (`https://user@host:8443/x` -> `host`), never the rest.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |x| x.1);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = if let Some(v6) = host.strip_prefix('[') {
+        v6.split(']').next()?
+    } else {
+        host.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+pub fn connection_status_in(
+    store: &Store,
+    dir: &std::path::Path,
+    secrets: &dyn SecretStore,
+) -> Result<ConnectionStatus> {
+    let conn = daily_connection::load(dir).ok().flatten();
+    let c = store.outbox_counts()?;
+    Ok(ConnectionStatus {
+        connected: webhook_configured_in(dir, secrets),
+        agent_name: conn.as_ref().map_or_else(
+            || webhook::DEFAULT_AGENT_NAME.to_owned(),
+            Connection::display_name,
+        ),
+        host: conn.as_ref().and_then(|c| url_host(&c.webhook_url)),
+        last_answered: store
+            .get_kv(LAST_ANSWERED_KEY)?
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|t| t.with_timezone(&Utc)),
+        last_delivery: store
+            .get_kv(LAST_DELIVERY_KEY)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        pending: c.pending,
+        retrying: c.retrying,
+    })
+}
+
+/// [`connection_status_in`] for the app (Nod home + the Keychain).
+pub fn connection_status() -> Result<ConnectionStatus> {
+    connection_status_in(&open()?, &dir(), secret_store().as_ref())
+}
+
+/// Send a connection test now ("Test connection", pairing): carries the preferences; the ping
+/// id is remembered so the agent's answer is accepted, and the outcome is the last delivery.
+pub fn ping_now(
+    store: &Store,
+    c: &Connection,
+    secret: &daily_connection::SecretValue,
+    send: &daily_connection::transport::Sender<'_>,
+) -> Result<daily_connection::PingResult> {
+    let prefs = serde_json::to_value(crate::preferences::load())?;
+    let now = Utc::now();
+    let r = daily_connection::ping_with(c, secret, send, now.timestamp(), Some(&prefs))?;
+    if let Some(id) = &r.request_id {
+        add_ids(store, PINGS_KEY, std::slice::from_ref(id), now)?;
+    }
+    note_delivery(store, now, r.http, r.error.as_deref())?;
+    Ok(r)
+}
+
+/// [`ping_now`] on the app's store (unit tests never open the real store: there it only pings).
+pub fn ping_recorded(
+    c: &Connection,
+    secret: &daily_connection::SecretValue,
+    send: &daily_connection::transport::Sender<'_>,
+) -> Result<daily_connection::PingResult> {
+    #[cfg(not(test))]
+    if let Ok(store) = open() {
+        return ping_now(&store, c, secret, send);
+    }
+    let prefs = serde_json::to_value(crate::preferences::load())?;
+    daily_connection::ping_with(c, secret, send, Utc::now().timestamp(), Some(&prefs))
+}
+
+/// Accept the agent's answers to pings Nod sent (unknown ids: a warning). Returns how many.
+pub fn accept_pings(
+    store: &Store,
+    pings: &[daily_agentlink::ingest::PingAnswer],
+    now: DateTime<Utc>,
+    warnings: &mut Vec<String>,
+) -> Result<usize> {
+    let sent = id_set(store, PINGS_KEY)?;
+    let mut n = 0;
+    for p in pings {
+        if sent.contains_key(&p.request_id) {
+            n += 1;
+        } else {
+            warnings.push(format!(
+                "{}: unknown ping (not sent by this Nod); ignored",
+                p.request_id
+            ));
+        }
+    }
+    if n > 0 {
+        note_answered_at(store, now)?;
+    }
+    Ok(n)
 }
 
 pub fn outbox_json(c: &daily_store::OutboxCounts) -> Value {
@@ -3388,7 +3559,8 @@ mod tests {
         assert_eq!(
             body,
             json!({"schema": "v1", "request_id": id, "kind": "sync",
-                   "title": "Syncing everything", "scope": "all"})
+                   "title": "Syncing everything", "scope": "all",
+                   "preferences": crate::preferences::load()})
         );
         let state = |store: &Store, at| {
             activity_in(store, at)
@@ -5213,5 +5385,116 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(other);
+    }
+
+    /// v0.8.0: every queued request carries the saved `preferences` (exact object); a ping
+    /// answer is accepted (no tray row) and counts as "last answered"; deliveries feed the card.
+    #[test]
+    fn preferences_ping_answers_and_status_card() {
+        let d = temp_dir();
+        crate::preferences::set_path_for_tests(Some(d.join("preferences.json")));
+        let mut p = daily_core::preferences::Preferences {
+            instructions: "Keep replies short.".into(),
+            language: "sv".into(),
+            ..Default::default()
+        };
+        p.mute.domains = vec!["newsletter.example.invalid".into()];
+        p.quiet_hours.enabled = true;
+        let saved = crate::preferences::save(p).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.join("preferences.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(crate::preferences::load(), saved);
+
+        // Queued requests (ask, fix, ...) and the delivery outcome.
+        let m = mock(vec![200, 503]);
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let now = Utc::now();
+        let a = request_in(&store, fix(), now).unwrap();
+        let mut w = Worker::new(Box::new(curl_send));
+        w.step(&mut store, Some(&cfg(&m.url)), &d, now, &|_| {})
+            .unwrap();
+        let body: Value = serde_json::from_slice(&m.got.lock().unwrap()[0].1).unwrap();
+        assert_eq!(body["request_id"], a.as_str());
+        assert_eq!(body["preferences"], serde_json::to_value(&saved).unwrap());
+        assert_eq!(body["preferences"]["language"], "sv");
+        assert_eq!(body["preferences"]["confirm"]["policy"], "always");
+        let s =
+            connection_status_in(&store, &d, &daily_connection::MemoryStore::default()).unwrap();
+        assert!(s.last_delivery.as_ref().unwrap().ok);
+        assert_eq!(s.last_answered, None);
+
+        // A ping through the same webhook: failed (503) -> last delivery failed with its error.
+        let secret =
+            daily_connection::SecretValue::new("0123456789abcdef0123456789abcdef").unwrap();
+        daily_connection::save(&d, &cfg(&m.url)).unwrap();
+        let r = ping_now(&store, &cfg(&m.url), &secret, &curl_send).unwrap();
+        assert!(!r.ok);
+        let ping_id = r.request_id.clone().unwrap();
+        let s =
+            connection_status_in(&store, &d, &daily_connection::MemoryStore::default()).unwrap();
+        let ld = s.last_delivery.unwrap();
+        assert_eq!((ld.ok, ld.http), (false, Some(503)));
+        assert_eq!(ld.error.as_deref(), Some("the webhook answered HTTP 503"));
+        assert_eq!(s.agent_name, "Ada");
+        assert_eq!(s.host.as_deref(), Some("127.0.0.1"));
+        let ping_body: Value = serde_json::from_slice(&m.got.lock().unwrap()[1].1).unwrap();
+        assert_eq!(ping_body["kind"], "ping");
+        assert_eq!(ping_body["preferences"]["language"], "sv");
+
+        // The agent answers the ping: accepted, no tray row, last answered set.
+        let before = store.outbox_counts().unwrap();
+        let ans = json!({"schema": "v1", "source": "agent",
+            "items": [{"request_id": ping_id, "kind": "ping", "status": "ok"}]});
+        let ev = std::cell::RefCell::new(Vec::new());
+        let out = crate::ingest::ingest_agent(&store, &ans, &|e| ev.borrow_mut().push(e)).unwrap();
+        assert_eq!(out["pings"], 1);
+        assert_eq!(
+            (out["new"].clone(), out["ignored"].clone()),
+            (json!(0), json!(0))
+        );
+        assert!(
+            ev.borrow()
+                .iter()
+                .all(|e| !matches!(e, SyncEvent::AgentResult(_)))
+        );
+        assert_eq!(store.outbox_counts().unwrap(), before);
+        let s =
+            connection_status_in(&store, &d, &daily_connection::MemoryStore::default()).unwrap();
+        assert!(s.last_answered.is_some());
+
+        // A ping Nod never sent: ignored with a warning, never an error.
+        let ans = json!({"schema": "v1", "source": "agent",
+            "items": [{"request_id": "not-ours", "kind": "ping", "status": "done"}]});
+        let out = crate::ingest::ingest_agent(&store, &ans, &|_| {}).unwrap();
+        assert_eq!(out["pings"], 0);
+        assert!(out.to_string().contains("unknown ping"));
+        // A ping answer without a status is rejected.
+        let bad = json!({"schema": "v1", "source": "agent",
+            "items": [{"request_id": ping_id, "kind": "ping"}]});
+        assert!(crate::ingest::ingest_agent(&store, &bad, &|_| {}).is_err());
+        crate::preferences::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn url_host_only() {
+        for (u, h) in [
+            (
+                "https://agent.example.invalid/hook?t=x",
+                Some("agent.example.invalid"),
+            ),
+            (
+                "https://user:pw@agent.example.invalid:8443/x",
+                Some("agent.example.invalid"),
+            ),
+            ("http://[::1]:9/x", Some("::1")),
+            ("https://", None),
+        ] {
+            assert_eq!(url_host(u).as_deref(), h, "{u}");
+        }
     }
 }

@@ -92,9 +92,8 @@ pub fn ping_in(
     let Some(secret) = daily_connection::load_secret(dir, store)? else {
         return Ok(json!({ "ok": false, "error": "no secret: run `nod agent connect`" }));
     };
-    let now = chrono::Utc::now().timestamp();
-    Ok(serde_json::to_value(daily_connection::ping(
-        &c, &secret, send, now,
+    Ok(serde_json::to_value(agent::ping_recorded(
+        &c, &secret, send,
     )?)?)
 }
 
@@ -230,7 +229,7 @@ pub fn pair_in(
         Ok(s) => s,
         Err(refused) => return Ok(json!({ "paired": false, "error": refused.to_string() })),
     };
-    let ping = daily_connection::ping(&c, &secret, send, now)?;
+    let ping = agent::ping_recorded(&c, &secret, send)?;
     let mut v = json!({
         "paired": true,
         "agent_name": c.display_name(),

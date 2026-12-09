@@ -1526,6 +1526,17 @@ pub struct AgentUpdate {
 pub struct AgentBatch {
     pub items: Vec<AgentUpdate>,
     pub warnings: Vec<String>,
+    /// Answers to connection tests (`kind: "ping"`): no tray row, no notification; they only
+    /// count as "last answered".
+    pub pings: Vec<PingAnswer>,
+}
+
+/// The agent answered a `ping`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PingAnswer {
+    pub request_id: String,
+    pub status: ResultStatus,
+    pub error: Option<String>,
 }
 
 fn check_link(e: &mut Errs, path: &str, link: &Option<String>) {
@@ -1614,7 +1625,35 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     }
     let mut ids = HashSet::new();
     let mut items = Vec::new();
+    let mut pings = Vec::new();
     for (i, raw) in env.items.into_iter().enumerate() {
+        if raw.get("kind").and_then(Value::as_str) == Some("ping") {
+            let p = |f: &str| format!("items[{i}].{f}");
+            let id = raw
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            check_id(&mut e, &p("request_id"), id, &mut ids);
+            match raw
+                .get("status")
+                .cloned()
+                .map(serde_json::from_value::<ResultStatus>)
+            {
+                Some(Ok(status)) => pings.push(PingAnswer {
+                    request_id: id.to_owned(),
+                    status,
+                    error: short(
+                        raw.get("error").and_then(Value::as_str).map(str::to_owned),
+                        MAX_TEXT_CHARS,
+                    ),
+                }),
+                _ => e.push(
+                    p("status"),
+                    "a ping answer needs status \"ok\" (or done/failed)",
+                ),
+            }
+            continue;
+        }
         let mut item_warnings = Vec::new();
         let raw_actions: Vec<Value> = raw
             .pointer("/proposal/actions")
@@ -1698,6 +1737,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     Ok(AgentBatch {
         items,
         warnings: Vec::new(),
+        pings,
     })
 }
 

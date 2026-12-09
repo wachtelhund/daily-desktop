@@ -560,6 +560,7 @@ pub fn apply_agent(
     now: DateTime<Utc>,
 ) -> Result<(Value, Vec<SyncEvent>)> {
     let mut warnings = b.warnings;
+    let pings = crate::agent::accept_pings(store, &b.pings, now, &mut warnings)?;
     let mut rejected: Vec<crate::agent::IngestWarning> = Vec::new();
     let (mut new, mut updated, mut ignored) = (0usize, 0usize, 0usize);
     let mut memory = crate::memory::Applied::default();
@@ -651,6 +652,7 @@ pub fn apply_agent(
         } else {
             updated += 1;
         }
+        crate::agent::note_answered_at(store, now)?;
         let kind = r.kind;
         let fin = r.status.is_final();
         // Matter progress: an action of this request got done/sent.
@@ -735,6 +737,7 @@ pub fn apply_agent(
             "new": new,
             "updated": updated,
             "ignored": ignored,
+            "pings": pings,
             "memory": memory.json(),
             "warnings": warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
             "more_warnings": more,
