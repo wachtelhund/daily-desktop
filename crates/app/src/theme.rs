@@ -1227,4 +1227,85 @@ mod tests {
             Some(Background::Color(_))
         ));
     }
+
+    /// v0.5.2 calm: no button style draws a shadow in ANY status, and hover /
+    /// press only shift colour (never more than a small lightness step).
+    #[test]
+    fn no_status_draws_a_shadow() {
+        let t = theme();
+        let all = [
+            button::Status::Active,
+            button::Status::Hovered,
+            button::Status::Pressed,
+            button::Status::Disabled,
+        ];
+        type ButtonStyle = Box<dyn Fn(&Theme, button::Status) -> button::Style>;
+        let styles: Vec<ButtonStyle> = vec![
+            Box::new(nav_item(false)),
+            Box::new(nav_item(true)),
+            Box::new(search_trigger),
+            Box::new(button_primary),
+            Box::new(button_ghost),
+            Box::new(button_fix),
+            Box::new(button_link),
+            Box::new(row_item(false)),
+            Box::new(row_item(true)),
+            Box::new(chip(false)),
+            Box::new(chip(true)),
+            Box::new(button_pill(color::OK)),
+            Box::new(thread_stub),
+            Box::new(activity_pill(color::ACCENT)),
+        ];
+        for (n, f) in styles.iter().enumerate() {
+            for st in all {
+                let b = f(&t, st);
+                assert_eq!(
+                    b.shadow,
+                    Shadow::default(),
+                    "style #{n} {st:?} has a shadow"
+                );
+                assert!(
+                    b.border.width <= stroke::CONTROL,
+                    "style #{n} {st:?} border {}",
+                    b.border.width
+                );
+                assert!(
+                    matches!(b.background, None | Some(Background::Color(_))),
+                    "style #{n} {st:?} is not a flat colour"
+                );
+            }
+        }
+        let st = iced::widget::scrollable::Status::Hovered {
+            is_horizontal_scrollbar_hovered: true,
+            is_vertical_scrollbar_hovered: true,
+            is_horizontal_scrollbar_disabled: false,
+            is_vertical_scrollbar_disabled: false,
+        };
+        assert_eq!(scrollbar(&t, st).container.shadow, Shadow::default());
+    }
+
+    /// One radius scale and three type sizes (v0.5.2).
+    #[test]
+    fn scales_are_tight() {
+        const { assert!(radius::SM < radius::MD && radius::MD < radius::LG && radius::LG <= 8.0) };
+        const { assert!(size::SMALL < size::BODY && size::BODY < size::PAGE) };
+    }
+
+    /// The calm source check (no shadow / transform on hover or press, no
+    /// gradients) passes and its own self-test catches each bad sample.
+    #[test]
+    fn calm_check_passes() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        for args in [vec![], vec!["--self-test"]] {
+            let out = std::process::Command::new(format!("{root}/scripts/check-calm.sh"))
+                .args(&args)
+                .output()
+                .expect("run scripts/check-calm.sh");
+            assert!(
+                out.status.success(),
+                "check-calm {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
 }

@@ -11,6 +11,9 @@ echo "== cargo test"
 cargo test --workspace
 echo "== English-only check"
 scripts/check-english.sh
+echo "== Calm check (no hover shadow / transform, no gradients)"
+scripts/check-calm.sh
+scripts/check-calm.sh --self-test
 echo "== gitleaks (full history, redacted)"
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "gitleaks not installed" >&2
