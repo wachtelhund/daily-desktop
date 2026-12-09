@@ -302,10 +302,66 @@ fn step_row<'a>(
     r.into()
 }
 
-/// The primary "Do it for me" and Act.
-fn actions<'a>(mi: u32, m: &'a Matter) -> Element<'a, Message> {
+/// The primary "Do it for me" and Act. While the matter's run is in flight
+/// (or waits on the user) the primary is "Open", which shows that run, and
+/// a working line sits above the buttons; once it is done or failed the
+/// buttons are back and the line says how it went (v0.8.0).
+fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
+    run_buttons(mi, m, app.matter_run(&m.id).as_ref())
+}
+
+/// The run line for `m`, if it has a run to show (full card width, above
+/// the buttons).
+fn run_status<'a>(app: &'a App, m: &Matter) -> Option<Element<'a, Message>> {
+    app.matter_run(&m.id).map(|r| run_line(app, r))
+}
+
+/// How the matter's run is going: a calm sweep while it works (static when
+/// motion is reduced), else one line in the state's colour.
+fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
+    use super::RunPhase as P;
+    let (label, tone) = match r.phase {
+        P::Working => ("Working on it", color::ACCENT),
+        P::NeedsYou => ("Needs you", color::URGENT),
+        P::Done => ("Done", color::OK),
+        P::Failed => ("Failed", color::URGENT),
+    };
+    let mut line = row![
+        text(label)
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(tone)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
+    if r.phase == P::Working {
+        return column![line, super::fix::sweep(r.since, app.clock.now)]
+            .spacing(space::SM)
+            .into();
+    }
+    if let Some(d) = r.detail {
+        line = line.push(super::widgets::fit_owned(d, size::SMALL, color::TEXT_MUTED));
+    }
+    line.into()
+}
+
+fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> Element<'a, Message> {
+    use super::RunPhase as P;
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
-    if let Some(d) = &m.do_it {
+    if let Some(run) = run.filter(|r| matches!(r.phase, P::Working | P::NeedsYou)) {
+        r = r.push(
+            button(
+                text("Open")
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([space::SM, space::LG])
+            .style(theme::button_primary)
+            .on_press(Message::OpenRun(run.fi)),
+        );
+    } else if let Some(d) = &m.do_it {
         let label_text = if d.label.trim().is_empty() {
             "Do it for me"
         } else {
@@ -399,9 +455,12 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         c = c.push(steps);
     }
     if !done {
+        if let Some(l) = run_status(app, m) {
+            c = c.push(l);
+        }
         c = c.push(
             row![
-                actions(mi, m),
+                actions(app, mi, m),
                 Space::new().width(Length::Fill),
                 button(text("Details →").size(size::SMALL).color(color::ACCENT))
                     .padding(0)
@@ -765,7 +824,10 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(b) = blocker(m) {
         top = top.push(b);
     }
-    top = top.push(actions(mi, m));
+    if let Some(l) = run_status(app, m) {
+        top = top.push(l);
+    }
+    top = top.push(actions(app, mi, m));
 
     let mut col = column![
         container(top)
