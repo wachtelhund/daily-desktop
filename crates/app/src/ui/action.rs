@@ -3,13 +3,11 @@
 //! The agent defines every action (`kind` is its own free string); Nod shows
 //! the label, the kind as a muted tag, the full description, the editable
 //! fields and the confirm button, and hands the action back unchanged on
-//! Approve. Nothing here branches on `kind`.
-//!
-//! Until dd-link's action model lands, [`view_of`] also normalizes the legacy
-//! shape (`type`, `title`, `preview`, `editable_text`, `to`/`cc`/`subject`) as
-//! SETUP.md's "Backward compatibility" paragraph describes.
+//! Approve. Nothing here branches on `kind`. Legacy actions arrive already
+//! normalized by dd-link (`ProposalAction::normalize`).
 
 use super::fix::Action;
+use daily_core::FieldType;
 
 /// One editable input of an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,59 +32,24 @@ pub struct View {
     pub danger: bool,
 }
 
-fn people(v: &[daily_core::Recipient]) -> String {
-    v.iter()
-        .map(|r| match &r.name {
-            Some(n) => format!("{n} <{}>", r.email),
-            None => r.email.clone(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The card's view of `a`.
+/// The card's view of `a`: a plain mapping of the action's own fields.
 pub fn view_of(a: &Action) -> View {
-    // Legacy normalization (dd-link's ingest does this once its model lands).
-    let kind = serde_json::to_value(a.kind)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "action".into());
-    let mut description = a.preview.clone();
-    if !a.to.is_empty() {
-        description.push_str(&format!("\nTo: {}", people(&a.to)));
-    }
-    if !a.cc.is_empty() {
-        description.push_str(&format!("\nCc: {}", people(&a.cc)));
-    }
-    let mut fields = Vec::new();
-    if let Some(s) = a.subject.as_deref().filter(|s| !s.is_empty()) {
-        fields.push(Field {
-            name: "subject".into(),
-            label: "Subject".into(),
-            multiline: false,
-            value: s.to_owned(),
-            required: false,
-        });
-    }
-    if let Some(t) = &a.editable_text {
-        fields.push(Field {
-            name: "body".into(),
-            label: "Message".into(),
-            multiline: true,
-            value: t.clone(),
-            required: true,
-        });
-    }
     View {
-        label: a.title.clone(),
-        kind,
-        description,
-        fields,
-        confirm_text: if a.kind.sends_mail() {
-            "Approve & send".into()
-        } else {
-            "Approve".into()
-        },
-        danger: false,
+        label: a.label.clone(),
+        kind: a.kind.clone(),
+        description: a.description.clone().unwrap_or_default(),
+        fields: a
+            .fields
+            .iter()
+            .map(|f| Field {
+                name: f.name.clone(),
+                label: f.label.clone(),
+                multiline: f.kind == FieldType::Textarea,
+                value: f.value.clone(),
+                required: f.required,
+            })
+            .collect(),
+        confirm_text: a.confirm_label().to_owned(),
+        danger: a.danger,
     }
 }
