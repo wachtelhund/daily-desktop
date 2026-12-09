@@ -34,6 +34,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 iced_test = "0.14"
+# Same version iced uses (Cargo.lock): checks which face shapes body text.
+cosmic-text = "0.15"
 png = "0.18"
 
 [lints]

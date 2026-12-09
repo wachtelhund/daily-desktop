@@ -45,8 +45,8 @@ Not in the reference (kept from spec A): quest markers `#ffd100` (yellow),
 | `color::SURFACE_HOVER` | `#d8a96e` | parchment, 6 % toward white |
 | `color::SURFACE_ACTIVE` | `#d09f62` | parchment, 3 % toward black |
 | `color::BORDER` | `#9a7648` | parchment, 35 % toward the body ink |
-| `color::TEXT_MUTED` | `#36260f` | between the ink and the heading browns, AA everywhere |
-| `color::TEXT_FAINT` | `#3f2c14` | as above, a little lighter (darkened in round 4: small text on the grain) |
+| `color::TEXT_MUTED` | `#31220d` | between the ink and the heading browns, AA everywhere |
+| `color::TEXT_FAINT` | `#38270f` | as above, a little lighter (darkened twice: small text on the grain) |
 | `color::TEXT_ON_ACCENT` on stone | `#1f1c18` | stone dark: the stone accent is the gold, so its text is dark |
 | `color::OK` / `color::URGENT` | `#0a360b` / `#5a1800` | darkened state colours, AA on every Quest surface |
 | `quest::STONE_LIGHT` | `#44403a` | stone, 30 % toward the bevel light (selected sidebar plate) |

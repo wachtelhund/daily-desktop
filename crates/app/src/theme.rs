@@ -190,9 +190,9 @@ pub mod color {
     /// Primary text.
     pub const TEXT: Tok = Tok::stone(hex(0xededf0), hex(0x2b2013), hex(0xf0e2bf));
     /// Secondary text (AA on every surface).
-    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x36260f), hex(0xd8c7a2));
+    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x31220d), hex(0xd8c7a2));
     /// Tertiary labels (small caps, hints); still AA on every surface.
-    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x3f2c14), hex(0xc9b893));
+    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x38270f), hex(0xc9b893));
     /// Text on an accent fill.
     pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xebb600), hex(0x1f1c18));
 
@@ -470,6 +470,12 @@ pub mod size {
     pub const PAGE: SizeTok = SizeTok {
         classic: 24.0,
         quest: 26.0,
+    };
+    /// Muted and faint helper text: Classic as [`SMALL`], Quest a step up
+    /// (helper lines sit on textured parchment).
+    pub const HELPER: SizeTok = SizeTok {
+        classic: 12.0,
+        quest: 15.0,
     };
     /// Quest section labels (Cinzel).
     pub const LABEL_QUEST: f32 = 15.0;
