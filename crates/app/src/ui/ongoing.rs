@@ -823,16 +823,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
             .any(|&mi| app.card_move(&app.snap.matters[mi as usize].id).is_some());
     let items = list
         .iter()
-        .map(|&mi| {
-            let m = &app.snap.matters[mi as usize];
-            super::aura::Item {
-                id: m.id.clone(),
-                rarity: m.rarity,
-                working: app
-                    .matter_run(&m.id)
-                    .is_some_and(|r| r.phase == super::RunPhase::Working),
-            }
-        })
+        .map(|&mi| aura_item(app, &app.snap.matters[mi as usize]))
         .collect();
     let cards = iced::widget::responsive(move |area| {
         let two = area.width >= TWO_COLUMNS;
@@ -1062,6 +1053,17 @@ fn titled<'a>(
     }
 }
 
+/// A matter's aura: its rarity, pulsing while it works (0.8.1 working state).
+pub(super) fn aura_item(app: &App, m: &daily_core::matters::Matter) -> super::aura::Item {
+    super::aura::Item {
+        id: m.id.clone(),
+        rarity: m.rarity,
+        working: app
+            .matter_run(&m.id)
+            .is_some_and(|r| r.phase == super::RunPhase::Working),
+    }
+}
+
 /// The matter page. Quest: the same page inside a quest window (title plate
 /// with the title, its status and the way back; parchment for the rest).
 fn detail(app: &App, mi: u32) -> Element<'_, Message> {
@@ -1086,8 +1088,15 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     );
     iced::widget::scrollable(
         container(
-            container(super::quest_window::window(banner, body, false))
-                .max_width(layout::CONTENT_MAX),
+            // The window wears the matter's rarity aura (square, like its frame).
+            container(super::aura::around(
+                super::quest_window::window(banner, body, false),
+                aura_item(app, m),
+                0.0,
+                app.clock.boot,
+                app.clock.now,
+            ))
+            .max_width(layout::CONTENT_MAX),
         )
         .padding([space::XL, space::XL])
         .center_x(Length::Fill),
@@ -1123,11 +1132,21 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     top = top.push(actions(app, mi, m));
 
     let quest = theme::quest();
-    let mut col = column![boxed(top, space::XL, theme::card_accent)].spacing(if quest {
-        space::XL
+    let top = boxed(top, space::XL, theme::card_accent);
+    // The panel wears the matter's rarity aura (v0.8.4), pulsing while it works.
+    // Quest: the whole quest window wears it instead (see `detail`).
+    let top = if quest {
+        top
     } else {
-        space::LG
-    });
+        super::aura::around(
+            top,
+            aura_item(app, m),
+            super::aura::CORNER,
+            app.clock.boot,
+            app.clock.now,
+        )
+    };
+    let mut col = column![top].spacing(if quest { space::XL } else { space::LG });
 
     // Do it for me: exactly what the agent will do.
     if let Some(d) = &m.do_it {
