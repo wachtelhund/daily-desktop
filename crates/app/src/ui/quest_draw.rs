@@ -27,14 +27,10 @@ const PLATE: f32 = 24.0;
 /// The burnt rim's deepest reach into the parchment (px).
 const RIM: f32 = 20.0;
 
-/// A fill of `tex` tiled at a fixed scale ([`quest_tex::TILE`]), never
-/// stretched; optionally the parchment's burnt rim on top.
-struct Tiled {
-    tex: image::Handle,
-    rim: bool,
-}
+/// The parchment's burnt rim (drawn over the tiled grain).
+struct Rim;
 
-impl canvas::Program<Message> for Tiled {
+impl canvas::Program<Message> for Rim {
     type State = Cache;
 
     fn draw(
@@ -45,26 +41,7 @@ impl canvas::Program<Message> for Tiled {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        vec![cache.draw(renderer, bounds.size(), |f| {
-            let t = quest_tex::TILE;
-            let mut y = 0.0;
-            while y < bounds.height {
-                let mut x = 0.0;
-                while x < bounds.width {
-                    f.draw_image(
-                        // 1 px overlap: no hairline seam where tiles meet
-                        // (the tile is seamless, so the overlap is invisible).
-                        Rectangle::new(Point::new(x, y), Size::new(t + 1.0, t + 1.0)),
-                        canvas::Image::new(self.tex.clone()),
-                    );
-                    x += t;
-                }
-                y += t;
-            }
-            if self.rim {
-                burnt_rim(f, bounds.size());
-            }
-        })]
+        vec![cache.draw(renderer, bounds.size(), |f| burnt_rim(f, bounds.size()))]
     }
 }
 
@@ -109,16 +86,53 @@ fn burnt_rim(f: &mut Frame, s: Size) {
     }
 }
 
+/// A fill of `tex` tiled at a fixed scale ([`quest_tex::TILE`]), never
+/// stretched; optionally the parchment's burnt rim on top. The tiles are
+/// image widgets, not canvas images: the last row and column reach past the
+/// bounds, and only widget images are held by the container's clip in every
+/// renderer (canvas images were not in tiny-skia: stone showed below a
+/// short list of Quest cards).
 fn tiled<'a>(tex: image::Handle, rim: bool) -> Element<'a, Message> {
-    container(
-        canvas::Canvas::new(Tiled { tex, rim })
+    let grid = iced::widget::responsive(move |size| {
+        let t = quest_tex::TILE;
+        let cols = (size.width / t).ceil().max(1.0) as usize;
+        let rows = (size.height / t).ceil().max(1.0) as usize;
+        let mut col = iced::widget::Column::new();
+        for _ in 0..rows {
+            let mut row = iced::widget::Row::new();
+            for _ in 0..cols {
+                row = row.push(
+                    image(tex.clone())
+                        // 1 px overlap: no hairline seam where tiles meet
+                        // (the tile is seamless, so the overlap is invisible).
+                        .width(Length::Fixed(t + 1.0))
+                        .height(Length::Fixed(t + 1.0))
+                        .content_fit(ContentFit::Fill),
+                );
+            }
+            col = col.push(container(row).height(Length::Fixed(t)).clip(false));
+        }
+        container(col)
             .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .clip(true)
-    .into()
+            .height(Length::Fill)
+            .clip(true)
+            .into()
+    });
+    let mut layers = Stack::with_children([grid.into()])
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if rim {
+        layers = layers.push(
+            canvas::Canvas::new(Rim)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
+    }
+    container(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 /// `content` on the parchment: the smooth base stretched, the grain tiled

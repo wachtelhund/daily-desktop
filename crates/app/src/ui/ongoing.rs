@@ -566,6 +566,9 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     head = head
         .push(Space::new().width(Length::Fill))
         .push(meta_line(app, m));
+    if theme::quest() && !done {
+        head = head.push(super::snooze::chip_quest(mi));
+    }
     let title: Element<'a, Message> = column![
         super::widgets::clamp_in(
             &m.title,
@@ -1171,8 +1174,10 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
         Some(Message::ActFor(super::FixSubject::Matter(mi))),
     ));
     let mut right = Vec::new();
-    if m.state != MatterState::Done {
+    if m.state != MatterState::Done && !card {
         right.push(super::snooze::button_quest(app, mi, m));
+    }
+    if m.state != MatterState::Done {
         right.push(action(
             super::names::resolve(true),
             Some(Message::Resolve(mi)),

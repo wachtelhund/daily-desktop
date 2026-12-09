@@ -246,7 +246,21 @@ pub fn button_classic<'a>(app: &App, mi: u32, m: &Matter) -> Element<'a, Message
     .into()
 }
 
-/// Quest's window button for the same.
+/// Quest cards: a small "Snooze" in the card's head row (the footer bar is
+/// full).
+pub fn chip_quest<'a>(mi: u32) -> Element<'a, Message> {
+    button(
+        text("Snooze")
+            .size(size::SMALL)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding([space::XXS, space::SM])
+    .style(theme::chip(false))
+    .on_press(Message::Snooze(Msg::Menu(mi)))
+    .into()
+}
+
+/// Quest's window button for the same (the matter page's footer).
 pub fn button_quest<'a>(app: &App, mi: u32, m: &Matter) -> Element<'a, Message> {
     let label = if app.is_snoozed(&m.id) {
         "Snoozed"
@@ -367,23 +381,8 @@ pub fn section(app: &App) -> Element<'_, Message> {
     for mi in list {
         let m = &app.snap.matters[mi as usize];
         let wakes = app.wakes(&m.id).unwrap_or_default();
-        let (change, wake): (Element<'_, Message>, Element<'_, Message>) = if theme::quest() {
-            (
-                super::quest_window::action(
-                    "Change",
-                    Some(Message::Snooze(Msg::Change(m.id.clone()))),
-                ),
-                super::quest_window::action(
-                    "Wake now",
-                    Some(Message::Snooze(Msg::Wake(m.id.clone()))),
-                ),
-            )
-        } else {
-            (
-                small_button("Change", theme::button_ghost, Msg::Change(m.id.clone())),
-                small_button("Wake now", theme::button_ghost, Msg::Wake(m.id.clone())),
-            )
-        };
+        let change = small_button("Change", theme::button_ghost, Msg::Change(m.id.clone()));
+        let wake = small_button("Wake now", theme::button_ghost, Msg::Wake(m.id.clone()));
         let line = row![
             button(
                 row![
@@ -430,6 +429,71 @@ fn small_button<'a>(
     .style(style)
     .on_press(Message::Snooze(msg))
     .into()
+}
+
+/// Snap screens (`scripts/snap.sh`, both looks): the home with snoozed
+/// matters (section open) and the menu, fresh and for a snoozed matter.
+#[cfg(test)]
+pub fn screens() -> Vec<(&'static str, &'static str, App)> {
+    use super::demo;
+    use super::snap::demo_app;
+    let base = || {
+        let mut a = demo_app(demo::snapshot());
+        a.snooze.fake_now = Some(demo::now());
+        a
+    };
+    let snoozed = || {
+        let mut a = base();
+        let list = super::ongoing::split(&a).0;
+        let presets = [
+            Preset::Tomorrow,
+            Preset::UntilChange,
+            Preset::LaterToday,
+            Preset::NextWeek,
+            Preset::Hour,
+        ];
+        for (&mi, p) in list.iter().rev().zip(presets) {
+            let _ = a.update(Message::Snooze(Msg::Menu(mi)));
+            let _ = a.update(Message::Snooze(Msg::Pick(p)));
+        }
+        a.notice = None;
+        a
+    };
+    let home = {
+        let mut a = snoozed();
+        a.snooze.open = true;
+        a
+    };
+    let menu = {
+        let mut a = base();
+        let mi = super::ongoing::split(&a).0[0];
+        let _ = a.update(Message::Snooze(Msg::Menu(mi)));
+        a.snooze.sel = 2;
+        a
+    };
+    let again = {
+        let mut a = snoozed();
+        let id = a.snooze.all.keys().next().cloned().unwrap_or_default();
+        let _ = a.update(Message::Snooze(Msg::Change(id)));
+        a
+    };
+    vec![
+        (
+            "home-snoozed",
+            "Ongoing with matters snoozed: the Snoozed section open, when each wakes",
+            home,
+        ),
+        (
+            "snooze-menu",
+            "The snooze menu: five presets with their wake times (keys 1-5)",
+            menu,
+        ),
+        (
+            "snooze-menu-snoozed",
+            "The snooze menu for a snoozed matter: when it wakes and Wake now",
+            again,
+        ),
+    ]
 }
 
 #[cfg(test)]
