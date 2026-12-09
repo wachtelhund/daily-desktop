@@ -66,4 +66,4 @@ ai-sheet-plan 3303b4c9ae77e170
 update-downloading ee1722109fc12361
 update-rolled-back 6b0c6ee502e39024
 update-ready 89e56e1117e9718b
-settings-appearance 4463fccf301e729e
+settings-appearance 94772672dcbce610
