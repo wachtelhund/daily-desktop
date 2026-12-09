@@ -48,6 +48,13 @@ pub fn faint<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 
 /// Small-caps section label ("TODAY IN BRIEF"). Pass the text in capitals.
 pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    if theme::quest() {
+        // Quest: section headings in the title face, larger, heading ink.
+        return text(s)
+            .size(size::BODY)
+            .font(theme::HEADING)
+            .color(color::HEADING);
+    }
     text(s)
         .size(size::SMALL)
         .font(theme::SANS_SEMIBOLD)

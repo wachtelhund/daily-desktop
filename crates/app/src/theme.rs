@@ -171,45 +171,45 @@ pub mod color {
     use super::*;
 
     /// Window background (near-black neutral grey).
-    pub const BG: Tok = Tok::stone(hex(0x0e0e11), hex(0xe8d6a8), hex(0x1f1f22));
+    pub const BG: Tok = Tok::stone(hex(0x0e0e11), hex(0xd6a465), hex(0x1f1c18));
     /// Sidebar, top bar, sheets.
-    pub const BG_RAISED: Tok = Tok::stone(hex(0x131316), hex(0xdfca98), hex(0x2b2b2e));
+    pub const BG_RAISED: Tok = Tok::stone(hex(0x131316), hex(0xcea168), hex(0x2e2923));
     /// Cards and panels.
-    pub const SURFACE: Tok = Tok::stone(hex(0x18181c), hex(0xf0e3c0), hex(0x2b2b2e));
+    pub const SURFACE: Tok = Tok::stone(hex(0x18181c), hex(0xdfb887), hex(0x2e2923));
     /// Insets inside a panel, inputs, raised rows.
-    pub const SURFACE_2: Tok = Tok::stone(hex(0x1e1e23), hex(0xe9d9b0), hex(0x333337));
+    pub const SURFACE_2: Tok = Tok::stone(hex(0x1e1e23), hex(0xdbaf77), hex(0x36322b));
     /// Hovered rows / buttons (about +2-3 % lightness over `SURFACE_2`).
-    pub const SURFACE_HOVER: Tok = Tok::stone(hex(0x232328), hex(0xe2cf9f), hex(0x3a3a3f));
+    pub const SURFACE_HOVER: Tok = Tok::stone(hex(0x232328), hex(0xd8a96e), hex(0x3a3630));
     /// Selected rows / pressed.
-    pub const SURFACE_ACTIVE: Tok = Tok::stone(hex(0x28282e), hex(0xd8c28e), hex(0x4a4a4f));
+    pub const SURFACE_ACTIVE: Tok = Tok::stone(hex(0x28282e), hex(0xd09f62), hex(0x44403a));
     /// Hairline borders and dividers.
-    pub const BORDER: Tok = Tok::stone(hex(0x2a2a30), hex(0xa88a5c), hex(0x4a4a4f));
+    pub const BORDER: Tok = Tok::stone(hex(0x2a2a30), hex(0x9a7648), hex(0x44403a));
     /// Hovered hairline: a slightly lighter neutral.
-    pub const BORDER_HOVER: Tok = Tok::stone(hex(0x3a3a42), hex(0x7a5c30), hex(0x8c8c90));
+    pub const BORDER_HOVER: Tok = Tok::stone(hex(0x3a3a42), hex(0x845542), hex(0x767770));
 
     /// Primary text.
-    pub const TEXT: Tok = Tok::stone(hex(0xededf0), hex(0x2a1a0a), hex(0xf0e2bf));
+    pub const TEXT: Tok = Tok::stone(hex(0xededf0), hex(0x2b2013), hex(0xf0e2bf));
     /// Secondary text (AA on every surface).
-    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x4f3a20), hex(0xd8c7a2));
+    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x36260f), hex(0xd8c7a2));
     /// Tertiary labels (small caps, hints); still AA on every surface.
-    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x5e4628), hex(0xc9b893));
+    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x4c3519), hex(0xc9b893));
     /// Text on an accent fill.
-    pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xffd100), hex(0xffd100));
+    pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xebb600), hex(0xebb600));
 
     /// THE accent (v0.5.2: one accent, violet): primary action, selection,
     /// links, focus, "needs you". AA as text on every surface and as a fill
     /// under `TEXT_ON_ACCENT`.
-    pub const ACCENT: Tok = Tok::stone(hex(0x9d8cff), hex(0x7a0f0a), hex(0xffd100));
+    pub const ACCENT: Tok = Tok::stone(hex(0x9d8cff), hex(0x5d0000), hex(0xebb600));
     /// State: ok / active / done / synced. Small text and pill tints only.
-    pub const OK: Tok = Tok::stone(hex(0x56c596), hex(0x1d5e1d), hex(0x7ccf7c));
+    pub const OK: Tok = Tok::stone(hex(0x56c596), hex(0x0a360b), hex(0x7ccf7c));
     /// State: blocked / urgent / errors. Small text and pill tints only.
-    pub const URGENT: Tok = Tok::stone(hex(0xe5884a), hex(0x8f2f00), hex(0xff9a4a));
+    pub const URGENT: Tok = Tok::stone(hex(0xe5884a), hex(0x5a1800), hex(0xff9a4a));
 
-    /// Page titles: Classic = primary text, Quest = the red-brown heading ink.
-    pub const HEADING: Tok = Tok::new(hex(0xededf0), hex(0x6b1d0e));
+    /// Page titles: Classic = primary text, Quest = the dark brown heading ink.
+    pub const HEADING: Tok = Tok::stone(hex(0xededf0), hex(0x481a08), hex(0xd6b610));
 
     /// Dimmed backdrop behind modal sheets (palette, AI sheet, help).
-    pub const BACKDROP: Tok = Tok::new(alpha(BG.classic, 0.78), alpha(hex(0x1a1208), 0.62));
+    pub const BACKDROP: Tok = Tok::new(alpha(BG.classic, 0.78), alpha(hex(0x090c08), 0.62));
 
     /// Matter rarity (v0.8.2), classic fantasy-game colours: the aura behind an Ongoing card
     /// (ui/aura.rs) and the rarity badge.
@@ -232,32 +232,54 @@ pub mod color {
 pub mod quest {
     use super::*;
 
-    /// Parchment: centre (= `color::BG` in Quest) and the warmer edge.
-    pub const PARCHMENT: Color = hex(0xe8d6a8);
-    pub const PARCHMENT_EDGE: Color = hex(0xc9ad78);
+    // v0.9.1: sampled from the reference (median over patches); the table
+    // with coordinates is docs/quest-theme-colours.md. "derived" = not in the
+    // reference, made from the sampled values.
+
+    /// Parchment: centre (= `color::BG` in Quest), a deeper tone (top bar,
+    /// sheets) and the torn rim.
+    pub const PARCHMENT: Color = hex(0xd6a465);
+    pub const PARCHMENT_DEEP: Color = hex(0xcea168);
+    pub const PARCHMENT_EDGE: Color = hex(0x845542);
     /// The darker rim of the parchment vignette (used at low alpha).
-    pub const VIGNETTE: Color = hex(0x8a6a3a);
-    /// Body ink and the red-brown of headings.
-    pub const INK: Color = hex(0x2a1a0a);
-    pub const HEADING: Color = hex(0x6b1d0e);
-    pub const HEADING_DEEP: Color = hex(0x5a1a0c);
-    /// The stone / metal frame and its grey bevel.
-    pub const STONE: Color = hex(0x2b2b2e);
-    pub const STONE_LIGHT: Color = hex(0x4a4a4f);
-    pub const BEVEL_LIGHT: Color = hex(0x8c8c90);
-    pub const BEVEL_DARK: Color = hex(0x151517);
-    /// Gold: banner titles, button text, quest markers.
-    pub const GOLD: Color = hex(0xffd100);
-    /// Gold trim around buttons and badges.
-    pub const GOLD_TRIM: Color = hex(0xc9a227);
-    pub const GOLD_TRIM_DARK: Color = hex(0x6e5410);
-    /// Buttons: dark red, top to bottom.
-    pub const RED: Color = hex(0x7a0f0a);
-    pub const RED_DEEP: Color = hex(0x4a0806);
-    pub const RED_LIGHT: Color = hex(0xa8281e);
-    /// The close X.
-    pub const CLOSE: Color = hex(0xc0281c);
-    /// Quest markers: outline, and the grey "working / waiting" variant.
+    pub const VIGNETTE: Color = hex(0x895642);
+    /// Body ink.
+    pub const INK: Color = hex(0x2b2013);
+    /// Headings: dark red-brown (v0.9.1 expanded brief), a red shift of the
+    /// sampled heading brown #48310e (still >= 6:1 on the parchment).
+    pub const HEADING: Color = hex(0x481a08);
+    pub const HEADING_DEEP: Color = hex(0x3a2a0c);
+    /// The stone / metal frame and its bevel; STONE_LIGHT is derived (the
+    /// selected sidebar plate).
+    pub const STONE: Color = hex(0x2e2923);
+    pub const STONE_LIGHT: Color = hex(0x44403a);
+    pub const BEVEL_LIGHT: Color = hex(0x767770);
+    pub const BEVEL_DARK: Color = hex(0x090c08);
+    /// The title banner: plate and title text.
+    pub const BANNER: Color = hex(0x292829);
+    pub const BANNER_TEXT: Color = hex(0xf1f0f0);
+    /// Gold: button text, selected items.
+    pub const GOLD: Color = hex(0xebb600);
+    /// Brighter gold (the close X glyph); and a derived dark gold trim.
+    pub const GOLD_TRIM: Color = hex(0xd6b610);
+    pub const GOLD_TRIM_DARK: Color = hex(0x6a5200);
+    /// Buttons: dark red, top to bottom; RED_LIGHT is the close X's red.
+    pub const RED: Color = hex(0x5d0000);
+    pub const RED_DEEP: Color = hex(0x520000);
+    pub const RED_LIGHT: Color = hex(0x730000);
+    /// Button frame: a black edge with a grey metal bevel.
+    pub const BUTTON_EDGE: Color = hex(0x000000);
+    pub const BUTTON_BEVEL: Color = hex(0x737173);
+    /// The close X: red plate, gold glyph.
+    pub const CLOSE: Color = hex(0x730000);
+    pub const CLOSE_GLYPH: Color = hex(0xd6b610);
+    /// Scrollbar: black track, grey stone thumb with a near-black edge.
+    pub const SCROLL_TRACK: Color = hex(0x000000);
+    pub const SCROLL_THUMB: Color = hex(0x525047);
+    pub const SCROLL_EDGE: Color = hex(0x0d0d0b);
+    /// Quest markers (not in the reference; spec A values): yellow, its
+    /// outline, and the grey "working / waiting" variant.
+    pub const MARKER: Color = hex(0xffd100);
     pub const MARKER_OUTLINE: Color = hex(0x1a1000);
     pub const MARKER_GREY: Color = hex(0x9d9d9d);
 }
@@ -386,7 +408,7 @@ pub mod motion {
 // docs/THIRD-PARTY.md)
 // ---------------------------------------------------------------------------
 
-pub const FONT_FILES: [&[u8]; 10] = [
+pub const FONT_FILES: [&[u8]; 11] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../assets/fonts/Inter-Bold.ttf"),
@@ -394,6 +416,7 @@ pub const FONT_FILES: [&[u8]; 10] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
     // Quest (v0.9.0): Alegreya (body) and Cinzel (titles), both OFL.
     include_bytes!("../assets/fonts/Alegreya-Regular.ttf"),
+    include_bytes!("../assets/fonts/Alegreya-Medium.ttf"),
     include_bytes!("../assets/fonts/Alegreya-SemiBold.ttf"),
     include_bytes!("../assets/fonts/Alegreya-Bold.ttf"),
     include_bytes!("../assets/fonts/Cinzel-SemiBold.ttf"),
@@ -416,9 +439,10 @@ const fn weight(f: Font, w: font::Weight) -> Font {
 pub const DEFAULT_FONT: Font = INTER;
 
 /// UI text.
+/// (Quest: Alegreya Medium, sturdier on the textured parchment.)
 pub const SANS: FontTok = FontTok {
     classic: INTER,
-    quest: ALEGREYA,
+    quest: weight(ALEGREYA, font::Weight::Medium),
 };
 pub const SANS_SEMIBOLD: FontTok = FontTok {
     classic: weight(INTER, font::Weight::Semibold),
@@ -431,7 +455,7 @@ pub const SANS_BOLD: FontTok = FontTok {
 /// Numbers, times, timestamps, counts, shortcuts (Quest: the body serif).
 pub const MONO: FontTok = FontTok {
     classic: JETBRAINS,
-    quest: ALEGREYA,
+    quest: weight(ALEGREYA, font::Weight::Medium),
 };
 pub const MONO_BOLD: FontTok = FontTok {
     classic: weight(JETBRAINS, font::Weight::Bold),

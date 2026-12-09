@@ -30,6 +30,9 @@ const VIGNETTE_REACH: f32 = 0.16;
 const VIGNETTE_STEPS: u16 = 18;
 /// Opacity of the darkest (outermost) vignette stroke.
 const VIGNETTE_ALPHA: f32 = 0.30;
+/// How far the outermost band goes toward the parchment's torn rim (v0.9.1:
+/// the sampled rim is a dark brown, so a part of it, keeping text readable).
+const EDGE_STRENGTH: f32 = 0.3;
 
 fn edge(c: Color, w: f32) -> Border {
     Border {
@@ -99,7 +102,7 @@ pub fn band_at(inset: f32, short: f32) -> Option<u16> {
 /// Colour of vignette band `i` (0 = outermost) of `n`.
 pub fn vignette_band(i: u16, n: u16) -> Color {
     let t = 1.0 - f32::from(i) / f32::from(n.max(1));
-    let edge_tone = alpha(q::PARCHMENT_EDGE, t.powf(1.6) * 0.85);
+    let edge_tone = alpha(q::PARCHMENT_EDGE, t.powf(1.6) * EDGE_STRENGTH);
     let rim_tone = VIGNETTE_ALPHA * t.powi(3);
     // Composite the rim colour over the edge tone (both on parchment).
     let a = edge_tone.a + rim_tone * (1.0 - edge_tone.a);
@@ -227,11 +230,12 @@ fn rule(_: &Theme) -> container::Style {
 
 /// Row tones on parchment: (hovered, expanded) fills.
 pub const ROW_HOVER: Color = Color {
-    a: 0.10,
+    a: 0.08,
     ..q::VIGNETTE
 };
+// v0.9.1: lighter shades on the darker sampled parchment (text stays AA).
 pub const ROW_OPEN: Color = Color {
-    a: 0.16,
+    a: 0.12,
     ..q::VIGNETTE
 };
 
@@ -379,9 +383,11 @@ mod tests {
                 "band {i} darker than the one outside it"
             );
         }
+        // v0.9.1: the sampled rim is dark brown; the vignette goes at least
+        // halfway there (text near the edge must stay readable).
         assert!(
-            shade(0) < lum(q::PARCHMENT_EDGE) + 0.02,
-            "rim reaches the edge tone"
+            shade(0) <= (lum(q::PARCHMENT) + lum(q::PARCHMENT_EDGE)) / 2.0,
+            "rim goes at least halfway to the edge tone"
         );
         assert_eq!(vignette_band(n, n), Color::TRANSPARENT);
     }

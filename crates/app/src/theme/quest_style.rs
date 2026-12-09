@@ -163,10 +163,11 @@ pub fn button_primary(status: button::Status) -> button::Style {
 
 /// Secondary: a parchment plate, ink text, brown trim.
 pub fn button_ghost(status: button::Status) -> button::Style {
-    let light = Color::from_rgb8(0xf8, 0xef, 0xd6);
-    let base = Color::from_rgb8(0xeb, 0xdc, 0xb4);
-    let deep = Color::from_rgb8(0xd9, 0xc3, 0x8c);
-    let rim = Color::from_rgb8(0xa8, 0x8a, 0x5c);
+    // Derived from the sampled parchment (the reference has no secondary).
+    let light = mix(q::PARCHMENT, Color::WHITE, 0.4);
+    let base = color::SURFACE.quest;
+    let deep = color::SURFACE_ACTIVE.quest;
+    let rim = q::PARCHMENT_EDGE;
     let (bg, text, trim) = match status {
         button::Status::Active => (
             bevel(base, deep, light, rim, false),
@@ -203,7 +204,7 @@ pub fn chip(selected: bool, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     if selected {
         let mut s = button_primary(button::Status::Active);
-        s.border = edge(q::GOLD_TRIM_DARK, stroke::HAIRLINE, R);
+        s.border = edge(q::BUTTON_EDGE, stroke::HAIRLINE, R);
         return s;
     }
     button::Style {
@@ -231,10 +232,11 @@ pub fn chip(selected: bool, status: button::Status) -> button::Style {
     }
 }
 
-/// A card: lighter parchment with a brown trim.
+/// A card: a lighter wash over the textured parchment (the grain shows
+/// through) with a brown trim.
 pub fn card() -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE.quest)),
+        background: Some(Background::Color(alpha(color::SURFACE.quest, 0.45))),
         border: edge(color::BORDER_HOVER.quest, stroke::HAIRLINE, R),
         text_color: Some(color::TEXT.quest),
         ..Default::default()
@@ -281,7 +283,7 @@ pub fn nav_item(selected: bool, status: button::Status) -> button::Style {
 /// The top bar: a darker band of parchment.
 pub fn topbar() -> container::Style {
     container::Style {
-        background: Some(Background::Color(q::PARCHMENT_EDGE)),
+        background: Some(Background::Color(q::PARCHMENT_DEEP)),
         text_color: Some(color::TEXT.quest),
         ..Default::default()
     }
@@ -325,34 +327,6 @@ pub fn checkbox(done: bool) -> container::Style {
     }
 }
 
-/// The parchment vignette: the page darkens toward its rim (warmer edge
-/// parchment, then a low-alpha brown). Two layers, across and down; drawn
-/// under the page content, never over it.
-pub fn vignette(across: bool) -> container::Style {
-    let rim = alpha(q::VIGNETTE, 0.30);
-    let warm = alpha(q::PARCHMENT_EDGE, 0.35);
-    let clear = alpha(q::PARCHMENT_EDGE, 0.0);
-    let mut g = Linear::new(Radians(if across {
-        std::f32::consts::FRAC_PI_2
-    } else {
-        std::f32::consts::PI
-    }));
-    for (o, c) in [
-        (0.0, rim),
-        (0.04, warm),
-        (0.16, clear),
-        (0.84, clear),
-        (0.96, warm),
-        (1.0, rim),
-    ] {
-        g = g.add_stop(o, c);
-    }
-    container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(g))),
-        ..Default::default()
-    }
-}
-
 /// The rarity badge on parchment: a stone plate (like an item's label) so
 /// every rarity colour, white included, reads; trim in the colour.
 pub fn rarity_badge(c: Color) -> container::Style {
@@ -365,10 +339,11 @@ pub fn rarity_badge(c: Color) -> container::Style {
 }
 
 /// Fields are a paler parchment than the page.
+/// (Derived: the sampled parchment, 35 % toward white.)
 pub const FIELD: Color = Color::from_rgb(
-    0xf6 as f32 / 255.0,
-    0xed as f32 / 255.0,
-    0xd6 as f32 / 255.0,
+    0xe4 as f32 / 255.0,
+    0xc4 as f32 / 255.0,
+    0x9b as f32 / 255.0,
 );
 
 fn field_edge(focused: bool, hovered: bool) -> Border {
@@ -411,7 +386,8 @@ pub fn editor(status: text_editor::Status) -> text_editor::Style {
     }
 }
 
-/// Scrollbars: a parchment track and thumb, each with a thin dark edge.
+/// Scrollbars (v0.9.1 expanded brief): a parchment track and a darker
+/// brown thumb, each with a thin dark border.
 pub fn scrollbar(status: scrollable::Status) -> scrollable::Style {
     use scrollable::{AutoScroll, Rail, Scroller, Style};
     let active = matches!(
@@ -419,15 +395,15 @@ pub fn scrollbar(status: scrollable::Status) -> scrollable::Style {
         scrollable::Status::Dragged { .. } | scrollable::Status::Hovered { .. }
     );
     let rail = Rail {
-        background: Some(Background::Color(alpha(q::PARCHMENT_EDGE, 0.55))),
-        border: edge(alpha(q::INK, 0.35), stroke::HAIRLINE, R),
+        background: Some(Background::Color(alpha(q::PARCHMENT_DEEP, 0.85))),
+        border: edge(alpha(q::INK, 0.55), stroke::HAIRLINE, R),
         scroller: Scroller {
             background: Background::Color(if active {
-                mix(q::PARCHMENT_EDGE, q::VIGNETTE, 0.35)
+                mix(q::PARCHMENT_EDGE, q::INK, 0.25)
             } else {
                 q::PARCHMENT_EDGE
             }),
-            border: edge(color::TEXT_MUTED.quest, stroke::HAIRLINE, R),
+            border: edge(q::BEVEL_DARK, stroke::HAIRLINE, R),
         },
     };
     Style {

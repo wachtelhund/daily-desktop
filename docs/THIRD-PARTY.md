@@ -14,7 +14,7 @@ font's full license text, with its copyright line, sits next to the font files i
 | --- | --- | --- | --- | --- |
 | Inter | `Inter-Regular/SemiBold/Bold.ttf` | Classic UI text | https://github.com/rsms/inter | OFL 1.1, `OFL-Inter.txt` |
 | JetBrains Mono | `JetBrainsMono-Regular/Bold.ttf` | Classic numbers, times, shortcuts | https://github.com/JetBrains/JetBrainsMono | OFL 1.1, `OFL-JetBrainsMono.txt` |
-| Alegreya | `Alegreya-Regular/SemiBold/Bold.ttf` | Quest look: body text and numbers | https://github.com/huertatipografica/Alegreya (static Latin builds from Fontsource) | OFL 1.1, `OFL-Alegreya.txt` |
+| Alegreya | `Alegreya-Regular/Medium/SemiBold/Bold.ttf` | Quest look: body text (Medium) and numbers | https://github.com/huertatipografica/Alegreya (static Latin builds from Fontsource) | OFL 1.1, `OFL-Alegreya.txt` |
 | Cinzel | `Cinzel-SemiBold/Bold.ttf` | Quest look: page titles and banners | https://github.com/NDISCOVER/Cinzel (static Latin builds from Fontsource) | OFL 1.1, `OFL-Cinzel.txt` |
 
 The OFL allows bundling and redistribution with software. The fonts are not sold on their own,

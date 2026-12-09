@@ -14,6 +14,7 @@
 //! reference (numbers only: docs/quest-window-colours.md).
 
 use super::Message;
+use super::quest_draw;
 use crate::theme::{self, alpha, mix, quest, size, space};
 use iced::widget::canvas::{self, Path, Stroke};
 use iced::widget::{Row, Space, button, column, container, row, stack, text};
@@ -32,27 +33,18 @@ pub const HEADING: f32 = 16.0;
 /// Title on the plate: the matter view, a panel.
 pub const TITLE_PAGE: f32 = 16.0;
 pub const TITLE_PANEL: f32 = 15.0;
-/// The metal frame's width around the plate, parchment and footer.
-const FRAME: f32 = 6.0;
 /// Close X: plate and glyph edge.
 const CLOSE: f32 = 26.0;
 const CLOSE_GLYPH: f32 = 10.0;
-/// How far in the parchment's warm edge and dark rim reach.
-const WARM_DEPTH: usize = 22;
-const RIM_DEPTH: usize = 6;
-const RING: f32 = 2.0;
 
 /// What a painted layer draws behind its content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Paint {
-    /// Dark metal with a raised grey bevel and small grey corner studs.
-    Frame,
     /// The title plate: black outline, lit top rim, dark body, grey lower
     /// rim, a rivet at each end.
     Banner,
-    /// Parchment, warm at the edges, a dark low-alpha rim, sunken edge.
-    Parchment,
-    /// The footer bar: dark stone, black outline, a faint lit top line.
+    /// The footer bar's edges over the stone texture: a tint toward the
+    /// sampled footer colour, black outline, a faint lit top line.
     Footer,
     /// The metal rim around a button or the close plate.
     Rim,
@@ -101,18 +93,6 @@ fn outline(out: &mut Vec<Quad>, b: Rectangle, c: Color) {
     bevel(out, b, 1.0, c, c);
 }
 
-/// Rings from the edge inward, alpha `max` at the edge falling to 0.
-fn falloff(out: &mut Vec<Quad>, b: Rectangle, c: Color, max: f32, depth: usize) {
-    for i in 0..depth {
-        let k = 1.0 - i as f32 / depth as f32;
-        out.push(Quad {
-            bounds: shrink(b, i as f32 * RING),
-            fill: Color::TRANSPARENT,
-            border: Some((RING, alpha(c, max * k * k))),
-        });
-    }
-}
-
 /// A small diamond rivet centred on (`cx`, `cy`): stacked bars, light upper
 /// half and darker lower half, with a dark outline.
 fn rivet(out: &mut Vec<Quad>, cx: f32, cy: f32) {
@@ -141,24 +121,6 @@ fn rivet(out: &mut Vec<Quad>, cx: f32, cy: f32) {
 pub fn plan(p: Paint, b: Rectangle) -> Vec<Quad> {
     let mut q = Vec::new();
     match p {
-        Paint::Frame => {
-            q.push(bar(b.x, b.y, b.width, b.height, quest::STONE));
-            outline(&mut q, b, rc::OUTLINE);
-            bevel(
-                &mut q,
-                shrink(b, 1.0),
-                2.0,
-                quest::BEVEL_LIGHT,
-                quest::BEVEL_DARK,
-            );
-            bevel(
-                &mut q,
-                shrink(b, 4.0),
-                1.0,
-                alpha(quest::BEVEL_DARK, 0.8),
-                alpha(quest::STONE_LIGHT, 0.9),
-            );
-        }
         Paint::Banner => {
             let half = (b.height / 2.0).floor();
             q.push(bar(b.x, b.y, b.width, half, rc::PLATE));
@@ -177,28 +139,15 @@ pub fn plan(p: Paint, b: Rectangle) -> Vec<Quad> {
             rivet(&mut q, b.x + 7.0, cy);
             rivet(&mut q, b.x + b.width - 7.0, cy);
         }
-        Paint::Parchment => {
-            q.push(bar(b.x, b.y, b.width, b.height, quest::PARCHMENT));
-            falloff(&mut q, b, quest::PARCHMENT_EDGE, 0.85, WARM_DEPTH);
-            falloff(&mut q, b, quest::VIGNETTE, 0.35, RIM_DEPTH);
-            // Sunken into the frame: shadow on top/left, light on bottom/right.
-            bevel(
-                &mut q,
-                b,
-                1.0,
-                quest::BEVEL_DARK,
-                alpha(quest::BEVEL_LIGHT, 0.6),
-            );
-        }
         Paint::Footer => {
             let half = (b.height / 2.0).floor();
-            q.push(bar(b.x, b.y, b.width, half, rc::FOOTER));
+            q.push(bar(b.x, b.y, b.width, half, alpha(rc::FOOTER, 0.55)));
             q.push(bar(
                 b.x,
                 b.y + half,
                 b.width,
                 b.height - half,
-                rc::FOOTER_LOW,
+                alpha(rc::FOOTER_LOW, 0.65),
             ));
             outline(&mut q, b, rc::OUTLINE);
             q.push(bar(
@@ -376,8 +325,7 @@ pub fn window<'a>(
     fill: bool,
 ) -> Element<'a, Message> {
     let h = if fill { Length::Fill } else { Length::Shrink };
-    let sheet = painted(
-        Paint::Parchment,
+    let sheet = quest_draw::parchment(
         container(body)
             .padding([space::LG, space::XL])
             .width(Length::Fill)
@@ -387,10 +335,7 @@ pub fn window<'a>(
     if let Some(f) = footer {
         col = col.push(f);
     }
-    painted(
-        Paint::Frame,
-        container(col).padding(FRAME).width(Length::Fill).height(h),
-    )
+    quest_draw::frame(container(col).width(Length::Fill).height(h))
 }
 
 /// A card as a small window (Ongoing): `body` on the parchment, the
@@ -400,22 +345,15 @@ pub fn card_window<'a>(
     body: impl Into<Element<'a, Message>>,
     footer: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut col = column![painted(
-        Paint::Parchment,
+    let mut col = column![quest_draw::parchment(
         container(body).padding(space::LG).width(Length::Fill),
     )]
     .spacing(space::XXS);
     if let Some(f) = footer {
         col = col.push(f);
     }
-    painted(
-        Paint::Frame,
-        container(col).padding(CARD_FRAME).width(Length::Fill),
-    )
+    quest_draw::frame(container(col).width(Length::Fill))
 }
-
-/// A card's frame width (thinner than a window's).
-const CARD_FRAME: f32 = 4.0;
 
 /// The title plate: `title` centred in light text, rivets at the ends; the
 /// red close X beside it when `close` is given.
@@ -465,14 +403,14 @@ pub fn footer<'a>(
     for e in right {
         r = r.push(e);
     }
-    painted(
+    quest_draw::stone(painted(
         Paint::Footer,
         container(r)
             .padding([space::XS, space::XS])
             .height(Length::Fixed(FOOTER_H))
             .center_y(Length::Fixed(FOOTER_H))
             .width(Length::Fill),
-    )
+    ))
 }
 
 /// The footer bar's height (a button and its rim, with a little room).
@@ -557,26 +495,9 @@ pub fn section<'a>(
     if let Some(a) = action {
         head = head.push(a);
     }
-    column![head, rule(), body.into()].spacing(space::MD).into()
-}
-
-/// A thin ink rule under a heading (with a lighter line below: pressed in).
-pub fn rule<'a>() -> Element<'a, Message> {
-    column![
-        container(Space::new().height(1.0))
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(alpha(quest::HEADING, 0.45).into()),
-                ..Default::default()
-            }),
-        container(Space::new().height(1.0))
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(alpha(quest::PARCHMENT, 0.9).into()),
-                ..Default::default()
-            }),
-    ]
-    .into()
+    column![head, quest_draw::ornament(), body.into()]
+        .spacing(space::MD)
+        .into()
 }
 
 /// `content` with a short tooltip below it (the app's tooltip style).
@@ -696,13 +617,7 @@ mod tests {
         }
     }
 
-    const ALL: [Paint; 5] = [
-        Paint::Frame,
-        Paint::Banner,
-        Paint::Parchment,
-        Paint::Footer,
-        Paint::Rim,
-    ];
+    const ALL: [Paint; 3] = [Paint::Banner, Paint::Footer, Paint::Rim];
 
     fn inside(q: &Quad, b: Rectangle) -> bool {
         q.bounds.x >= b.x - 0.01
@@ -726,27 +641,19 @@ mod tests {
         assert_eq!(banner[0].fill, rc::PLATE);
         assert_eq!(banner[1].fill, rc::PLATE_LOW);
         assert!(banner.iter().any(|q| q.fill == rc::PLATE_RIM_LIGHT));
+        // The footer tints the stone toward the sampled colour.
         let footer = plan(Paint::Footer, r());
-        assert_eq!(footer[0].fill, rc::FOOTER);
+        assert_eq!(
+            Color {
+                a: 1.0,
+                ..footer[0].fill
+            },
+            rc::FOOTER
+        );
         // Rims: lit top, shadowed bottom.
         let rim = plan(Paint::Rim, r());
         assert_eq!(rim[0].fill, rc::RIM_LIGHT);
         assert_eq!(rim[2].fill, rc::RIM_DARK);
-        let sheet = plan(Paint::Parchment, r());
-        assert_eq!(sheet[0].fill, quest::PARCHMENT);
-    }
-
-    #[test]
-    fn the_vignette_is_strongest_at_the_edge_and_fades_inward() {
-        let sheet = plan(Paint::Parchment, r());
-        let warm: Vec<f32> = sheet
-            .iter()
-            .filter_map(|q| q.border)
-            .filter(|(_, c)| Color { a: 1.0, ..*c } == quest::PARCHMENT_EDGE)
-            .map(|(_, c)| c.a)
-            .collect();
-        assert_eq!(warm.len(), WARM_DEPTH);
-        assert!(warm.windows(2).all(|w| w[0] > w[1]), "{warm:?}");
     }
 
     #[test]

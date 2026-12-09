@@ -1117,7 +1117,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         .max_width(layout::CONTENT_MAX)
         .height(Length::Fill),
     )
-    .padding([space::XL, space::XL])
+    .padding(space::SM)
     .center_x(Length::Fill)
     .height(Length::Fill)
     .into()
@@ -1379,8 +1379,11 @@ mod tests {
         set_kind(Kind::Classic);
         assert!(header(&a).is_some());
         assert_eq!(resolve_label(400.0), "Mark resolved");
+        assert!(!super::super::page::windowed(&a));
         set_kind(Kind::Quest);
         assert!(header(&a).is_none(), "the window carries the title");
+        // ...and the shell does not frame it a second time.
+        assert!(super::super::page::windowed(&a));
         let _ = view(&a);
         assert_eq!(resolve_label(400.0), "Complete");
         assert_eq!(resolve_label(10.0), "Complete");
