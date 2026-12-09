@@ -601,6 +601,14 @@ pub fn apply_agent(
         }
         crate::agent::apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
         store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
+        // A request that needed the user and is now finished: its row is "Answered later".
+        if before
+            .as_ref()
+            .is_some_and(|b| b.status == daily_core::ResultStatus::NeedsYou)
+            && r.status.is_final()
+        {
+            crate::agent::note_answered(store, &id, now)?;
+        }
         // Memory: the result's matter, else the request's (an approve's: its proposal's).
         if let Some(c) = mem.filter(|c| !c.is_empty()) {
             let matter = r

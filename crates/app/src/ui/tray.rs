@@ -805,6 +805,10 @@ mod tests {
             retried_as: None,
             retry_of: None,
             warning: None,
+            answered_later: false,
+            target: daily_core::matters::RowTarget::Request {
+                request_id: id.into(),
+            },
         };
         // A fresh app (after a restart) gets the list back.
         let mut t = Tray::default();
