@@ -610,6 +610,7 @@ mod tests {
         assert_eq!(store.evidence_keys("ab").unwrap(), ["ab:1"]);
 
         let m = Matter {
+            rarity: Default::default(),
             id: "m".into(),
             title: "T".into(),
             status: "S".into(),
@@ -633,7 +634,6 @@ mod tests {
                 source_id: Some("a".into()),
             }],
             tags: Vec::new(),
-            rarity: Default::default(),
         };
         store.upsert(&[m]).unwrap();
         let snap = store.load_snapshot().unwrap();

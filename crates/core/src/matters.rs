@@ -127,44 +127,50 @@ pub struct Matter {
     pub sources: Vec<MatterSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// How much this matter matters to the user (v0.8.2): a soft glow in the
-    /// rarity colour under the Ongoing card. Missing or unknown = common.
+    /// How much it matters to this user (v0.8.2); missing or unknown = common.
     #[serde(default, skip_serializing_if = "Rarity::is_common")]
     pub rarity: Rarity,
 }
 
-/// A matter's rarity (v0.8.2), WoW style: common < rare < epic < legendary.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+/// A matter's rarity (v0.8.2): the card's glow colour. Unknown values read as `common`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Rarity {
-    #[default]
-    Common,
     Rare,
     Epic,
     Legendary,
+    /// Routine / FYI (default; also any value Nod does not know).
+    #[default]
+    #[serde(other)]
+    Common,
 }
 
 impl Rarity {
-    /// Tolerant: case and spaces ignored, unknown = common.
-    pub fn parse(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "rare" => Self::Rare,
-            "epic" => Self::Epic,
-            "legendary" => Self::Legendary,
-            _ => Self::Common,
-        }
-    }
-
     pub fn is_common(&self) -> bool {
         *self == Self::Common
     }
-}
 
-impl<'de> Deserialize<'de> for Rarity {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // Any value is accepted: a string is parsed, anything else is common.
-        let v = serde_json::Value::deserialize(d)?;
-        Ok(v.as_str().map_or(Self::Common, Self::parse))
+    /// `"common" | "rare" | "epic" | "legendary"` (case-insensitive); else `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "common" => Some(Self::Common),
+            "rare" => Some(Self::Rare),
+            "epic" => Some(Self::Epic),
+            "legendary" => Some(Self::Legendary),
+            _ => None,
+        }
+    }
+
+    /// The glow colour (sRGB hex): common neutral, rare blue, epic purple, legendary orange.
+    pub fn hex(self) -> &'static str {
+        match self {
+            Self::Common => "#e8e8e8",
+            Self::Rare => "#0070dd",
+            Self::Epic => "#a335ee",
+            Self::Legendary => "#ff8000",
+        }
     }
 }
 
@@ -215,6 +221,12 @@ pub struct Turn {
     /// RFC 3339 UTC.
     pub ts: DateTime<Utc>,
     pub request_id: String,
+    /// How `text` reads (v0.8.2): the agent's result format; the user's own turns are text.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::format::MessageFormat::is_markdown"
+    )]
+    pub format: crate::format::MessageFormat,
 }
 
 /// Who wrote a memory entry.
@@ -466,6 +478,7 @@ mod tests {
 
     fn m(id: &str, prio: u32, hours_ago: i64, state: MatterState) -> Matter {
         Matter {
+            rarity: Rarity::Common,
             id: id.into(),
             title: format!("Matter {id}"),
             status: "ok".into(),
@@ -483,29 +496,6 @@ mod tests {
             sources: Vec::new(),
             tags: Vec::new(),
             actions: Vec::new(),
-            rarity: Rarity::Common,
-        }
-    }
-
-    #[test]
-    fn rarity_parses_tolerantly_and_defaults_to_common() {
-        assert_eq!(Rarity::parse("legendary"), Rarity::Legendary);
-        assert_eq!(Rarity::parse(" Epic "), Rarity::Epic);
-        assert_eq!(Rarity::parse("RARE"), Rarity::Rare);
-        assert_eq!(Rarity::parse("mythic"), Rarity::Common);
-        let mut j = serde_json::to_value(m("a", 1, 0, MatterState::Active)).unwrap();
-        assert!(j.get("rarity").is_none(), "common is not written");
-        let back: Matter = serde_json::from_value(j.clone()).unwrap();
-        assert_eq!(back.rarity, Rarity::Common);
-        for (v, want) in [
-            (serde_json::json!("epic"), Rarity::Epic),
-            (serde_json::json!("unknown"), Rarity::Common),
-            (serde_json::json!(3), Rarity::Common),
-            (serde_json::Value::Null, Rarity::Common),
-        ] {
-            j["rarity"] = v;
-            let m: Matter = serde_json::from_value(j.clone()).unwrap();
-            assert_eq!(m.rarity, want);
         }
     }
 

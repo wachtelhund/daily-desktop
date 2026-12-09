@@ -1705,6 +1705,8 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
             continue;
         }
         let r = stored_result(store, &e.request_id);
+        // A warning is stale once a later result for the request was accepted.
+        let answered_at = r.as_ref().map(|x| x.received_at);
         let body: Option<RequestBody> = serde_json::from_str(&e.body).ok();
         // An approve the agent answered only through the proposal's action status.
         let approved = body
@@ -1813,6 +1815,7 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
                 .iter()
                 .rev()
                 .find(|w| w.request_id.as_deref() == Some(e.request_id.as_str()))
+                .filter(|w| answered_at.is_none_or(|t| t <= w.at))
                 .map(|w| w.message.clone()),
             answered_later: false,
             target,
@@ -5852,5 +5855,58 @@ mod tests {
             assert_eq!(state_of(&store), MatterState::Active);
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// v0.8.2: a result without `status` is shown (derived), noted only in the ingest output;
+    /// a row's old warning goes once a later result for it is accepted.
+    #[test]
+    fn statusless_results_show_and_old_warnings_age_out() {
+        let d = temp_dir();
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        let t0 = Utc::now() - chrono::Duration::minutes(5);
+        let id = request_in(&store, fix(), t0).unwrap();
+        store.outbox_delivered(&id, t0.timestamp()).unwrap();
+        let row = |store: &Store| {
+            activity_in(store, Utc::now())
+                .unwrap()
+                .into_iter()
+                .find(|e| e.request_id == id)
+                .unwrap()
+        };
+        // A wrong kind: ignored, with a warning on the row.
+        let out = crate::ingest::ingest_agent(
+            &store,
+            &json!({"schema": "v1", "items": [{"request_id": id, "kind": "ask", "status": "done", "summary": "x"}]}),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(out["ignored"], 1);
+        assert!(row(&store).warning.is_some());
+        // The colleague's case: no status, a proposal, and kind/request_id at the top level too.
+        let out = crate::ingest::ingest_agent(
+            &store,
+            &json!({"schema": "v1", "source": "agent", "kind": "fix", "request_id": id,
+                "items": [{"request_id": id, "kind": "fix", "summary": "One reply to approve",
+                    "proposal": {"summary": "Reply", "actions": [
+                        {"action_id": "a1", "type": "reply_mail", "title": "Reply to Ada", "preview": "Thanks",
+                         "to": [{"email": "ada@example.invalid"}], "editable_text": "Thanks", "status": "proposed"}]}}]}),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(out["new"], 1);
+        let w = out["warnings"].to_string();
+        assert!(w.contains("status missing") && w.contains("`kind`"), "{w}");
+        let r = row(&store);
+        assert_eq!(r.state, ActivityState::NeedsYou);
+        assert_eq!(
+            r.warning, None,
+            "accepted later: the old warning is gone; notes never show"
+        );
+        assert!(
+            ingest_warnings_in(&store, Utc::now())
+                .iter()
+                .all(|w| !w.message.contains("status missing"))
+        );
+        let _ = std::fs::remove_dir_all(d);
     }
 }

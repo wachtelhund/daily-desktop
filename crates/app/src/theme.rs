@@ -91,7 +91,8 @@ pub mod color {
 
     /// Matter rarity (v0.8.2), WoW style. Only as the soft glow under an
     /// Ongoing card ([`super::card_glow`]), never as text or fills.
-    pub const RARITY_COMMON: Color = hex(0xffffff);
+    /// Same values as `daily_core::matters::Rarity::hex` (a test checks).
+    pub const RARITY_COMMON: Color = hex(0xe8e8e8);
     pub const RARITY_RARE: Color = hex(0x0070dd);
     pub const RARITY_EPIC: Color = hex(0xa335ee);
     pub const RARITY_LEGENDARY: Color = hex(0xff8000);
@@ -1164,7 +1165,12 @@ mod tests {
         assert_eq!(rarity_color(R::Rare), hex(0x0070dd));
         assert_eq!(rarity_color(R::Epic), hex(0xa335ee));
         assert_eq!(rarity_color(R::Legendary), hex(0xff8000));
-        assert_eq!(rarity_color(R::Common), hex(0xffffff));
+        assert_eq!(rarity_color(R::Common), hex(0xe8e8e8));
+        // One source of truth with core's Rarity::hex.
+        for r in [R::Common, R::Rare, R::Epic, R::Legendary] {
+            let h = u32::from_str_radix(r.hex().trim_start_matches('#'), 16).unwrap();
+            assert_eq!(rarity_color(r), hex(h), "{r:?}");
+        }
         let a = |r, k| rarity_glow(r, k).color.a;
         assert!(a(R::Common, 1.0) <= 0.06);
         assert!(a(R::Common, 1.0) < a(R::Rare, 1.0));
