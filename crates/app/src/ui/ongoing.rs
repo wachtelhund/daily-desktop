@@ -438,16 +438,53 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
     )));
-    // The user's own close: calm, at the far end.
+    // The user's own close: calm, at the far end, always one line and as
+    // tall as "Do it for me" ("Resolve" when the full label can't fit).
     if m.state != MatterState::Done {
-        r = r.push(Space::new().width(Length::Fill)).push(
-            button(text("Mark resolved").size(size::SMALL))
-                .padding([space::XS + space::XXS, space::MD])
-                .style(theme::button_ghost)
-                .on_press(Message::Resolve(mi)),
+        r = r.push(
+            container(
+                iced::widget::responsive(move |area| {
+                    container(
+                        button(
+                            text(resolve_label(area.width))
+                                .size(size::SMALL)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([space::SM, space::MD])
+                        .style(theme::button_ghost)
+                        .on_press(Message::Resolve(mi)),
+                    )
+                    .align_right(Length::Fill)
+                    .into()
+                })
+                .height(Length::Fixed(button_height())),
+            )
+            .width(Length::Fill)
+            .clip(true),
         );
     }
-    r.into()
+    r.width(Length::Fill).into()
+}
+
+/// A one-line SMALL button with `[space::SM, _]` padding: the row's height.
+pub fn button_height() -> f32 {
+    (size::SMALL * super::widgets::LINE).ceil() + 2.0 * space::SM
+}
+
+/// Width a ghost button with `label` needs (conservative estimate).
+fn ghost_width(label: &str) -> f32 {
+    label.chars().count() as f32 * size::SMALL * super::widgets::ADVANCE_SANS
+        + 2.0 * space::MD
+        + 2.0
+}
+
+/// "Mark resolved" when it fits `width`, else "Resolve" (never wraps).
+pub fn resolve_label(width: f32) -> &'static str {
+    if width >= ghost_width("Mark resolved") {
+        "Mark resolved"
+    } else {
+        "Resolve"
+    }
 }
 
 fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
@@ -525,13 +562,14 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         }
         c = c.push(
             row![
+                // Fills the row: "Mark resolved" takes the room up to Details.
                 actions(app, mi, m),
-                Space::new().width(Length::Fill),
                 button(text("Details →").size(size::SMALL).color(color::ACCENT))
                     .padding(0)
                     .style(theme::button_link)
                     .on_press(Message::OpenMatter(mi)),
             ]
+            .spacing(space::LG)
             .align_y(Alignment::Center),
         );
     }
@@ -1078,6 +1116,19 @@ pub fn date_title(now: DateTime<Local>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_is_one_line_and_shortens_only_when_it_must() {
+        assert_eq!(resolve_label(400.0), "Mark resolved");
+        assert_eq!(resolve_label(ghost_width("Mark resolved")), "Mark resolved");
+        assert_eq!(resolve_label(ghost_width("Mark resolved") - 1.0), "Resolve");
+        assert_eq!(resolve_label(10.0), "Resolve");
+        // Same height as the other one-line SMALL buttons in the row.
+        assert_eq!(
+            button_height(),
+            (size::SMALL * super::super::widgets::LINE).ceil() + 2.0 * space::SM
+        );
+    }
     use chrono::{Duration, TimeZone};
 
     #[test]
