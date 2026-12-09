@@ -204,12 +204,16 @@ enum Modal {
     Connect,
 }
 
-/// Where a matter's latest "Do it for me" run is (see [`App::matter_run`]).
+/// A request on a matter with no terminal result after this long no
+/// longer shows the card as working (v0.8.1).
+pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Where the requests on a matter are (see [`App::matter_run`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunPhase {
-    /// Sent, queued, running, or approved actions being carried out.
+    /// Enqueued (or running) with no terminal result yet.
     Working,
-    /// Proposed actions wait for the user.
+    /// The last one stopped and waits on the user (`needs_you`).
     NeedsYou,
     Done,
     Failed,
@@ -218,8 +222,8 @@ pub(crate) enum RunPhase {
 /// A matter's latest run, for its Ongoing card.
 #[derive(Debug, Clone)]
 pub(crate) struct MatterRun {
-    /// Its card in `App::fixes` (what "Open" shows).
-    pub fi: usize,
+    /// The request (its Activity row is what "Open" opens).
+    pub request_id: String,
     pub phase: RunPhase,
     pub since: Instant,
     /// The agent's summary, or the error.
@@ -276,6 +280,12 @@ pub struct App {
     /// Ongoing cards as last laid out (matter ids in order), and where
     /// each came from when a push changed the set (`None` = new).
     card_layout: Vec<String>,
+    /// The Ongoing order shown (matter ids, v0.8.1): it changes only when a
+    /// priority changes or cards come and go, and not while the pointer is
+    /// over the cards or a panel is open (applied once it is not).
+    card_order: Vec<String>,
+    /// The pointer is over the Ongoing cards.
+    cards_hover: bool,
     card_from: std::collections::HashMap<String, Option<usize>>,
     cards_moved: Instant,
     /// Where each Ongoing card was last drawn (layout bounds, by matter
@@ -424,9 +434,11 @@ pub enum Message {
     ActFor(FixSubject),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
     DoIt(u32, Option<u32>),
-    /// "Open" on an Ongoing card whose run is in flight: its card (index
-    /// into `App::fixes`) in the AI panel.
-    OpenRun(usize),
+    /// "Open" on an Ongoing card whose request is in flight: what its
+    /// Activity row opens (the matter's chat at that request, or its card).
+    OpenRun(String),
+    /// The pointer entered / left the Ongoing cards.
+    CardsHover(bool),
     /// The activity tray (pill, rows).
     Tray(tray::Msg),
 
@@ -531,6 +543,8 @@ impl App {
             matter_since: boot_t - Duration::from_secs(60),
             matter_back: false,
             card_layout: Vec::new(),
+            card_order: Vec::new(),
+            cards_hover: false,
             card_from: std::collections::HashMap::new(),
             cards_moved: boot_t - Duration::from_secs(60),
             card_rects: std::cell::RefCell::default(),
@@ -692,6 +706,7 @@ impl App {
     /// A push changed the Ongoing cards: remember where each one was so the
     /// cards glide to their new places and new ones fade in.
     fn note_cards(&mut self, t: Instant) {
+        self.settle_order();
         let now: Vec<String> = ongoing::split(self)
             .0
             .iter()
@@ -728,6 +743,34 @@ impl App {
             .map(|m| (m.id.clone(), m.clone()))
             .collect();
         self.card_layout = now;
+    }
+
+    /// The Ongoing order (v0.8.1): the agent's priority, ties by id. Held
+    /// while the pointer is over the cards or a panel is open: cards that
+    /// left drop out, new ones go last, and the full order applies once
+    /// the pointer has left and the panel is closed.
+    fn settle_order(&mut self) {
+        let want: Vec<String> = ongoing::split_fresh(self)
+            .0
+            .iter()
+            .map(|&i| self.snap.matters[i as usize].id.clone())
+            .collect();
+        if (self.cards_hover || self.modal.is_some()) && !self.card_order.is_empty() {
+            let mut held: Vec<String> = self
+                .card_order
+                .iter()
+                .filter(|id| want.contains(id))
+                .cloned()
+                .collect();
+            for id in want {
+                if !held.contains(&id) {
+                    held.push(id);
+                }
+            }
+            self.card_order = held;
+        } else {
+            self.card_order = want;
+        }
     }
 
     /// Cards that left fade out for this long before the rest move (none
@@ -1017,10 +1060,12 @@ impl App {
     fn send(&mut self, out: fix::Outgoing) -> String {
         let local = out.request_id().to_owned();
         let (kind, title, opens) = self.tray_entry(&out);
+        let matter = self.matter_of(&out);
         if self.agent_live {
             match crate::agent::request(out.to_request()) {
                 Ok(id) => {
                     self.tray.record(id.clone(), kind, title, opens);
+                    self.tray.set_matter(&id, matter);
                     return id;
                 }
                 Err(e) => {
@@ -1040,6 +1085,7 @@ impl App {
         };
         self.agent_out.push(out);
         self.tray.record(row_id.clone(), kind, title, opens);
+        self.tray.set_matter(&row_id, matter);
         row_id
     }
 
@@ -1058,7 +1104,9 @@ impl App {
         let id = match stored.then(|| crate::agent::retry(&old)) {
             Some(Ok(id)) => {
                 let (kind, title, opens) = self.tray_entry(&out);
+                let matter = self.matter_of(&out);
                 self.tray.record(id.clone(), kind, title, opens);
+                self.tray.set_matter(&id, matter);
                 id
             }
             Some(Err(e)) => {
@@ -1538,56 +1586,89 @@ impl App {
             .keep_until(Instant::now() + Duration::from_millis(600));
     }
 
-    /// The latest "Do it for me" run on matter `matter_id`, as its Ongoing
-    /// card shows it (v0.8.0): in flight, waiting on the user, or finished
-    /// (done / failed) while its Activity row is still listed.
+    /// What matter `matter_id`'s Ongoing card shows about the requests on
+    /// it (v0.8.1), from Nod's OWN Activity rows (recorded when the request
+    /// is enqueued, with the matter it touches), for every kind that works
+    /// on a matter: act, ask, fix, do_it, approve.
+    ///
+    /// Working from enqueue until a terminal result for that request (done,
+    /// ok, failed, error, needs_you) or [`RUN_TIMEOUT`]; an agent `running`
+    /// is never needed. Otherwise the latest finished one, while its row is
+    /// listed.
     pub(crate) fn matter_run(&self, matter_id: &str) -> Option<MatterRun> {
-        use daily_core::ActionStatus as S;
-        let fi = self
-            .fixes
-            .list
-            .iter()
-            .rposition(|f| f.label == "DO IT FOR ME" && f.target.id == matter_id)?;
-        let f = &self.fixes.list[fi];
-        let row = self.tray.list.iter().find(|e| e.request_id == f.request_id);
-        let phase = match &f.state {
-            fix::State::Pending => match row.map(|e| e.shown()) {
-                Some(tray::State::Failed) => RunPhase::Failed,
-                Some(tray::State::Done) => RunPhase::Done,
-                _ => RunPhase::Working,
-            },
-            fix::State::Failed { .. } => RunPhase::Failed,
-            fix::State::Dismissed => return None,
-            fix::State::Proposal { actions, .. } => {
-                let st = |s: &[S]| actions.iter().any(|a| s.contains(&a.status));
-                if st(&[S::Approved, S::Running, S::Sending]) {
-                    RunPhase::Working
-                } else if st(&[S::Proposed]) {
-                    RunPhase::NeedsYou
-                } else if st(&[S::Failed]) {
-                    RunPhase::Failed
-                } else {
-                    RunPhase::Done
+        use daily_core::AgentKind as K;
+        let now = chrono::Utc::now();
+        let timeout = chrono::Duration::from_std(RUN_TIMEOUT).unwrap_or_default();
+        let rows = self.tray.list.iter().filter(|e| {
+            e.matter_id.as_deref() == Some(matter_id)
+                && matches!(e.kind, K::Act | K::Ask | K::DoIt | K::Fix | K::Approve)
+        });
+        let mut working: Option<&tray::Entry> = None;
+        let mut finished: Option<&tray::Entry> = None;
+        for e in rows {
+            let slot = if e.shown().live() {
+                if now - e.created_at > timeout {
+                    continue;
                 }
+                &mut working
+            } else {
+                &mut finished
+            };
+            if slot.is_none_or(|x| e.created_at > x.created_at) {
+                *slot = Some(e);
             }
-        };
-        // A finished run shows on the card while its row is listed.
-        if matches!(phase, RunPhase::Done | RunPhase::Failed) && row.is_none() {
-            return None;
         }
-        let detail = match &f.state {
-            fix::State::Failed { error } => Some(error.clone()),
-            fix::State::Proposal { summary, .. } if !summary.trim().is_empty() => {
-                Some(summary.clone())
-            }
-            _ => row.and_then(|e| e.summary.clone()),
+        let (e, phase) = match (working, finished) {
+            (Some(e), _) => (e, RunPhase::Working),
+            (None, Some(e)) => (
+                e,
+                match e.shown() {
+                    tray::State::NeedsYou => RunPhase::NeedsYou,
+                    tray::State::Failed => RunPhase::Failed,
+                    _ => RunPhase::Done,
+                },
+            ),
+            (None, None) => return None,
         };
         Some(MatterRun {
-            fi,
+            request_id: e.request_id.clone(),
             phase,
-            since: f.since,
-            detail,
+            since: e.since,
+            detail: e.summary.clone().filter(|_| phase != RunPhase::Working),
         })
+    }
+
+    /// The matter a request works on (v0.8.1): its item when that is a
+    /// matter, the matter of a do_it / matter action, the card an approve or
+    /// dismiss answers, the chat an ask is sent from.
+    fn matter_of(&self, out: &fix::Outgoing) -> Option<String> {
+        use fix::Outgoing as O;
+        let of_card = |rid: &str| {
+            let f = self.fixes.list.iter().find(|f| f.request_id == rid)?;
+            if f.target.kind == fix::Kind::Matter {
+                return Some(f.target.id.clone());
+            }
+            self.tray
+                .list
+                .iter()
+                .find(|e| e.request_id == rid)
+                .and_then(|e| e.matter_id.clone())
+        };
+        match out {
+            O::Fix { target, .. } | O::Act { target, .. } => {
+                (target.kind == fix::Kind::Matter).then(|| target.id.clone())
+            }
+            O::DoIt { matter, .. } => Some(matter.id.clone()),
+            O::ApproveMatter { matter_id, .. } | O::DismissMatter { matter_id, .. } => {
+                Some(matter_id.clone())
+            }
+            O::Approve { request_id, .. } | O::Dismiss { request_id, .. } => of_card(request_id),
+            O::Ask { item, .. } => match item {
+                Some(t) if t.kind == fix::Kind::Matter => Some(t.id.clone()),
+                Some(_) => None,
+                None => self.chat.as_ref().map(|c| c.matter_id.clone()),
+            },
+        }
     }
 
     /// Card `fi` in the AI panel.
@@ -2490,9 +2571,10 @@ impl App {
             Message::OpenLink(u) => jobs::open_url(&u),
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
-            Message::OpenRun(fi) => {
-                if fi < self.fixes.list.len() {
-                    self.open_card(fi);
+            Message::CardsHover(over) => self.cards_hover = over,
+            Message::OpenRun(rid) => {
+                if let Some(i) = self.tray.list.iter().position(|e| e.request_id == rid) {
+                    return self.open_row(i);
                 }
             }
             Message::Tray(m) => return self.tray_msg(m),
@@ -3267,43 +3349,62 @@ mod tests {
         sim.find(label).is_ok()
     }
 
-    /// v0.8.0 (B): after "Do it for me" with the panel closed, the Ongoing
-    /// card says "Open" (showing that run) and works until the run is done
-    /// or failed; then "Do it for me" is back with the outcome.
+    /// An Ongoing page with `n` settled fixture matters (`m-0`, `m-1`, ...).
+    fn home(n: usize) -> App {
+        let mut a = app();
+        a.snap.matters = (0..n)
+            .map(|i| {
+                let mut m = snap_ui3::matter();
+                m.id = format!("m-{i}");
+                m.title = format!("Matter {i}");
+                m.priority = i as u32 + 1;
+                m
+            })
+            .collect();
+        a.rebuild();
+        // Settled: the cards are in place, no entrance running.
+        a.note_cards(Instant::now() - Duration::from_secs(10));
+        a.page = Page::Ongoing;
+        a
+    }
+
+    fn matter_target(id: &str) -> fix::Target {
+        fix::Target {
+            kind: fix::Kind::Matter,
+            id: id.into(),
+        }
+    }
+
+    /// v0.8.0 B / v0.8.1 A: after "Do it for me" with the panel closed, the
+    /// Ongoing card says "Open" and works right away, from Nod's own queued
+    /// request (no agent `running` ever comes), until a terminal result;
+    /// then "Do it for me" is back with the outcome.
     #[test]
     fn ongoing_card_shows_its_run_until_done_or_failed() {
         use daily_core::{AgentKind as K, ResultStatus as R};
         let fresh = || {
-            let mut a = app();
-            a.snap.matters = vec![snap_ui3::matter()];
-            a.rebuild();
-            // Settled: the card is in place, no entrance running.
-            a.note_cards(Instant::now() - Duration::from_secs(10));
-            a.page = Page::Ongoing;
+            let mut a = home(1);
             let _ = a.update(Message::DoIt(0, None));
             a.close_modal();
             a
         };
         let mut a = fresh();
-        let mid = a.snap.matters[0].id.clone();
         let rid = a.fixes.list[0].request_id.clone();
-        let run = a.matter_run(&mid).expect("a run");
-        assert_eq!((run.phase, run.fi), (RunPhase::Working, 0));
+        let run = a.matter_run("m-0").expect("a run");
+        assert_eq!(run.phase, RunPhase::Working);
+        assert_eq!(run.request_id, rid);
         assert!(on_home(&a, "Open"));
         assert!(on_home(&a, "Working on it"));
         assert!(!on_home(&a, "Do it for me"));
-        // "Open" shows that run's card.
-        let _ = a.update(Message::OpenRun(run.fi));
-        let Some(Modal::Ai(sheet)) = &a.modal else {
-            panic!("no panel")
-        };
-        assert_eq!(sheet.fix, Some(0));
+        // "Open" opens what that request's Activity row opens.
+        let _ = a.update(Message::OpenRun(run.request_id));
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
         a.close_modal();
         // Done: the buttons are back, the card says how it went.
         let mut r = result(&rid, K::DoIt, R::Done, None);
         r.summary = Some("Sent the diagram to the grid operator".into());
         push(&mut a, r);
-        assert_eq!(a.matter_run(&mid).map(|r| r.phase), Some(RunPhase::Done));
+        assert_eq!(a.matter_run("m-0").map(|r| r.phase), Some(RunPhase::Done));
         assert!(on_home(&a, "Do it for me"));
         assert!(!on_home(&a, "Open"));
         assert!(!on_home(&a, "Working on it"));
@@ -3313,12 +3414,227 @@ mod tests {
         let mut r = result(&rid, K::DoIt, R::Failed, None);
         r.error = Some("The webhook answered HTTP 502".into());
         push(&mut a, r);
-        let run = a.matter_run(&mid).expect("a run");
+        let run = a.matter_run("m-0").expect("a run");
         assert_eq!(run.phase, RunPhase::Failed);
         assert_eq!(run.detail.as_deref(), Some("The webhook answered HTTP 502"));
         assert!(on_home(&a, "Failed"));
         assert!(on_home(&a, "Do it for me"));
         assert!(!on_home(&a, "Open"));
+    }
+
+    /// v0.8.1 A: every kind of request on a matter works the card from the
+    /// moment Nod queues it, with no agent result at all: act (the matter
+    /// chat), ask about the matter, ask from its chat, approve of a matter
+    /// action. A request on another matter leaves the card alone.
+    #[test]
+    fn every_request_on_a_matter_works_its_card_from_enqueue() {
+        let working =
+            |a: &App, m: &str| a.matter_run(m).map(|r| r.phase) == Some(RunPhase::Working);
+        // Act through the matter chat.
+        let mut a = home(2);
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        snap_ui3::type_into(&mut a, "Ask legal for the redline today");
+        let _ = a.update(Message::Chat(chat::Msg::Send));
+        a.close_modal();
+        assert!(working(&a, "m-0"));
+        assert!(a.matter_run("m-1").is_none(), "another matter is untouched");
+        assert!(on_home(&a, "Open"));
+        // Ask about the matter (item), and an ask from its chat (no item).
+        let mut a = home(2);
+        let id = a.fixes.next_id();
+        a.send(fix::Outgoing::Ask {
+            request_id: id,
+            prompt: "What is left here?".into(),
+            item: Some(matter_target("m-1")),
+        });
+        assert!(working(&a, "m-1"));
+        assert!(a.matter_run("m-0").is_none());
+        let mut a = home(2);
+        a.chat = Some(chat::Chat::open("m-0".into(), "Matter 0".into()));
+        let id = a.fixes.next_id();
+        a.send(fix::Outgoing::Ask {
+            request_id: id,
+            prompt: "Who owns this?".into(),
+            item: None,
+        });
+        assert!(working(&a, "m-0"));
+        // Approve of a matter action.
+        let mut a = home(2);
+        let id = a.fixes.next_id();
+        a.send(fix::Outgoing::ApproveMatter {
+            request_id: id,
+            matter_id: "m-1".into(),
+            action_id: "a1".into(),
+            inputs: Default::default(),
+        });
+        assert!(working(&a, "m-1"));
+        assert!(a.matter_run("m-0").is_none());
+        // Approve of a proposed action on a do_it card.
+        let mut a = home(1);
+        let _ = a.update(Message::DoIt(0, None));
+        let rid = a.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let p = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(p)));
+        assert_eq!(
+            a.matter_run("m-0").map(|r| r.phase),
+            Some(RunPhase::NeedsYou)
+        );
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, 1)));
+        a.close_modal();
+        assert!(working(&a, "m-0"), "the approve works the card");
+    }
+
+    /// v0.8.1 A: a needs_you result ends the working state (the run stopped
+    /// and waits on the user); so does the timeout with no result at all.
+    #[test]
+    fn needs_you_and_the_timeout_end_the_working_state() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let mut a = home(1);
+        let id = a.fixes.next_id();
+        let rid = a.send(fix::Outgoing::Act {
+            request_id: id,
+            target: matter_target("m-0"),
+            prompt: "Draft the reply".into(),
+        });
+        assert_eq!(
+            a.matter_run("m-0").map(|r| r.phase),
+            Some(RunPhase::Working)
+        );
+        let mut r = result(&rid, K::Act, R::NeedsYou, None);
+        r.summary = Some("Which address should the reply go to?".into());
+        push(&mut a, r);
+        let run = a.matter_run("m-0").expect("a run");
+        assert_eq!(run.phase, RunPhase::NeedsYou);
+        assert_eq!(
+            run.detail.as_deref(),
+            Some("Which address should the reply go to?")
+        );
+        assert!(on_home(&a, "Needs you"));
+        assert!(!on_home(&a, "Open"));
+        // No answer at all: working until the timeout, then normal.
+        let mut a = home(1);
+        let id = a.fixes.next_id();
+        let rid = a.send(fix::Outgoing::Act {
+            request_id: id,
+            target: matter_target("m-0"),
+            prompt: "Draft the reply".into(),
+        });
+        let e = a
+            .tray
+            .list
+            .iter_mut()
+            .find(|e| e.request_id == rid)
+            .unwrap();
+        e.created_at -= chrono::Duration::from_std(RUN_TIMEOUT - Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            a.matter_run("m-0").map(|r| r.phase),
+            Some(RunPhase::Working)
+        );
+        let e = a
+            .tray
+            .list
+            .iter_mut()
+            .find(|e| e.request_id == rid)
+            .unwrap();
+        e.created_at -= chrono::Duration::minutes(2);
+        assert!(a.matter_run("m-0").is_none());
+        assert!(!on_home(&a, "Working on it"));
+        assert!(on_home(&a, "Do it for me"));
+    }
+
+    fn shown(a: &App) -> Vec<String> {
+        ongoing::split(a)
+            .0
+            .iter()
+            .map(|&i| a.snap.matters[i as usize].id.clone())
+            .collect()
+    }
+
+    fn push_matters(a: &mut App, ms: Vec<daily_core::matters::Matter>) {
+        a.snap.matters = ms;
+        a.rebuild();
+        a.after_update(Page::Ongoing, a.modal.is_some());
+    }
+
+    /// v0.8.1 B: the Ongoing order follows the agent's priority (ties by
+    /// id) and nothing else: identical pushes and polls, updated_at and
+    /// status changes, and a working card leave it alone.
+    #[test]
+    fn ongoing_order_changes_only_with_priority_or_membership() {
+        use daily_core::matters::MatterState as S;
+        let mut a = home(4);
+        // Ties on equal priority: by id, whatever the push order.
+        let mut ms = a.snap.matters.clone();
+        for m in &mut ms {
+            m.priority = 5;
+        }
+        ms.reverse();
+        push_matters(&mut a, ms.clone());
+        let first = shown(&a);
+        assert_eq!(first, ["m-0", "m-1", "m-2", "m-3"]);
+        // 50 identical pushes and polls.
+        for _ in 0..50 {
+            push_matters(&mut a, ms.clone());
+            let _ = update(&mut a, Message::Tick);
+            assert_eq!(shown(&a), first);
+        }
+        // updated_at and status changes (and a working card) do not reorder.
+        let mut ms2 = ms.clone();
+        for (i, m) in ms2.iter_mut().enumerate() {
+            m.updated_at = chrono::Utc::now() - chrono::Duration::minutes(i as i64 * 7);
+            m.status = format!("Status {i}");
+        }
+        ms2[1].state = S::Blocked;
+        push_matters(&mut a, ms2.clone());
+        let _ = update(&mut a, Message::DoIt(2, None));
+        a.close_modal();
+        assert_eq!(shown(&a), first);
+        // A priority change does.
+        let m3 = ms2.iter_mut().find(|m| m.id == "m-3").unwrap();
+        m3.priority = 1;
+        push_matters(&mut a, ms2.clone());
+        assert_eq!(shown(&a), ["m-3", "m-0", "m-1", "m-2"]);
+        // So do cards coming and going.
+        ms2.retain(|m| m.id != "m-1");
+        push_matters(&mut a, ms2.clone());
+        assert_eq!(shown(&a), ["m-3", "m-0", "m-2"]);
+    }
+
+    /// v0.8.1 B: no reorder while the pointer is over the cards or a panel
+    /// is open; the new order applies once the pointer left and the panel
+    /// closed. Cards that leave go at once, new ones wait at the end.
+    #[test]
+    fn ongoing_order_waits_for_the_pointer_and_panels() {
+        let mut a = home(3);
+        assert_eq!(shown(&a), ["m-0", "m-1", "m-2"]);
+        let mut ms = a.snap.matters.clone();
+        ms[2].priority = 0;
+        // Pointer over the cards: held.
+        let _ = update(&mut a, Message::CardsHover(true));
+        push_matters(&mut a, ms.clone());
+        assert_eq!(shown(&a), ["m-0", "m-1", "m-2"]);
+        // ...also while a panel opens over it after the pointer left.
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        let _ = update(&mut a, Message::CardsHover(false));
+        assert_eq!(shown(&a), ["m-0", "m-1", "m-2"]);
+        // A card leaves at once; a new one waits at the end.
+        let mut new = snap_ui3::matter();
+        new.id = "m-new".into();
+        new.priority = 0;
+        ms.retain(|m| m.id != "m-1");
+        ms.push(new);
+        push_matters(&mut a, ms.clone());
+        assert_eq!(shown(&a), ["m-0", "m-2", "m-new"]);
+        // Panel closed, pointer gone: the agent's order.
+        a.close_modal();
+        let _ = update(&mut a, Message::Tick);
+        assert_eq!(shown(&a), ["m-2", "m-new", "m-0"]);
     }
 
     /// The real case (v0.5.0 bugs): Do it for me -> 3 actions; approve two,
