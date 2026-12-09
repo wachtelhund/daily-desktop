@@ -203,6 +203,28 @@ enum Modal {
     Connect,
 }
 
+/// Where a matter's latest "Do it for me" run is (see [`App::matter_run`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunPhase {
+    /// Sent, queued, running, or approved actions being carried out.
+    Working,
+    /// Proposed actions wait for the user.
+    NeedsYou,
+    Done,
+    Failed,
+}
+
+/// A matter's latest run, for its Ongoing card.
+#[derive(Debug, Clone)]
+pub(crate) struct MatterRun {
+    /// Its card in `App::fixes` (what "Open" shows).
+    pub fi: usize,
+    pub phase: RunPhase,
+    pub since: Instant,
+    /// The agent's summary, or the error.
+    pub detail: Option<String>,
+}
+
 /// Where an Ongoing card comes from while the cards rearrange.
 #[derive(Debug, Clone, Copy)]
 enum CardFrom {
@@ -282,6 +304,8 @@ pub struct App {
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
+    /// Matter steps selected for "Do selected" (matter id, step id).
+    step_select: std::collections::HashSet<(String, String)>,
     /// When each (matter, step) was last ticked/unticked here (its tick
     /// and strike-through animation).
     step_since: std::collections::HashMap<(String, String), Instant>,
@@ -305,8 +329,8 @@ pub struct App {
     agent_name: Option<String>,
     /// No usable agent config: AI features show "Connect your agent".
     agent_missing: bool,
-    /// The agent connection form (onboarding sheet or Settings > Agent).
-    connect: Option<connect::Form>,
+    /// Settings > Agent status card (`None`: not read yet or no agent).
+    agent_status: Option<connect::Status>,
     /// "Copy connection link": the active link's state (never the code).
     pair: pair::Pair,
     /// Settings > Agent "Test connection" with the form closed: running / last answer.
@@ -367,6 +391,8 @@ pub enum Message {
     ToggleQuiet,
     /// Toggle next step `.1` of matter `.0` (local + step_done/step_undone).
     StepToggle(u32, u32),
+    /// Select / unselect a step for "Do selected".
+    StepSelect(u32, u32),
 
     MailBody(String, Result<String, String>),
     /// Show / hide quoted history in the reader.
@@ -388,6 +414,9 @@ pub enum Message {
     ActFor(FixSubject),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
     DoIt(u32, Option<u32>),
+    /// "Open" on an Ongoing card whose run is in flight: its card (index
+    /// into `App::fixes`) in the AI panel.
+    OpenRun(usize),
     /// The activity tray (pill, rows).
     Tray(tray::Msg),
 
@@ -506,6 +535,7 @@ impl App {
             chat_scrolled: false,
             chat_rects: std::cell::RefCell::default(),
             step_overrides: std::collections::HashMap::new(),
+            step_select: std::collections::HashSet::new(),
             step_since: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
             sync_now: sync_now::SyncNow::default(),
@@ -517,7 +547,7 @@ impl App {
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
-            connect: None,
+            agent_status: None,
             agent_ping: None,
             pair: pair::Pair::default(),
             agent_live: false,
@@ -1449,6 +1479,58 @@ impl App {
             .keep_until(Instant::now() + Duration::from_millis(600));
     }
 
+    /// The latest "Do it for me" run on matter `matter_id`, as its Ongoing
+    /// card shows it (v0.8.0): in flight, waiting on the user, or finished
+    /// (done / failed) while its Activity row is still listed.
+    pub(crate) fn matter_run(&self, matter_id: &str) -> Option<MatterRun> {
+        use daily_core::ActionStatus as S;
+        let fi = self
+            .fixes
+            .list
+            .iter()
+            .rposition(|f| f.label == "DO IT FOR ME" && f.target.id == matter_id)?;
+        let f = &self.fixes.list[fi];
+        let row = self.tray.list.iter().find(|e| e.request_id == f.request_id);
+        let phase = match &f.state {
+            fix::State::Pending => match row.map(|e| e.shown()) {
+                Some(tray::State::Failed) => RunPhase::Failed,
+                Some(tray::State::Done) => RunPhase::Done,
+                _ => RunPhase::Working,
+            },
+            fix::State::Failed { .. } => RunPhase::Failed,
+            fix::State::Dismissed => return None,
+            fix::State::Proposal { actions, .. } => {
+                let st = |s: &[S]| actions.iter().any(|a| s.contains(&a.status));
+                if st(&[S::Approved, S::Running, S::Sending]) {
+                    RunPhase::Working
+                } else if st(&[S::Proposed]) {
+                    RunPhase::NeedsYou
+                } else if st(&[S::Failed]) {
+                    RunPhase::Failed
+                } else {
+                    RunPhase::Done
+                }
+            }
+        };
+        // A finished run shows on the card while its row is listed.
+        if matches!(phase, RunPhase::Done | RunPhase::Failed) && row.is_none() {
+            return None;
+        }
+        let detail = match &f.state {
+            fix::State::Failed { error } => Some(error.clone()),
+            fix::State::Proposal { summary, .. } if !summary.trim().is_empty() => {
+                Some(summary.clone())
+            }
+            _ => row.and_then(|e| e.summary.clone()),
+        };
+        Some(MatterRun {
+            fi,
+            phase,
+            since: f.since,
+            detail,
+        })
+    }
+
     /// Card `fi` in the AI panel.
     fn open_card(&mut self, fi: usize) {
         self.close_modal();
@@ -1631,11 +1713,70 @@ impl App {
         }
     }
 
+    /// Select or unselect step `si` of matter `mi` for "Do selected" (steps
+    /// marked done can't be selected).
+    fn step_select(&mut self, mi: u32, si: u32) {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return;
+        };
+        let Some(s) = m.next_steps.get(si as usize) else {
+            return;
+        };
+        if ongoing::step_done(self, m, si as usize) {
+            return;
+        }
+        let key = (m.id.clone(), s.id.clone());
+        if !self.step_select.remove(&key) {
+            self.step_select.insert(key);
+        }
+    }
+
+    /// The selected steps of matter `mi` that are not done, in list order.
+    fn selected_steps(&self, mi: u32) -> Vec<String> {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return Vec::new();
+        };
+        (0..m.next_steps.len())
+            .filter(|&i| !ongoing::step_done(self, m, i))
+            .map(|i| &m.next_steps[i].id)
+            .filter(|id| self.step_select.contains(&(m.id.clone(), (*id).clone())))
+            .cloned()
+            .collect()
+    }
+
+    /// What "Do it for me" asks for (`params.step_ids`): one step, else the
+    /// selected ones, else every step not done yet. Done steps never.
+    /// `true` with it when the user picked the steps.
+    fn do_it_steps(&self, mi: u32, step: Option<u32>) -> (Vec<String>, bool) {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return (Vec::new(), false);
+        };
+        if let Some(si) = step {
+            return (
+                m.next_steps
+                    .get(si as usize)
+                    .map(|s| vec![s.id.clone()])
+                    .unwrap_or_default(),
+                false,
+            );
+        }
+        let sel = self.selected_steps(mi);
+        if !sel.is_empty() {
+            return (sel, true);
+        }
+        let open = (0..m.next_steps.len())
+            .filter(|&i| !ongoing::step_done(self, m, i))
+            .map(|i| m.next_steps[i].id.clone())
+            .collect();
+        (open, false)
+    }
+
     /// "Do it for me": send it and show its card in the AI panel.
     fn do_it(&mut self, mi: u32, step: Option<u32>) -> Task<Message> {
         let Some((target, title)) = self.fix_target(FixSubject::Matter(mi)) else {
             return Task::none();
         };
+        let (step_ids, picked) = self.do_it_steps(mi, step);
         let step = step.and_then(|si| {
             let s = self
                 .snap
@@ -1652,8 +1793,12 @@ impl App {
         // only "Run again" on its card sends a new one.
         let existing = self
             .fixes
-            .existing(&target, "DO IT FOR ME", step_text.as_deref(), now)
+            .existing_do_it(&target, step_text.as_deref(), &step_ids, now)
+            // A request from before a restart is reopened only for "do all".
             .or_else(|| {
+                if picked {
+                    return None;
+                }
                 let m = daily_core::matters::MatterRef {
                     id: target.id.clone(),
                     step_id: step.as_ref().map(|s| s.0.clone()),
@@ -1667,10 +1812,13 @@ impl App {
         let card = match existing {
             Some(i) => Some(i),
             None => {
-                if let Some(out) = self.fixes.do_it(target, title, step, now) {
+                let matter_id = target.id.clone();
+                if let Some(out) = self.fixes.do_it(target, title, step, step_ids, now) {
                     let local = out.request_id().to_owned();
                     let id = self.send(out);
                     self.fixes.rekey(&local, &id);
+                    // Sent: the selection has done its job.
+                    self.step_select.retain(|(m, _)| *m != matter_id);
                 }
                 self.fixes.list.len().checked_sub(1)
             }
@@ -1785,12 +1933,7 @@ impl App {
     /// Open the onboarding sheet when no agent is connected and nothing else
     /// is in the way (first-run screen, another sheet).
     fn offer_onboarding(&mut self) {
-        if self.agent_missing
-            && !self.first_run.is_first_run()
-            && self.modal.is_none()
-            && self.connect.is_none()
-        {
-            self.connect = Some(connect::Form::new(true, connect::backend::current()));
+        if self.agent_missing && !self.first_run.is_first_run() && self.modal.is_none() {
             self.modal = Some(Modal::Connect);
         }
     }
@@ -1821,68 +1964,59 @@ impl App {
                     self.agent_missing = false;
                     self.agent_name = Some(name);
                     self.agent_ping = None;
+                    return self.refresh_status();
                 }
             }
         }
         Task::none()
     }
 
-    /// The connection form and Settings > Agent. Saves and pings run off the
-    /// UI thread; only "Test connection" pings, never on its own.
+    /// Re-read the Settings > Agent status card (off the UI thread).
+    fn refresh_status(&self) -> Task<Message> {
+        Task::perform(async { connect::backend::status() }, |s| {
+            Message::Connect(connect::Msg::Loaded(s))
+        })
+    }
+
+    /// The onboarding sheet and the Settings > Agent status card. Only "Test
+    /// connection" pings, never on its own.
     fn connect_msg(&mut self, m: connect::Msg) -> Task<Message> {
-        use connect::{Effect, Msg};
-        let effect = match m {
-            Msg::Open { onboarding } => {
-                self.agent_ping = None;
-                self.connect = Some(connect::Form::new(onboarding, connect::backend::current()));
-                if onboarding {
-                    self.modal = Some(Modal::Connect);
-                }
-                return operation::focus(connect::NAME_ID);
-            }
-            Msg::PingSaved => Some(Effect::Ping),
-            Msg::Tested(r) if self.connect.is_none() => {
-                self.agent_ping = Some(Some(r));
-                return Task::none();
-            }
-            m => self.connect.as_mut().and_then(|f| f.update(m)),
-        };
-        match effect {
-            None => Task::none(),
-            Some(Effect::Save(req, after)) => {
-                Task::perform(async move { connect::backend::save(req) }, move |r| {
-                    Message::Connect(Msg::Saved(r, after))
-                })
-            }
-            Some(Effect::Ping) => {
-                if self.connect.is_none() {
-                    self.agent_ping = Some(None);
-                }
-                Task::perform(async { connect::backend::ping() }, |r| {
-                    Message::Connect(Msg::Tested(r))
-                })
-            }
-            Some(Effect::Close) => {
-                let name = self.connect.take().map(|f| f.name).unwrap_or_default();
+        use connect::Msg;
+        match m {
+            Msg::Close => {
                 if matches!(self.modal, Some(Modal::Connect)) {
                     self.modal = None;
                 }
                 self.agent_missing = !crate::agent::configured();
-                if !self.agent_missing && !name.trim().is_empty() {
-                    self.agent_name = Some(name.trim().to_owned());
-                }
                 Task::none()
             }
-            Some(Effect::Copy(s)) => self.copy(s.expose().to_owned()),
+            Msg::Loaded(st) => {
+                if let Some(st) = &st {
+                    self.agent_missing = false;
+                    self.agent_name = Some(st.name.clone());
+                }
+                self.agent_status = st;
+                Task::none()
+            }
+            Msg::Test => {
+                if matches!(self.agent_ping, Some(None)) {
+                    return Task::none();
+                }
+                self.agent_ping = Some(None);
+                Task::perform(async { connect::backend::ping() }, |r| {
+                    Message::Connect(Msg::Tested(r))
+                })
+            }
+            Msg::Tested(r) => {
+                self.agent_ping = Some(Some(r));
+                // The ping is a delivery and (once answered) an answer.
+                self.refresh_status()
+            }
         }
     }
 
     fn close_modal(&mut self) {
         self.fixes.compose = None;
-        if matches!(self.modal, Some(Modal::Connect)) {
-            // The form (and any secret typed or generated) goes with it.
-            self.connect = None;
-        }
         self.chat = None;
         // Side panels slide out; the palette and help just go.
         if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
@@ -2138,6 +2272,7 @@ impl App {
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
+            Message::StepSelect(mi, si) => self.step_select(mi, si),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::SetupChanged { complete } = e {
@@ -2295,6 +2430,11 @@ impl App {
             Message::OpenLink(u) => jobs::open_url(&u),
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
+            Message::OpenRun(fi) => {
+                if fi < self.fixes.list.len() {
+                    self.open_card(fi);
+                }
+            }
             Message::Tray(m) => return self.tray_msg(m),
             Message::Fix(fix::Msg::Retry(fi)) => {
                 self.rerun_card(fi);
@@ -2515,8 +2655,17 @@ fn update(app: &mut App, msg: Message) -> Task<Message> {
     }
     let before = app.page;
     let modal_before = app.modal.is_some();
+    // Settings > Agent re-reads its status card when opened, every minute
+    // and when the agent answers.
+    let refresh = matches!(
+        msg,
+        Message::Tick | Message::Bus(Bus::Sync(SyncEvent::AgentResult(_)))
+    );
     let task = app.update(msg);
     app.after_update(before, modal_before);
+    if app.page == Page::Settings && (before != Page::Settings || refresh) {
+        return Task::batch([task, app.refresh_status()]);
+    }
     task
 }
 
@@ -2754,10 +2903,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             true,
         ),
         Modal::Help => (palette::help(), false),
-        Modal::Connect => match &app.connect {
-            Some(f) => (connect::sheet(f, &app.pair), false),
-            None => (iced::widget::Space::new().into(), false),
-        },
+        Modal::Connect => (connect::sheet(&app.pair), false),
         Modal::Ai(s) => (
             anim::slide_from(
                 ai_sheet::view(app, s),
@@ -3053,6 +3199,66 @@ mod tests {
         let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::AgentResult(r))));
     }
 
+    /// What the Ongoing page shows: true when `label` is on screen.
+    fn on_home(a: &App, label: &str) -> bool {
+        let mut sim = iced_test::Simulator::with_size(snap::settings(), snap::SIZE, view(a));
+        sim.find(label).is_ok()
+    }
+
+    /// v0.8.0 (B): after "Do it for me" with the panel closed, the Ongoing
+    /// card says "Open" (showing that run) and works until the run is done
+    /// or failed; then "Do it for me" is back with the outcome.
+    #[test]
+    fn ongoing_card_shows_its_run_until_done_or_failed() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let fresh = || {
+            let mut a = app();
+            a.snap.matters = vec![snap_ui3::matter()];
+            a.rebuild();
+            // Settled: the card is in place, no entrance running.
+            a.note_cards(Instant::now() - Duration::from_secs(10));
+            a.page = Page::Ongoing;
+            let _ = a.update(Message::DoIt(0, None));
+            a.close_modal();
+            a
+        };
+        let mut a = fresh();
+        let mid = a.snap.matters[0].id.clone();
+        let rid = a.fixes.list[0].request_id.clone();
+        let run = a.matter_run(&mid).expect("a run");
+        assert_eq!((run.phase, run.fi), (RunPhase::Working, 0));
+        assert!(on_home(&a, "Open"));
+        assert!(on_home(&a, "Working on it"));
+        assert!(!on_home(&a, "Do it for me"));
+        // "Open" shows that run's card.
+        let _ = a.update(Message::OpenRun(run.fi));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!("no panel")
+        };
+        assert_eq!(sheet.fix, Some(0));
+        a.close_modal();
+        // Done: the buttons are back, the card says how it went.
+        let mut r = result(&rid, K::DoIt, R::Done, None);
+        r.summary = Some("Sent the diagram to the grid operator".into());
+        push(&mut a, r);
+        assert_eq!(a.matter_run(&mid).map(|r| r.phase), Some(RunPhase::Done));
+        assert!(on_home(&a, "Do it for me"));
+        assert!(!on_home(&a, "Open"));
+        assert!(!on_home(&a, "Working on it"));
+        // Failed: the same, with the error.
+        let mut a = fresh();
+        let rid = a.fixes.list[0].request_id.clone();
+        let mut r = result(&rid, K::DoIt, R::Failed, None);
+        r.error = Some("The webhook answered HTTP 502".into());
+        push(&mut a, r);
+        let run = a.matter_run(&mid).expect("a run");
+        assert_eq!(run.phase, RunPhase::Failed);
+        assert_eq!(run.detail.as_deref(), Some("The webhook answered HTTP 502"));
+        assert!(on_home(&a, "Failed"));
+        assert!(on_home(&a, "Do it for me"));
+        assert!(!on_home(&a, "Open"));
+    }
+
     /// The real case (v0.5.0 bugs): Do it for me -> 3 actions; approve two,
     /// dismiss one; results arrive per action AND per approve/dismiss; the
     /// agent re-pushes a1 as "proposed". Once all settled, asking again is new.
@@ -3120,6 +3326,75 @@ mod tests {
             a.agent_out.last(),
             Some(fix::Outgoing::DoIt { request_id, .. }) if *request_id != rid
         ));
+    }
+
+    fn steps_app() -> App {
+        let mut a = app();
+        let mut m = snap_ui3::matter();
+        m.next_steps.push(daily_core::matters::NextStep {
+            id: "s3".into(),
+            text: "Book the meter swap".into(),
+            ..m.next_steps[0].clone()
+        });
+        a.snap.matters = vec![m];
+        a
+    }
+
+    fn sent_steps(a: &App) -> Vec<String> {
+        match a.agent_out.last() {
+            Some(fix::Outgoing::DoIt { step_ids, .. }) => step_ids.clone(),
+            o => panic!("no do_it: {o:?}"),
+        }
+    }
+
+    /// v0.8.0: the left boxes pick steps; only those go to the agent.
+    #[test]
+    fn do_selected_sends_only_the_selected_steps() {
+        let mut a = steps_app();
+        let _ = a.update(Message::StepSelect(0, 0));
+        let _ = a.update(Message::StepSelect(0, 2));
+        let _ = a.update(Message::StepSelect(0, 1));
+        let _ = a.update(Message::StepSelect(0, 1)); // unselected again
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(sent_steps(&a), vec!["s1".to_owned(), "s3".to_owned()]);
+        // On the wire as params.step_ids.
+        let Some(out) = a.agent_out.last().cloned() else {
+            panic!("nothing sent")
+        };
+        assert!(matches!(
+            out.to_request(),
+            crate::agent::Request::DoIt { ref step_ids, .. } if step_ids.len() == 2
+        ));
+        // Sent: the selection is cleared; nothing picked = all open steps.
+        assert!(a.step_select.is_empty());
+        a.close_modal();
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(sent_steps(&a), vec!["s1", "s2", "s3"]);
+    }
+
+    /// "Mark done" on the right toggles both ways; done steps can't be
+    /// picked and are never sent.
+    #[test]
+    fn done_steps_are_marked_on_the_right_and_left_out() {
+        let mut a = steps_app();
+        let _ = a.update(Message::StepSelect(0, 1));
+        let _ = a.update(Message::StepToggle(0, 1));
+        assert!(ongoing::step_done(&a, &a.snap.matters[0], 1));
+        let _ = a.update(Message::StepToggle(0, 1));
+        assert!(!ongoing::step_done(&a, &a.snap.matters[0], 1));
+        let _ = a.update(Message::StepToggle(0, 1));
+        // Selected before it was marked done: not sent.
+        let _ = a.update(Message::StepSelect(0, 2));
+        // Done: picking it does nothing.
+        let _ = a.update(Message::StepSelect(0, 1));
+        // s2 was picked before it was marked done: it no longer counts.
+        assert_eq!(a.selected_steps(0), vec!["s3"]);
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(sent_steps(&a), vec!["s3"]);
+        // Nothing picked: every step not done.
+        a.close_modal();
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(sent_steps(&a), vec!["s1", "s3"]);
     }
 
     /// Priority bug 2 (v0.5.3): dismissing actions in the matter chat left

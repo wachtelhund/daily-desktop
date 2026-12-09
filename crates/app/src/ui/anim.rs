@@ -9,7 +9,7 @@
 use super::Message;
 use crate::motion::dist;
 use crate::theme::{self, layout, radius};
-use iced::widget::{Space, container, float, stack};
+use iced::widget::{Space, container, stack};
 use iced::{Color, Element, Length, Vector};
 
 const DONE: f32 = 0.999;
@@ -23,10 +23,11 @@ fn veil<'a>(c: Color, a: f32, r: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn moved<'a>(el: Element<'a, Message>, v: Vector, scale: f32) -> Element<'a, Message> {
-    // `float` draws transformed (on the GPU) only while offset; at rest it
-    // is a plain pass-through.
-    float(el).translate(move |_, _| v).scale(scale).into()
+/// `el` drawn offset by `v`, in place (v0.8.0): it stays in its layer, so
+/// a sliding tray row or card never draws above an open panel (AI,
+/// Activity, chat) the way `float`'s overlay did; at rest a pass-through.
+fn moved<'a>(el: Element<'a, Message>, v: Vector) -> Element<'a, Message> {
+    super::shift::shift(el, false, move |_| Some(v))
 }
 
 /// A pure fade in from `bg` (the colour behind the element, usually
@@ -57,7 +58,7 @@ pub fn slide<'a>(el: impl Into<Element<'a, Message>>, p: f32, bg: Color) -> Elem
     }
     let fade = (p * 1.6).clamp(0.0, 1.0);
     let faded = stack![el, veil(bg, 1.0 - fade, 0.0)].into();
-    moved(faded, Vector::new((1.0 - p) * dist::SLIDE, 0.0), 1.0)
+    moved(faded, Vector::new((1.0 - p) * dist::SLIDE, 0.0))
 }
 
 /// Slide in along x from `dx` (negative = from the left) with a fade:
@@ -74,7 +75,7 @@ pub fn slide_from<'a>(
     }
     let fade = (p * 1.6).clamp(0.0, 1.0);
     let faded = stack![el, veil(bg, 1.0 - fade, 0.0)].into();
-    moved(faded, Vector::new((1.0 - p) * dx, 0.0), 1.0)
+    moved(faded, Vector::new((1.0 - p) * dx, 0.0))
 }
 
 /// Draw `el` shifted by `v` (layout animation: a card still on its way
@@ -84,7 +85,7 @@ pub fn offset<'a>(el: impl Into<Element<'a, Message>>, v: Vector) -> Element<'a,
     if v.x.abs() < 0.5 && v.y.abs() < 0.5 {
         return el;
     }
-    moved(el, v, 1.0)
+    moved(el, v)
 }
 
 /// A strike-through line over `el`, drawn left to right to `p` (0..=1);

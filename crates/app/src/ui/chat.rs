@@ -451,6 +451,7 @@ mod tests {
             prompt: Some("Ask for the diagram".into()),
             label,
             step_id: None,
+            step_ids: Vec::new(),
             since: Instant::now(),
             state: State::Pending,
         }

@@ -76,6 +76,8 @@ pub enum Request {
     DoIt {
         matter: MatterRef,
         prompt: Option<String>,
+        /// The steps to do (selected, or all not done); empty = none named.
+        step_ids: Vec<String>,
     },
     /// Approve one action of a proposal (`request_id` = the fix request).
     Approve {
@@ -150,9 +152,14 @@ impl Request {
                 b.prompt = Some(prompt);
             }
             Self::Sync => b.scope = Some("all".into()),
-            Self::DoIt { matter, prompt } => {
+            Self::DoIt {
+                matter,
+                prompt,
+                step_ids,
+            } => {
                 b.matter = Some(matter);
                 b.prompt = prompt.filter(|p| !p.trim().is_empty());
+                b.params = (!step_ids.is_empty()).then_some(webhook::RequestParams { step_ids });
             }
             Self::Approve {
                 request_id,
@@ -3223,6 +3230,7 @@ mod tests {
             Request::DoIt {
                 matter: mref(None),
                 prompt: None,
+                step_ids: Vec::new(),
             },
             t0,
         )
@@ -3232,6 +3240,7 @@ mod tests {
             Request::DoIt {
                 matter: mref(Some("s1")),
                 prompt: Some("  ".into()),
+                step_ids: Vec::new(),
             },
             t0,
         )
@@ -3836,6 +3845,7 @@ mod tests {
             Request::DoIt {
                 matter: matter.clone(),
                 prompt: None,
+                step_ids: Vec::new(),
             },
             at(0),
         )
@@ -4241,6 +4251,7 @@ mod tests {
                     step_id: None,
                 },
                 prompt: None,
+                step_ids: Vec::new(),
             },
             at(6),
         )
@@ -5165,6 +5176,7 @@ mod tests {
                     step_id: None,
                 },
                 prompt: None,
+                step_ids: Vec::new(),
             },
             at(12),
         )
@@ -5360,6 +5372,7 @@ mod tests {
                 Request::DoIt {
                     matter: mref.clone(),
                     prompt: None,
+                    step_ids: Vec::new(),
                 },
                 when,
             )
@@ -5780,6 +5793,7 @@ mod tests {
                     step_id: Some("s2".into()),
                 },
                 prompt: None,
+                step_ids: Vec::new(),
             },
             t0,
         )
