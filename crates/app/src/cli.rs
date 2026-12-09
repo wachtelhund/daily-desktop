@@ -236,6 +236,28 @@ pub enum AgentCmd {
     },
     /// Forget the agent: agent.json and the Keychain item.
     Disconnect,
+    /// Pair with a connection link's code (run by the agent on this Mac). hmac: Nod makes the
+    /// secret and prints it once; header mode: the header value comes on stdin.
+    Pair {
+        /// The code from the link (`#nod-pair=NODP-…`), or the whole link.
+        code: String,
+        /// The agent's webhook URL (https; http only to localhost).
+        #[arg(long)]
+        url: String,
+        #[arg(long, value_enum, default_value = "hmac")]
+        auth: AuthArg,
+        /// The header name for `--auth header` (e.g. Authorization).
+        #[arg(long)]
+        header_name: Option<String>,
+        /// The agent's name, shown in the app.
+        #[arg(long)]
+        name: Option<String>,
+        /// Read the secret from stdin (required for header mode; hmac generates one otherwise).
+        #[arg(long)]
+        secret_stdin: bool,
+    },
+    /// Print a new one-time connection link (valid 15 minutes; the previous one stops working).
+    Link,
     /// Send one connection test (`kind: ping`) now and show ok / HTTP status / latency.
     Ping,
     /// Outbox counts (pending, retrying, delivered, marks waiting).
@@ -277,6 +299,30 @@ pub enum DevCmd {
     Reset,
 }
 
+fn auth_mode(
+    auth: AuthArg,
+    header_name: Option<String>,
+) -> daily_core::Result<daily_connection::AuthMode> {
+    match (auth, header_name) {
+        (AuthArg::Hmac, None) => Ok(daily_connection::AuthMode::Hmac),
+        (AuthArg::Header, Some(name)) => Ok(daily_connection::AuthMode::Header { name }),
+        (AuthArg::Hmac, Some(_)) => Err(daily_core::Error::Parse(
+            "--header-name is only for --auth header".into(),
+        )),
+        (AuthArg::Header, None) => Err(daily_core::Error::Parse(
+            "--auth header needs --header-name (e.g. Authorization)".into(),
+        )),
+    }
+}
+
+/// A secret from stdin (never argv), at most 8 KiB.
+fn read_secret_stdin() -> daily_core::Result<String> {
+    use std::io::Read;
+    let mut s = String::new();
+    std::io::stdin().take(8192).read_to_string(&mut s)?;
+    Ok(s)
+}
+
 /// What a command printed, and whether it succeeded.
 struct Out {
     value: Value,
@@ -293,6 +339,7 @@ enum Kind {
     Setup,
     Ingest,
     Agent,
+    Link,
     Other,
 }
 
@@ -426,6 +473,8 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         Request::IngestItems { batch } => {
             crate::ingest::ingest_items(&mut open_store()?, &batch, &|_| {})
         }
+        Request::PairStart => crate::connect::pair_start(),
+        Request::PairStatus => crate::connect::pair_status(),
         Request::AgentStatus => {
             let mut v = crate::agent::status_json(&open_store()?)?;
             v["app_running"] = json!(false);
@@ -624,25 +673,9 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
                 }),
         } => {
             use crate::connect::{ConnectArgs, SecretSource};
-            let auth = match (auth, header_name) {
-                (AuthArg::Hmac, None) => daily_connection::AuthMode::Hmac,
-                (AuthArg::Header, Some(name)) => daily_connection::AuthMode::Header { name },
-                (AuthArg::Hmac, Some(_)) => {
-                    return Err(daily_core::Error::Parse(
-                        "--header-name is only for --auth header".into(),
-                    ));
-                }
-                (AuthArg::Header, None) => {
-                    return Err(daily_core::Error::Parse(
-                        "--auth header needs --header-name (e.g. Authorization)".into(),
-                    ));
-                }
-            };
+            let auth = auth_mode(auth, header_name)?;
             let secret = if secret_stdin {
-                use std::io::Read;
-                let mut s = String::new();
-                std::io::stdin().take(8192).read_to_string(&mut s)?;
-                SecretSource::Stdin(s)
+                SecretSource::Stdin(read_secret_stdin()?)
             } else {
                 SecretSource::Generate
             };
@@ -659,6 +692,46 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
         Cmd::Agent {
             action: Some(AgentCmd::Disconnect),
         } => out(Kind::Other, crate::connect::disconnect()?),
+        Cmd::Agent {
+            action:
+                Some(AgentCmd::Pair {
+                    code,
+                    url,
+                    auth,
+                    header_name,
+                    name,
+                    secret_stdin,
+                }),
+        } => {
+            let auth = auth_mode(auth, header_name)?;
+            let secret = if secret_stdin {
+                Some(read_secret_stdin()?)
+            } else {
+                None
+            };
+            let v = crate::connect::pair(crate::connect::PairArgs {
+                code,
+                url,
+                name,
+                auth,
+                secret,
+            })?;
+            Out {
+                ok: v["paired"] == true,
+                value: v,
+                kind: Kind::Other,
+            }
+        }
+        Cmd::Agent {
+            action: Some(AgentCmd::Link),
+        } => {
+            let v = dispatch(Request::PairStart)?;
+            Out {
+                ok: true,
+                value: v,
+                kind: Kind::Link,
+            }
+        }
         Cmd::Agent {
             action: Some(AgentCmd::Ping),
         } => {
@@ -1024,6 +1097,10 @@ fn render(kind: Kind, v: &Value) -> String {
             if v["more_warnings"].as_u64().unwrap_or(0) > 0 {
                 o.push_str(&format!("  … and {} more warnings\n", v["more_warnings"]));
             }
+        }
+        Kind::Link => {
+            o.push_str(v["link"].as_str().unwrap_or_default());
+            o.push('\n');
         }
         Kind::Other => {
             o.push_str(&serde_json::to_string_pretty(v).unwrap_or_default());
