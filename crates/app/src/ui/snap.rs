@@ -222,6 +222,28 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "settings-sources",
+            "Settings > Sources: only what the agent declared (three sources, one failing)",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Settings),
+        ),
+        (
+            "evidence-generic",
+            "Evidence: a generic item from a declared source (title, subtitle, fields, body, open)",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                let si = a.snap.matters[0].sources.len().saturating_sub(1) as u32;
+                let _ = a.update(Message::OpenEvidence(0, si));
+            }),
+        ),
+        (
+            "onboarding-no-sources",
+            "Agent connected, no sources declared yet",
+            with(demo_app(first_run.clone()), |a| {
+                a.snap.declared.clear();
+                a.first_run.force_connected();
+            }),
+        ),
+        (
             "evidence-unresolved",
             "Evidence without a local copy (a chat thread): open the original",
             with(demo_app(demo::snapshot()), |a| {

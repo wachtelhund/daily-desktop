@@ -28,7 +28,7 @@ fn kind_label(k: Kind) -> &'static str {
         Kind::Event => "Event",
         Kind::Pr => "PR",
         Kind::Issue => "Issue",
-        Kind::Arc => "Arc",
+        Kind::Arc => "Project",
         Kind::Matter => "Matter",
     }
 }

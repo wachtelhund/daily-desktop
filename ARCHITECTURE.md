@@ -609,9 +609,28 @@ is synced within seconds, and it re-syncs every 5 min regardless.
 
 ### Raw items
 
-- There are no list pages for mail, calendar, GitHub or Arc (v0.4.1). Raw items are
-  evidence: a matter's Sources chip opens one item read-only (`ui/pages/evidence.rs`),
-  with a way back to the matter. Sync and ingest still store every item.
+- There are no list pages for raw items (v0.4.1). Raw items are evidence: a matter's
+  source chip opens one item read-only (`ui/pages/evidence.rs`), with a way back to the
+  matter. Sync and ingest still store every item.
+
+### Agent-declared sources in the UI (v0.6.0)
+
+- Nod has no built-in source list. `ui/sources.rs` is the UI's view of the agent's
+  declaration (`nod ingest sources`, schema in the docs): id, label, kind, icon from the
+  fixed set (`ui/icons.rs`: mail, calendar, code, ticket, folder, doc, chat, people,
+  bolt, dot; monochrome line drawings, unknown names draw a dot), status ok / error /
+  stale, item count, synced at, error, url.
+- Settings > Sources, the top-bar sync label, the onboarding checklist and matter chips
+  read only `sources::declared(app)`. With no declaration they say "Your agent hasn't
+  declared any sources yet." The list is `Snapshot::declared` from the store registry
+  (before the agent declares, the store derives it from enabled local sources), kept
+  current by `SyncEvent::SourcesDeclared`; cited items are `Snapshot::evidence`.
+- Matter refs are `{source_id, id, label}`. Legacy `{type, ref}` refs map to mail /
+  calendar / github / arc (`MatterSource::source_id`). Evidence uses the mail or calendar view only
+  when the declared source's kind is `mail` / `calendar`. Anything else is a generic item
+  (`nod ingest items`): title, subtitle, time, fields table, body, open the original.
+- Fixtures (`crates/app/fixtures/sources.json`, `items.json`) are fabricated and neutral.
+  A test keeps provider and company names out of them.
 
 ### General
 
