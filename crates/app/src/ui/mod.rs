@@ -20,6 +20,7 @@ mod fix;
 mod fuzzy;
 mod horizon;
 mod keys;
+mod memory;
 mod notify_ui;
 mod ongoing;
 mod page;
@@ -1627,6 +1628,10 @@ impl App {
                 Task::none()
             }
             A::Refresh => self.sync_now(),
+            // Esc first cancels a memory edit in the chat panel.
+            A::Close if self.chat.as_ref().is_some_and(|c| c.memory.is_editing()) => {
+                self.update(Message::Chat(chat::Msg::Memory(memory::Msg::Cancel)))
+            }
             A::Close => {
                 self.close_modal();
                 Task::none()
@@ -1845,6 +1850,15 @@ impl App {
                 }
             }
             Message::Chat(chat::Msg::Send) => self.chat_send(),
+            Message::Chat(chat::Msg::Memory(m)) => {
+                let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));
+                if let Some(c) = &mut self.chat {
+                    c.memory.update(&c.matter_id, m);
+                }
+                if focus {
+                    return operation::focus(memory::TEXT_ID);
+                }
+            }
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
