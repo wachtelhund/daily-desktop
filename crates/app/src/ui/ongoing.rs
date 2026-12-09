@@ -218,12 +218,12 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
         })
 }
 
-fn checkbox<'a>(done: bool, pop: f32) -> Element<'a, Message> {
+fn checkbox<'a>(done: bool) -> Element<'a, Message> {
     let mark: Element<'a, Message> = if done {
-        super::anim::pop(
-            text("✓").size(size::SMALL).color(color::TEXT_ON_ACCENT),
-            pop,
-        )
+        text("✓")
+            .size(size::SMALL)
+            .color(color::TEXT_ON_ACCENT)
+            .into()
     } else {
         text("").into()
     };
@@ -244,7 +244,7 @@ fn step_row<'a>(
 ) -> Element<'a, Message> {
     let s = &m.next_steps[si];
     let done = step_done(app, m, si);
-    let (pop, p) = app.step_progress(&m.id, &s.id);
+    let p = app.step_progress(&m.id, &s.id);
     // Ticked: the line draws in; unticked: it retracts.
     let strike = if done { p } else { 1.0 - p };
     let tone = if done {
@@ -268,7 +268,7 @@ fn step_row<'a>(
         super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT)
     };
     let mut r = row![
-        button(checkbox(done, pop))
+        button(checkbox(done))
             .padding(0)
             .style(theme::button_link)
             .on_press(Message::StepToggle(mi, si as u32)),
@@ -297,7 +297,7 @@ fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         } else {
             d.label.as_str()
         };
-        r = r.push(super::press::press(
+        r = r.push(
             container(
                 button(
                     text(label_text)
@@ -311,7 +311,7 @@ fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             )
             .padding(1.5)
             .style(theme::edge_flow(flow, radius::MD + 1.5)),
-        ));
+        );
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -414,7 +414,7 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         .width(Length::Fill)
         .style(theme::button_link)
         .on_press(Message::OpenMatter(mi));
-    super::press::with(el, super::press::Feel::card())
+    super::press::hover_edge(el, radius::LG)
 }
 
 /// Placeholder matter cards while the first matters are on their way.
@@ -577,10 +577,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
                 .filter_map(|id| {
                     if let Some(m) = app.card_leaving.iter().find(|m| &m.id == id) {
                         let c = super::anim::veiled(card_of(app, 0, m), p, color::BG);
-                        let s = 1.0 - (1.0 - motion::dist::EXIT_SCALE) * p;
-                        return Some(super::press::shift(c, true, move |_| {
-                            (iced::Vector::ZERO, s)
-                        }));
+                        return Some(super::shift::shift(c, true, |_| Some(iced::Vector::ZERO)));
                     }
                     let mi = app.snap.matters.iter().position(|m| &m.id == id)? as u32;
                     Some(measured(app, mi, card(app, mi), None))
@@ -601,7 +598,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
                         }
                         // New in this push: fade + rise in.
                         Some((p, super::CardFrom::New)) if p <= 0.0 => {
-                            super::press::shift(c, true, |_| (iced::Vector::ZERO, 0.0))
+                            super::shift::shift(c, true, |_| None)
                         }
                         Some((p, super::CardFrom::New)) => {
                             measured(app, mi, super::anim::enter(c, p, color::BG), None)
@@ -645,13 +642,12 @@ fn measured<'a>(
     glide: Option<(f32, iced::Rectangle)>,
 ) -> Element<'a, Message> {
     let id = app.snap.matters[mi as usize].id.as_str();
-    super::press::shift(el, false, move |b| {
+    super::shift::shift(el, false, move |b| {
         app.note_rect(id, b);
-        let v = match glide {
+        Some(match glide {
             Some((p, from)) => iced::Vector::new(from.x - b.x, from.y - b.y) * (1.0 - p),
             None => iced::Vector::ZERO,
-        };
-        (v, 1.0)
+        })
     })
 }
 

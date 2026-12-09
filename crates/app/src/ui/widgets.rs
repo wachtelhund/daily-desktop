@@ -292,19 +292,19 @@ pub fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
 // --- Actions ---------------------------------------------------------------------------
 
 pub fn primary<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    let b = button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
+    button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
         .padding([space::SM, space::LG])
         .style(theme::button_primary)
-        .on_press_maybe(on_press);
-    super::press::press(b)
+        .on_press_maybe(on_press)
+        .into()
 }
 
 pub fn ghost<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    let b = button(text(label_text).size(size::SMALL))
+    button(text(label_text).size(size::SMALL))
         .padding([space::XS + space::XXS, space::MD])
         .style(theme::button_ghost)
-        .on_press_maybe(on_press);
-    super::press::press(b)
+        .on_press_maybe(on_press)
+        .into()
 }
 
 pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> {
@@ -321,7 +321,7 @@ pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> 
 
 /// The "Let AI fix it" call to action.
 pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
-    let b = button(
+    button(
         row![
             text("Let AI fix it")
                 .size(size::SMALL)
@@ -332,8 +332,8 @@ pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
     )
     .padding([space::XS + space::XXS, space::MD])
     .style(theme::button_primary)
-    .on_press(on_press);
-    super::press::press(b)
+    .on_press(on_press)
+    .into()
 }
 
 // --- Lists ------------------------------------------------------------------------------

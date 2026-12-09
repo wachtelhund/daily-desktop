@@ -26,6 +26,7 @@ mod palette;
 mod press;
 mod settings;
 mod shell;
+mod shift;
 #[cfg(test)]
 mod snap;
 #[cfg(test)]
@@ -520,14 +521,13 @@ impl App {
             let t = Instant::now();
             self.page_since = t;
             self.cards_since = t;
-            self.clock.keep_until(
-                (t + motion::Spring::VIEW.settle()).max(motion::stagger_end(t, CASCADE_MAX)),
-            );
+            self.clock
+                .keep_until((t + motion::dur::VIEW).max(motion::stagger_end(t, CASCADE_MAX)));
         }
         if self.modal.is_some() && !modal_before {
             let t = Instant::now();
             self.modal_since = t;
-            self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
+            self.clock.keep_until(t + motion::dur::PANEL);
         }
         // Ambient motion: first-run grid drift and breathing dots, the agent
         // "working" sweep while a fix is pending or running or a reply is being
@@ -676,26 +676,26 @@ impl App {
         let t = Instant::now();
         self.matter_since = t;
         self.matter_back = back;
-        self.clock.keep_until(t + motion::Spring::VIEW.settle());
+        self.clock.keep_until(t + motion::dur::VIEW);
     }
 
     /// Progress of the matter detail slide.
     fn matter_progress(&self) -> f32 {
-        motion::Tween::spring(self.matter_since, motion::Spring::VIEW).at(self.clock.now)
+        motion::Tween::new(
+            self.matter_since,
+            motion::dur::VIEW,
+            motion::ease::out_cubic,
+        )
+        .at(self.clock.now)
     }
 
-    /// (check, strike) progress of a step's tick animation: (1, 1) when it
-    /// was not toggled here recently.
-    fn step_progress(&self, matter: &str, step: &str) -> (f32, f32) {
+    /// Progress of a step's tick (the strike drawing, the colour change):
+    /// 1 when it was not toggled here recently.
+    fn step_progress(&self, matter: &str, step: &str) -> f32 {
         let Some(&t) = self.step_since.get(&(matter.to_owned(), step.to_owned())) else {
-            return (1.0, 1.0);
+            return 1.0;
         };
-        let check =
-            motion::Tween::new(t, motion::dur::CHECK, motion::ease::out_back).at(self.clock.now);
-        let strike = motion::Tween::new(t, motion::dur::STRIKE, motion::ease::out_cubic)
-            .delay(motion::dur::CHECK / 3)
-            .at(self.clock.now);
-        (check, strike)
+        motion::Tween::new(t, motion::dur::STRIKE, motion::ease::out_cubic).at(self.clock.now)
     }
 
     /// Index of the matter open in the Ongoing detail, if it still exists.
@@ -710,7 +710,8 @@ impl App {
 
     /// Progress of the page's view transition.
     fn view_progress(&self) -> f32 {
-        motion::Tween::spring(self.page_since, motion::Spring::VIEW).at(self.clock.now)
+        motion::Tween::new(self.page_since, motion::dur::VIEW, motion::ease::out_cubic)
+            .at(self.clock.now)
     }
 
     /// Progress of card `i`'s entrance on the current page.
@@ -1409,14 +1410,14 @@ impl App {
             && self.drawn
         {
             let t = Instant::now();
-            self.clock.keep_until(t + motion::Spring::SNAPPY.settle());
+            self.clock.keep_until(t + motion::dur::PANEL);
             self.closing = Some((m, t));
         }
     }
 
     /// Progress of a side panel sliding in (open) or out (`closing`).
     fn panel_progress(&self, since: Instant) -> f32 {
-        motion::Tween::spring(since, motion::Spring::SNAPPY).at(self.clock.now)
+        motion::Tween::new(since, motion::dur::PANEL, motion::ease::out_cubic).at(self.clock.now)
     }
 
     fn run_target(&mut self, t: Target) -> Task<Message> {
@@ -2155,11 +2156,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::app_bg);
-    // Boot sweep plays over the (already correct) first frame.
-    let base: Element<'_, Message> = match anim::scanline(app.clock.boot_progress()) {
-        Some(line) => stack![base, line].into(),
-        None => base.into(),
-    };
+    let base: Element<'_, Message> = base.into();
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
         // A side panel that just closed slides out over the page.
         if let Some((m, t)) = &app.closing {
@@ -2191,7 +2188,8 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         Modal::Palette => (
             anim::scale_in(
                 palette::view(app),
-                motion::Tween::spring(app.modal_since, motion::Spring::SNAPPY).at(app.clock.now),
+                motion::Tween::new(app.modal_since, motion::dur::PANEL, motion::ease::out_cubic)
+                    .at(app.clock.now),
                 theme::color::BG_RAISED,
             ),
             true,
