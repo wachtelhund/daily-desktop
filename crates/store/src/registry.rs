@@ -633,6 +633,7 @@ mod tests {
                 source_id: Some("a".into()),
             }],
             tags: Vec::new(),
+            rarity: Default::default(),
         };
         store.upsert(&[m]).unwrap();
         let snap = store.load_snapshot().unwrap();

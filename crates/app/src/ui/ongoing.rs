@@ -535,13 +535,23 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         );
     }
-    let body = container(c).padding(space::XL).width(Length::Fill).style(
-        if m.state == MatterState::Blocked {
-            theme::card_accent
-        } else {
-            theme::card
-        },
-    );
+    // The rarity glow under the card (v0.8.2): static, breathing while the
+    // matter is working (0.8.1 working state).
+    let run = app.matter_run(&m.id);
+    let working = run
+        .as_ref()
+        .is_some_and(|r| r.phase == super::RunPhase::Working);
+    let since = run.map_or(app.clock.now, |r| r.since);
+    let k = motion::glow_strength(working, since, app.clock.now);
+    let base: fn(&iced::Theme) -> container::Style = if m.state == MatterState::Blocked {
+        theme::card_accent
+    } else {
+        theme::card
+    };
+    let body = container(c)
+        .padding(space::XL)
+        .width(Length::Fill)
+        .style(theme::card_glow(base, m.rarity, k));
     // Done matters read muted (title, no actions) and leave after 24 h.
     let el = button(body)
         .padding(0)

@@ -995,6 +995,9 @@ struct MatterSourceV1 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MatterV1 {
+    /// v0.8.2: missing or unknown = common (tolerant, never rejects).
+    #[serde(default)]
+    rarity: daily_core::matters::Rarity,
     id: String,
     title: String,
     status: String,
@@ -1254,6 +1257,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
             updated_at,
             sources,
             tags,
+            rarity: m.rarity,
             id: m.id,
         });
     }
