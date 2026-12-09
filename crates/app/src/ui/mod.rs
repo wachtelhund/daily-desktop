@@ -29,6 +29,7 @@ mod icons;
 mod keys;
 mod marker;
 mod memory;
+mod names;
 mod notify_ui;
 mod ongoing;
 mod page;
@@ -36,6 +37,7 @@ mod pages;
 mod pair;
 mod palette;
 mod press;
+mod quest_window;
 mod rich;
 mod settings;
 mod shell;
@@ -167,7 +169,7 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Ongoing => ongoing::word("Ongoing"),
+            Page::Ongoing => names::ongoing(),
             Page::Activity => "Activity",
             Page::Ai => "AI",
             Page::Settings => "Settings",

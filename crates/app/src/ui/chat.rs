@@ -336,6 +336,19 @@ fn do_it<'a>(app: &'a App, c: &Chat) -> Element<'a, Message> {
         return Space::new().into();
     };
     match &m.do_it {
+        Some(d) if crate::theme::quest() => {
+            let l = super::names::do_it(&d.label);
+            let accept = super::names::is_accept(&l);
+            let b = iced::widget::button(text(l).size(size::SMALL))
+                .padding([space::XS + space::XXS, space::MD])
+                .style(crate::theme::button_primary)
+                .on_press(Message::DoIt(mi as u32, None));
+            if accept {
+                super::quest_window::tip(b, super::names::ACCEPT_TIP)
+            } else {
+                b.into()
+            }
+        }
         Some(d) => super::widgets::ghost(d.label.as_str(), Some(Message::DoIt(mi as u32, None))),
         None => Space::new().into(),
     }
@@ -454,6 +467,28 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         }
         None => Space::new().into(),
     };
+    if crate::theme::quest() {
+        // The same panel as a quest window: the title on the plate, with
+        // Accept and the close X; the conversation on the parchment.
+        let banner = super::quest_window::banner(
+            &c.title,
+            Some(format!("Conversation with {name}")),
+            super::quest_window::TITLE_PANEL,
+            vec![
+                do_it(app, c),
+                super::quest_window::close(Message::CloseModal),
+            ],
+        );
+        let rest = column![
+            summary,
+            super::memory::view(app, &c.memory),
+            container(body).height(Length::Fill),
+            composer(c)
+        ]
+        .spacing(space::LG)
+        .height(Length::Fill);
+        return super::quest_window::window(banner, rest, true);
+    }
     column![
         head,
         summary,

@@ -446,24 +446,22 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
             .on_press(Message::OpenRun(run.request_id.clone())),
         );
     } else if let Some(d) = &m.do_it {
-        // The agent's own label, unless it is the default one (Quest
-        // renames that to "Accept").
-        let label_text = if d.label.trim().is_empty() || d.label.trim() == "Do it for me" {
-            word("Do it for me")
+        let label_text = super::names::do_it(&d.label);
+        let accept = super::names::is_accept(&label_text);
+        let b = button(
+            text(label_text)
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([space::SM, space::LG])
+        .style(theme::button_primary)
+        .on_press(Message::DoIt(mi, None));
+        r = r.push(if accept {
+            super::quest_window::tip(b, super::names::ACCEPT_TIP)
         } else {
-            d.label.as_str()
-        };
-        r = r.push(accept_tip(
-            button(
-                text(label_text)
-                    .size(size::SMALL)
-                    .font(theme::SANS_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([space::SM, space::LG])
-            .style(theme::button_primary)
-            .on_press(Message::DoIt(mi, None)),
-        ));
+            b.into()
+        });
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -501,51 +499,6 @@ pub fn button_height() -> f32 {
     (size::SMALL * super::widgets::LINE).ceil() + 2.0 * space::SM
 }
 
-/// The Quest theme's light renames (v0.9.0, overrides B); Classic keeps
-/// today's words. Nothing cryptic: Act, Sources, Activity, Settings stay.
-pub fn word(classic: &'static str) -> &'static str {
-    if !theme::quest() {
-        return classic;
-    }
-    match classic {
-        "Ongoing" => "Quest Log",
-        "← Ongoing" => "← Quest Log",
-        "Mark resolved" => "Complete",
-        "Resolve" => "Complete",
-        "Do it for me" => "Accept",
-        "Do all for me" => "Accept all",
-        "NEXT STEPS" => "OBJECTIVES",
-        "Steps" => "Objectives",
-        other => other,
-    }
-}
-
-/// "Do selected (N)" (Quest: "Accept selected (N)").
-pub fn do_selected(n: usize) -> String {
-    if theme::quest() {
-        format!("Accept selected ({n})")
-    } else {
-        format!("Do selected ({n})")
-    }
-}
-
-/// A "Do it for me" button in Quest says "Accept": its tooltip says what
-/// that means.
-fn accept_tip<'a>(b: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let b = b.into();
-    if !theme::quest() {
-        return b;
-    }
-    iced::widget::tooltip(
-        b,
-        container(text("Your agent does it for you").size(size::SMALL))
-            .padding([space::XS, space::SM])
-            .style(theme::tooltip),
-        iced::widget::tooltip::Position::Bottom,
-    )
-    .into()
-}
-
 /// Width a ghost button with `label` needs (conservative estimate).
 fn ghost_width(label: &str) -> f32 {
     label.chars().count() as f32 * size::SMALL * super::widgets::ADVANCE_SANS
@@ -556,11 +509,7 @@ fn ghost_width(label: &str) -> f32 {
 /// "Mark resolved" when it fits `width`, else "Resolve" (never wraps).
 /// Quest: "Complete".
 pub fn resolve_label(width: f32) -> &'static str {
-    if width >= ghost_width(word("Mark resolved")) {
-        word("Mark resolved")
-    } else {
-        word("Resolve")
-    }
+    super::names::resolve(width >= ghost_width("Mark resolved"))
 }
 
 fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
@@ -771,10 +720,14 @@ fn empty_state<'a>(connect: bool) -> Element<'a, Message> {
 }
 
 pub fn header(app: &App) -> Option<super::page::Header<'_>> {
+    // Quest: the matter page is a window that carries its own title plate.
+    if theme::quest() && app.open_matter().is_some() {
+        return None;
+    }
     if let Some(mi) = app.open_matter() {
         let m = &app.snap.matters[mi as usize];
         let back = button(
-            text(word("← Ongoing"))
+            text(format!("← {}", super::names::ongoing()))
                 .size(size::SMALL)
                 .color(color::ACCENT),
         )
@@ -801,7 +754,7 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
         sub.push_str(&format!(" · {needs} blocked"));
     }
     Some(super::page::Header {
-        title: word("Ongoing"),
+        title: super::names::ongoing(),
         subtitle: sub.into(),
         actions: None,
     })
@@ -1073,7 +1026,73 @@ fn source_chip<'a>(app: &App, mi: u32, si: usize, r: &Ref) -> Element<'a, Messag
         .into()
 }
 
+/// A boxed block of the matter page: Classic draws `style`'s box; on the
+/// Quest parchment the block stands free (the parchment is the page).
+fn boxed<'a>(
+    content: impl Into<Element<'a, Message>>,
+    pad: f32,
+    style: fn(&iced::Theme) -> container::Style,
+) -> Element<'a, Message> {
+    if theme::quest() {
+        container(content).width(Length::Fill).into()
+    } else {
+        container(content)
+            .padding(pad)
+            .width(Length::Fill)
+            .style(style)
+            .into()
+    }
+}
+
+/// A titled section: Classic's panel, or a Quest heading on the parchment.
+fn titled<'a>(
+    title: &'a str,
+    action: Option<Element<'a, Message>>,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    if theme::quest() {
+        super::quest_window::section(title, action, body)
+    } else {
+        super::widgets::section(title, action, body).into()
+    }
+}
+
+/// The matter page. Quest: the same page inside a quest window (title plate
+/// with the title, its status and the way back; parchment for the rest).
 fn detail(app: &App, mi: u32) -> Element<'_, Message> {
+    let body = detail_body(app, mi);
+    if !theme::quest() {
+        return body;
+    }
+    let m = &app.snap.matters[mi as usize];
+    let back = button(
+        text(format!("← {}", super::names::ongoing()))
+            .size(size::SMALL)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([space::XS, space::MD])
+    .style(theme::button_ghost)
+    .on_press(Message::CloseMatter);
+    let banner = super::quest_window::banner(
+        &m.title,
+        Some(m.status.clone()),
+        super::quest_window::TITLE_PAGE,
+        vec![back.into()],
+    );
+    iced::widget::scrollable(
+        container(
+            container(super::quest_window::window(banner, body, false))
+                .max_width(layout::CONTENT_MAX),
+        )
+        .padding([space::XL, space::XL])
+        .center_x(Length::Fill),
+    )
+    .style(theme::scrollbar)
+    .height(Length::Fill)
+    .into()
+}
+
+fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     let m = &app.snap.matters[mi as usize];
     let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
         .spacing(space::SM)
@@ -1098,30 +1117,29 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     }
     top = top.push(actions(app, mi, m));
 
-    let mut col = column![
-        container(top)
-            .padding(space::XL)
-            .width(Length::Fill)
-            .style(theme::card_accent)
-    ]
-    .spacing(space::LG);
+    let quest = theme::quest();
+    let mut col = column![boxed(top, space::XL, theme::card_accent)].spacing(if quest {
+        space::XL
+    } else {
+        space::LG
+    });
 
     // Do it for me: exactly what the agent will do.
     if let Some(d) = &m.do_it {
-        col = col.push(
-            container(
-                column![
-                    label("DO IT FOR ME"),
-                    text(d.preview.as_str()).size(size::BODY),
-                    faint("Your agent does this only after you press the button.")
-                        .size(size::SMALL),
-                ]
-                .spacing(space::SM),
-            )
-            .padding(space::LG)
-            .width(Length::Fill)
-            .style(theme::preview),
-        );
+        let what = column![
+            text(d.preview.as_str()).size(size::BODY),
+            faint("Your agent does this only after you press the button.").size(size::SMALL),
+        ]
+        .spacing(space::SM);
+        col = col.push(if quest {
+            super::quest_window::section(&super::names::do_it(&d.label), None, what)
+        } else {
+            container(column![label("DO IT FOR ME"), what].spacing(space::SM))
+                .padding(space::LG)
+                .width(Length::Fill)
+                .style(theme::preview)
+                .into()
+        });
     }
 
     // The agent's actions on this matter: approve, edit, dismiss here.
@@ -1131,8 +1149,8 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
             .iter()
             .filter(|a| app.fixes.matter_status_of(&m.id, a) == super::fix::ActionStatus::Proposed)
             .count();
-        col = col.push(super::widgets::section(
-            "ACTIONS",
+        col = col.push(titled(
+            if quest { "Actions" } else { "ACTIONS" },
             (waiting > 0).then(|| faint(format!("{waiting} to approve")).into()),
             cards,
         ));
@@ -1159,11 +1177,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
                         .contains(&(m.id.clone(), m.next_steps[i].id.clone()))
             })
             .count();
-        let label_text = if picked > 0 {
-            do_selected(picked)
-        } else {
-            word("Do all for me").to_owned()
-        };
+        let label_text = super::names::do_selected(picked);
         steps = steps.push(
             row![
                 button(
@@ -1188,8 +1202,8 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     let left_done = (0..m.next_steps.len())
         .filter(|&i| step_done(app, m, i))
         .count();
-    col = col.push(super::widgets::section(
-        word("NEXT STEPS"),
+    col = col.push(titled(
+        super::names::next_steps(),
         Some(faint(format!("{left_done}/{} done", m.next_steps.len())).into()),
         steps,
     ));
@@ -1235,12 +1249,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
                 .padding([0.0, space::LG]),
             );
         }
-        col = col.push(
-            container(sc)
-                .padding(space::SM)
-                .width(Length::Fill)
-                .style(theme::card),
-        );
+        col = col.push(boxed(sc, space::SM, theme::card));
     }
     col.into()
 }
@@ -1269,44 +1278,28 @@ pub fn date_title(now: DateTime<Local>) -> String {
 mod tests {
     use super::*;
 
-    /// v0.9.0 B: the Quest look renames a few labels; Classic keeps them.
+    /// Quest: the matter page is a quest window with its own title plate (no
+    /// page header); Classic keeps the page header. Same buttons, Quest names.
     #[test]
-    fn quest_renames_only_in_the_quest_look() {
+    fn quest_matter_page_is_a_window_with_quest_names() {
         use crate::theme::{Kind, set_kind};
-        let all = [
-            "Ongoing",
-            "Mark resolved",
-            "Do it for me",
-            "Do all for me",
-            "NEXT STEPS",
-            "Act",
-            "Sources",
-            "Activity",
-            "Settings",
-        ];
-        assert_eq!(all.map(word), all, "Classic keeps today's names");
-        assert_eq!(do_selected(2), "Do selected (2)");
-        set_kind(Kind::Quest);
-        let quest = all.map(word);
-        let sel = do_selected(2);
-        let resolve = (resolve_label(400.0), resolve_label(10.0));
+        let mut a = super::super::snap::demo_app(super::super::demo::snapshot());
+        let _ = a.update(Message::OpenMatter(0));
+        assert!(a.open_matter().is_some());
         set_kind(Kind::Classic);
-        assert_eq!(
-            quest,
-            [
-                "Quest Log",
-                "Complete",
-                "Accept",
-                "Accept all",
-                "OBJECTIVES",
-                "Act",
-                "Sources",
-                "Activity",
-                "Settings"
-            ]
-        );
-        assert_eq!(sel, "Accept selected (2)");
-        assert_eq!(resolve, ("Complete", "Complete"));
+        assert!(header(&a).is_some());
+        assert_eq!(resolve_label(400.0), "Mark resolved");
+        set_kind(Kind::Quest);
+        assert!(header(&a).is_none(), "the window carries the title");
+        let _ = view(&a);
+        assert_eq!(resolve_label(400.0), "Complete");
+        assert_eq!(resolve_label(10.0), "Complete");
+        set_kind(Kind::Classic);
+        // Back on the list, Quest keeps its page header.
+        let _ = a.update(Message::CloseMatter);
+        set_kind(Kind::Quest);
+        assert!(header(&a).is_some());
+        set_kind(Kind::Classic);
     }
 
     #[test]
