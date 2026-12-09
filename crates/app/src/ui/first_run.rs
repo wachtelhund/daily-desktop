@@ -25,14 +25,14 @@ pub struct State {
     handshake: Option<daily_agentlink::Handshake>,
     /// One line of feedback under the first-run button.
     note: Option<Result<String, String>>,
-    /// The agent's webhook config (`~/.daily/agent.json`) exists: AI actions
-    /// (drafts, "Let AI fix it", ask) can reach the agent. Presence only; the
-    /// file is never read here.
+    /// The agent's webhook is configured (`agent.json` in the Nod home and its
+    /// secret in the Keychain, see `agent::webhook_configured`): AI actions
+    /// (drafts, "Let AI fix it", ask) can reach the agent.
     pub webhook: bool,
 }
 
-/// Whether `~/.daily/agent.json` exists (follows `DAILY_HOME`). Tests and
-/// screenshots never look at the real home.
+/// Whether the agent's webhook is configured (the resolved Nod home, `~/.nod` or
+/// `NOD_HOME`, plus the Keychain). Tests and screenshots never look at the real home.
 fn webhook_configured() -> bool {
     #[cfg(test)]
     {
@@ -40,9 +40,7 @@ fn webhook_configured() -> bool {
     }
     #[cfg(not(test))]
     {
-        daily_agentlink::setup::home_dir()
-            .join("agent.json")
-            .is_file()
+        crate::agent::webhook_configured()
     }
 }
 
