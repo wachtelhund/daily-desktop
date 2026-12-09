@@ -339,7 +339,9 @@ pub fn view<'a>(
                 .align_y(Alignment::Center),
             );
         }
-        c = c.push(column![faint("Steps").size(size::SMALL), steps].spacing(space::XS));
+        c = c.push(
+            column![faint(super::names::steps()).size(size::SMALL), steps].spacing(space::XS),
+        );
     }
     if !s.sources.is_empty() {
         let mut chips = Row::new().spacing(space::XS);

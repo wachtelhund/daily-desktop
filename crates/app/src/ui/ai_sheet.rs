@@ -736,7 +736,8 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     .spacing(space::MD)
     .align_y(Alignment::Center);
 
-    let mut c = column![head].spacing(space::XL);
+    let quest = theme::quest();
+    let mut c = if quest { Column::new() } else { column![head] }.spacing(space::XL);
     // An item: what you are acting on, always first.
     if let Some(f) = &s.focus {
         let sum = super::summary::for_item(app, f.kind, &f.title, &f.sub, s.fix);
@@ -774,6 +775,19 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     if let Some(a) = actions_block(s) {
         c = c.push(a);
     }
+    if quest {
+        let banner = super::quest_window::banner(
+            "Let AI fix it",
+            Some("It proposes. You decide.".to_owned()),
+            super::quest_window::TITLE_PANEL,
+            vec![super::quest_window::close(Message::CloseModal)],
+        );
+        let body = scrollable(c.padding(iced::Padding::ZERO.right(space::MD)))
+            .style(theme::scrollbar)
+            .height(Length::Fill)
+            .width(Length::Fill);
+        return frame(super::quest_window::window(banner, body, true));
+    }
     frame(
         scrollable(c.padding(space::XL))
             .height(Length::Fill)
@@ -784,6 +798,14 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
 
 /// The side sheet around the panel's content.
 fn frame(body: Element<'_, Message>) -> Element<'_, Message> {
+    // Quest: the body is a quest window already (its own frame).
+    if theme::quest() {
+        return container(body)
+            .padding(overlay::EDGE_W)
+            .width(Length::Fixed(overlay::SIDE_SHEET_W))
+            .height(Length::Fill)
+            .into();
+    }
     container(
         container(body)
             .width(Length::Fill)
