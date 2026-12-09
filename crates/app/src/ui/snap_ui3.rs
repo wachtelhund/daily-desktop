@@ -1023,7 +1023,7 @@ pub fn animations() -> Vec<super::snap::Anim> {
     vec![
         (
             "aura",
-            "v0.8.3: rarity aura over time (legendary working + epic + rare); render with SNAP_FRAMES_MS=0,800,1600,2400,3200,4000",
+            "v0.8.4: rarity aura over time (legendary working + epic + rare): bands round the corners at a constant speed; render with SNAP_FRAMES_MS=$(seq -s, 0 33 3000)",
             |t| {
                 at(demo_app(demo::snapshot()), t, |a, _| {
                     rarity_four(a);
@@ -1035,6 +1035,27 @@ pub fn animations() -> Vec<super::snap::Anim> {
                         .unwrap_or(0);
                     let _ = a.update(Message::DoIt(mi as u32, None));
                     a.close_modal();
+                    super::snap::draw_once(a);
+                })
+            },
+        ),
+        (
+            "aura-detail",
+            "v0.8.4: the full-page matter view of a working legendary matter: its panel wears the aura and pulses",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    rarity_four(a);
+                    let mi = a
+                        .snap
+                        .matters
+                        .iter()
+                        .position(|m| m.rarity == daily_core::matters::Rarity::Legendary)
+                        .unwrap_or(0);
+                    let _ = a.update(Message::DoIt(mi as u32, None));
+                    a.close_modal();
+                    let _ = a.update(Message::OpenMatter(mi as u32));
+                    // Already slid in: the aura is what moves.
+                    a.matter_since = t0 - std::time::Duration::from_secs(5);
                     super::snap::draw_once(a);
                 })
             },

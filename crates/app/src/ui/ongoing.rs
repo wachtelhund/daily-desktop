@@ -780,16 +780,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
             .any(|&mi| app.card_move(&app.snap.matters[mi as usize].id).is_some());
     let items = list
         .iter()
-        .map(|&mi| {
-            let m = &app.snap.matters[mi as usize];
-            super::aura::Item {
-                id: m.id.clone(),
-                rarity: m.rarity,
-                working: app
-                    .matter_run(&m.id)
-                    .is_some_and(|r| r.phase == super::RunPhase::Working),
-            }
-        })
+        .map(|&mi| aura_item(app, &app.snap.matters[mi as usize]))
         .collect();
     let cards = iced::widget::responsive(move |area| {
         let two = area.width >= TWO_COLUMNS;
@@ -983,6 +974,17 @@ fn source_chip<'a>(app: &App, mi: u32, si: usize, r: &Ref) -> Element<'a, Messag
         .into()
 }
 
+/// A matter's aura: its rarity, pulsing while it works (0.8.1 working state).
+pub(super) fn aura_item(app: &App, m: &daily_core::matters::Matter) -> super::aura::Item {
+    super::aura::Item {
+        id: m.id.clone(),
+        rarity: m.rarity,
+        working: app
+            .matter_run(&m.id)
+            .is_some_and(|r| r.phase == super::RunPhase::Working),
+    }
+}
+
 fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     let m = &app.snap.matters[mi as usize];
     let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
@@ -1008,13 +1010,17 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     }
     top = top.push(actions(app, mi, m));
 
-    let mut col = column![
+    // The panel wears the matter's rarity aura (v0.8.4), pulsing while it works.
+    let panel = super::aura::around(
         container(top)
             .padding(space::XL)
             .width(Length::Fill)
-            .style(theme::card_accent)
-    ]
-    .spacing(space::LG);
+            .style(theme::card_accent),
+        aura_item(app, m),
+        app.clock.boot,
+        app.clock.now,
+    );
+    let mut col = column![panel].spacing(space::LG);
 
     // Do it for me: exactly what the agent will do.
     if let Some(d) = &m.do_it {
