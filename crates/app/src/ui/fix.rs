@@ -465,6 +465,20 @@ impl Fixes {
 
     /// An approve/dismiss request was sent for action `action_id` of card
     /// `card`: its own result also updates that action.
+    /// Card `fi` still has actions waiting for Approve / Dismiss.
+    pub fn has_proposed(&self, fi: usize) -> bool {
+        matches!(
+            self.list.get(fi).map(|f| &f.state),
+            Some(State::Proposal { actions, .. })
+                if actions.iter().any(|a| a.status == ActionStatus::Proposed)
+        )
+    }
+
+    /// The request an approve/dismiss request `op_id` answered (this session).
+    pub fn origin_of(&self, op_id: &str) -> Option<&str> {
+        self.ops.get(op_id).map(|o| o.0.as_str())
+    }
+
     pub fn note_op(&mut self, op_id: &str, card: &str, action_id: &str, dismiss: bool) {
         self.ops.insert(
             op_id.to_owned(),

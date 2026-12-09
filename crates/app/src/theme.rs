@@ -1070,6 +1070,14 @@ pub fn activity_badge(_: &Theme) -> container::Style {
     }
 }
 
+/// Keyboard focus ring around a list row: a thin accent hairline, no fill.
+pub fn focus_ring(_: &Theme) -> container::Style {
+    container::Style {
+        border: border(alpha(color::ACCENT, 0.6), radius::MD),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
