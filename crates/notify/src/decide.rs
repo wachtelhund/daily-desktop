@@ -56,6 +56,9 @@ pub struct Entry {
     pub state: State,
     /// Last summary or error line from the agent, if any.
     pub summary: Option<String>,
+    /// Recorded but never announced: the user already handled it elsewhere
+    /// (a needs-you row answered by a later request, which gets its own banner).
+    pub silent: bool,
 }
 
 /// A banner to show. `request_id` is `None` for a summary banner (opens the
@@ -149,7 +152,7 @@ impl Notifier {
         let mut fresh: Vec<&Entry> = Vec::new();
         for e in entries {
             let prev = self.seen.insert(e.request_id.clone(), e.state);
-            if primed && e.state.announces() && prev != Some(e.state) {
+            if primed && e.state.announces() && prev != Some(e.state) && !e.silent {
                 fresh.push(e);
             }
         }
@@ -202,6 +205,7 @@ mod tests {
             title: format!("Request {id}"),
             state,
             summary: None,
+            silent: false,
         }
     }
 
@@ -277,6 +281,25 @@ mod tests {
         };
         assert!(
             n.observe(&[e("b", State::NeedsYou)], active, "A")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn silent_transitions_are_recorded_not_announced() {
+        // Bug: a needs-you row answered by a later request flipped to done and
+        // got a second "Done:" banner beside the later request's own banner.
+        let mut n = Notifier::new();
+        n.observe(&[e("a", State::NeedsYou)], ON, "A");
+        let mut answered = e("a", State::Done);
+        answered.silent = true;
+        assert!(
+            n.observe(&[answered.clone(), e("b", State::Done)], ON, "A")
+                .len()
+                == 1
+        );
+        assert!(
+            n.observe(&[answered, e("b", State::Done)], ON, "A")
                 .is_empty()
         );
     }
