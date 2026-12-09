@@ -23,25 +23,10 @@ use crate::theme::{self, color, space};
 use iced::widget::{Column, Row, column, container, rich_text, row, scrollable, span, text};
 use iced::{Alignment, Color, Element, Font, Length, font};
 
-/// How a message's text is to be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Format {
-    #[default]
-    Markdown,
-    Text,
-    Html,
-}
-
-impl Format {
-    /// The wire value: absent or unknown is markdown.
-    pub fn of(s: Option<&str>) -> Self {
-        match s.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("text") | Some("plain") => Format::Text,
-            Some("html") => Format::Html,
-            _ => Format::Markdown,
-        }
-    }
-}
+/// How a message's text is to be read (dd-link's wire field; absent is
+/// markdown). HTML is already sanitized when stored; it is parsed through
+/// the allowlist here again regardless.
+pub use daily_core::format::MessageFormat as Format;
 
 /// A run of inline text with its styling.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1091,11 +1076,8 @@ mod tests {
 
     #[test]
     fn format_defaults_to_markdown() {
-        assert_eq!(Format::of(None), Format::Markdown);
-        assert_eq!(Format::of(Some("MARKDOWN")), Format::Markdown);
-        assert_eq!(Format::of(Some("text")), Format::Text);
-        assert_eq!(Format::of(Some("html")), Format::Html);
-        assert_eq!(Format::of(Some("rtf")), Format::Markdown);
+        assert_eq!(Format::default(), Format::Markdown);
+        assert_eq!(Format::parse("TEXT"), Some(Format::Text));
     }
 
     #[test]

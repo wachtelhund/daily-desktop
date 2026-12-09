@@ -210,6 +210,7 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
         a.truncate(3);
     }
     Update {
+        format: Default::default(),
         request_id: rid.into(),
         working: false,
         failed: None,

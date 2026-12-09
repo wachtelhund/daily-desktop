@@ -194,6 +194,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                         text: "Where do we stand on the grid connection?".into(),
                         ts: at(6),
                         request_id: "req-fmt".into(),
+                        format: Default::default(),
                     },
                     Turn {
                         role: Role::Agent,
@@ -209,6 +210,7 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                             .into(),
                         ts: at(5),
                         request_id: "req-fmt".into(),
+                        format: Default::default(),
                     },
                 ];
             }),
@@ -841,6 +843,7 @@ fn chat_app(stage: u8) -> App {
     }];
     sent.subject = Some("Re: Harbor Street connection".into());
     a.fixes.apply(Update {
+        format: Default::default(),
         request_id: out.request_id().to_owned(),
         working: false,
         failed: None,
@@ -968,6 +971,7 @@ fn generic_actions_app() -> App {
     restart.danger = true;
     restart.confirm_text = Some("Restart now".into());
     a.fixes.apply(super::fix::Update {
+        format: Default::default(),
         request_id: rid,
         working: false,
         failed: None,

@@ -41,6 +41,8 @@ pub struct Summary {
     /// The latest reply or proposal from the agent, as written (markdown by
     /// default; shown as a short formatted excerpt).
     pub latest: Option<String>,
+    /// How `latest` reads (markdown unless the agent said otherwise).
+    pub latest_format: super::rich::Format,
 }
 
 /// "What should I do about <title>?", the title ellipsized when long.
@@ -67,13 +69,16 @@ fn short(s: &str) -> Option<String> {
 }
 
 /// What the agent last said or proposed in a live request, if settled.
-fn latest_of(f: &fix::Fix) -> Option<String> {
+fn latest_of(fixes: &fix::Fixes, f: &fix::Fix) -> Option<(String, super::rich::Format)> {
     match &f.state {
-        State::Proposal { summary, actions } => raw(summary).or_else(|| {
-            actions
-                .first()
-                .and_then(|a| short(&format!("Proposed: {}", a.label)))
-        }),
+        State::Proposal { summary, actions } => raw(summary)
+            .map(|s| (s, fixes.format_of(&f.request_id)))
+            .or_else(|| {
+                actions
+                    .first()
+                    .and_then(|a| short(&format!("Proposed: {}", a.label)))
+                    .map(|s| (s, super::rich::Format::Text))
+            }),
         _ => None,
     }
 }
@@ -106,7 +111,7 @@ pub fn for_matter(app: &App, matter_id: &str) -> Option<Summary> {
         .iter()
         .rev()
         .filter(|f| f.target.kind == Kind::Matter && f.target.id == m.id)
-        .find_map(latest_of);
+        .find_map(|f| latest_of(&app.fixes, f));
     let stored = || {
         app.chat
             .as_ref()
@@ -117,14 +122,16 @@ pub fn for_matter(app: &App, matter_id: &str) -> Option<Summary> {
                     .rev()
                     .find(|t| t.role == super::chat::Role::Agent)
             })
-            .and_then(|t| raw(&t.text))
+            .and_then(|t| raw(&t.text).map(|s| (s, t.format)))
     };
     let pushed = || {
         m.actions
             .iter()
             .find(|a| a.status == daily_core::ActionStatus::Proposed)
             .and_then(|a| short(&format!("Proposed: {}", a.label)))
+            .map(|s| (s, super::rich::Format::Text))
     };
+    let latest = live.or_else(stored).or_else(pushed);
     Some(Summary {
         kind: format!("MATTER · {}", super::ongoing::state_label(m.state)),
         title: daily_core::text::decode_entities(&m.title).into_owned(),
@@ -133,18 +140,23 @@ pub fn for_matter(app: &App, matter_id: &str) -> Option<Summary> {
         facts,
         steps,
         sources: super::sources::refs_of(&m.sources),
-        latest: live.or_else(stored).or_else(pushed),
+        latest: latest.as_ref().map(|l| l.0.clone()),
+        latest_format: latest.map(|l| l.1).unwrap_or_default(),
     })
 }
 
 /// An item's summary: kind, title, its context line, and the latest
 /// proposal of an Act on it (index into `App::fixes`).
 pub fn for_item(app: &App, kind: &str, title: &str, sub: &str, fix: Option<usize>) -> Summary {
+    let latest = fix
+        .and_then(|i| app.fixes.list.get(i))
+        .and_then(|f| latest_of(&app.fixes, f));
     Summary {
         kind: kind.to_owned(),
         title: title.to_owned(),
         status: short(sub),
-        latest: fix.and_then(|i| app.fixes.list.get(i)).and_then(latest_of),
+        latest: latest.as_ref().map(|l| l.0.clone()),
+        latest_format: latest.map(|l| l.1).unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -276,10 +288,7 @@ pub fn view<'a>(app: &App, s: &Summary, open: bool, collapsible: bool) -> Elemen
             column![
                 faint("Latest from your agent").size(size::SMALL),
                 super::rich::view(
-                    &super::rich::excerpt(
-                        &super::rich::parse(l, super::rich::Format::default()),
-                        LATEST_CHARS
-                    ),
+                    &super::rich::excerpt(&super::rich::parse(l, s.latest_format), LATEST_CHARS),
                     size::SMALL,
                     color::TEXT
                 ),
@@ -430,7 +439,7 @@ mod tests {
         assert_eq!(for_matter(&app, &id).unwrap().latest, None);
         // A stored agent turn.
         app.chat.as_mut().unwrap().history.push(chat::Turn {
-            format: Default::default(),
+            format: super::super::rich::Format::Text,
             role: chat::Role::Agent,
             text: "I asked the grid operator for a date.".into(),
             ts: chrono::Utc::now(),
@@ -439,6 +448,11 @@ mod tests {
         assert_eq!(
             for_matter(&app, &id).unwrap().latest.as_deref(),
             Some("I asked the grid operator for a date.")
+        );
+        // ...in the turn's own format.
+        assert_eq!(
+            for_matter(&app, &id).unwrap().latest_format,
+            super::super::rich::Format::Text
         );
         // A live proposal is newer and wins; a long one is shortened.
         app.fixes.list.push(live(
@@ -465,5 +479,20 @@ mod tests {
         assert!(!expanded(None, false));
         assert!(expanded(Some(true), false));
         assert!(!expanded(Some(false), true));
+    }
+
+    #[test]
+    fn result_format_is_kept_per_request() {
+        let mut app = demo_app(demo::snapshot());
+        assert_eq!(app.fixes.format_of("r9"), fix::MessageFormat::Markdown);
+        app.fixes.apply(fix::Update {
+            format: fix::MessageFormat::Html,
+            request_id: "r9".into(),
+            working: false,
+            failed: None,
+            summary: Some("<p>x</p>".into()),
+            actions: Vec::new(),
+        });
+        assert_eq!(app.fixes.format_of("r9"), fix::MessageFormat::Html);
     }
 }
