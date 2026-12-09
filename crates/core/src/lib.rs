@@ -20,6 +20,7 @@ pub mod fixtures;
 pub mod format;
 pub mod matters;
 pub mod migrate;
+pub mod personal;
 pub mod preferences;
 pub mod process;
 pub mod rank;

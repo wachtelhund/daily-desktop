@@ -444,9 +444,27 @@ pub fn apply_matters(
             src.label = e.title.chars().take(ingest::MAX_MATTER_TITLE).collect();
         }
     }
+    // The user's own matters (v0.10.0) are not the agent's to write or delete.
+    let personal = daily_core::personal::is_personal_id;
+    b.items.retain(|m| {
+        if personal(&m.id) {
+            b.warnings.push(format!(
+                "{}: ids starting with {:?} are the user's own matters; ignored",
+                m.id,
+                daily_core::personal::PERSONAL_PREFIX
+            ));
+        }
+        !personal(&m.id)
+    });
+    b.deleted.retain(|id| !personal(id));
+    b.actions.retain(|id, _| !personal(id));
     // Closed stays closed (v0.8.0): matters the user closed keep their closed state.
     let (kept_closed, reopened) = crate::agent::keep_closed(store, &mut b)?;
-    let existing: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
+    let existing: HashSet<String> = store
+        .ids(Collection::Matters)?
+        .into_iter()
+        .filter(|id| !personal(id))
+        .collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
     // Never "new" (no notification) for a matter kept closed.
     let new: Vec<String> = b
@@ -487,7 +505,7 @@ pub fn apply_matters(
         }
     }
     match b.mode {
-        Mode::Replace => store.replace(&b.items)?,
+        Mode::Replace => store.replace_keeping(&b.items, daily_core::personal::PERSONAL_PREFIX)?,
         Mode::Merge => {
             store.upsert(&b.items)?;
             let ids: Vec<&str> = removed.iter().map(String::as_str).collect();
