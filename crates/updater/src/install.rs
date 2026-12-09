@@ -173,6 +173,69 @@ pub fn bundle_exe(app: &Path) -> PathBuf {
     if legacy.exists() { legacy } else { nod }
 }
 
+/// The Team ID a bundle is signed with, from `codesign -dv`. `None` for ad-hoc or unsigned
+/// bundles (and when `codesign` cannot read it).
+pub fn team_id(app: &Path) -> Option<String> {
+    let mut c = Command::new("/usr/bin/codesign");
+    c.args(["-dv", "--verbose=2"]).arg(app);
+    // `codesign -d` writes its report to stderr.
+    let out = c
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .ok()?;
+    parse_team_id(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// `TeamIdentifier=ABCDE12345` from `codesign -dv` output; "not set" (ad-hoc) gives `None`.
+pub fn parse_team_id(codesign_dv: &str) -> Option<String> {
+    codesign_dv
+        .lines()
+        .find_map(|l| l.strip_prefix("TeamIdentifier="))
+        .map(str::trim)
+        .filter(|t| {
+            t.len() == 10
+                && t.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        })
+        .map(str::to_owned)
+}
+
+/// The code requirement an update must meet when the installed app is signed by `team`:
+/// an Apple-issued Developer ID certificate of the same team.
+pub fn team_requirement(team: &str) -> String {
+    format!(
+        "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+         and certificate leaf[subject.OU] = \"{team}\""
+    )
+}
+
+/// v0.7.1: once the installed app is signed with a Developer ID, an update must carry a valid
+/// signature (`codesign --verify --strict --deep`) from the same team. An ad-hoc install
+/// (0.7.0 and earlier, local builds) accepts any bundle that passed the other checks.
+pub fn check_signature(installed: &Path, staged: &Path) -> Result<()> {
+    let Some(team) = team_id(installed) else {
+        return Ok(());
+    };
+    check_signature_for_team(&team, staged)
+}
+
+pub fn check_signature_for_team(team: &str, staged: &Path) -> Result<()> {
+    let mut c = Command::new("/usr/bin/codesign");
+    c.args(["--verify", "--strict", "--deep", "-R"])
+        .arg(format!("={}", team_requirement(team)))
+        .arg(staged);
+    process::run(c, None, Duration::from_secs(60))
+        .map(|_| ())
+        .map_err(|_| {
+            Error::Parse(format!(
+                "the update is not signed by this app's developer (team {team}); refusing it"
+            ))
+        })
+}
+
 fn remove_dir_if_exists(p: &Path) -> Result<()> {
     match std::fs::remove_dir_all(p) {
         Ok(()) => Ok(()),
@@ -193,7 +256,11 @@ pub fn stage(
     let result = (|| {
         let d: Downloaded = source.download(release, &dl)?;
         crate::verify(&d, cfg.pubkey.as_deref())?;
-        Ok(unpack(cfg, &d.archive, &release.version)?)
+        let staged = unpack(cfg, &d.archive, &release.version)?;
+        if cfg.managed {
+            check_signature(&cfg.install_path, &staged.app)?;
+        }
+        Ok(staged)
     })();
     let _ = remove_dir_if_exists(&dl);
     if result.is_err() {
@@ -776,5 +843,38 @@ mod tests {
         assert_eq!(rel.archive().unwrap().name, "Nod-0.5.0-aarch64.zip");
         assert_eq!(rel.checksum().unwrap().name, "Nod-0.5.0-aarch64.zip.sha256");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn team_id_parsing() {
+        let dv = "Executable=/x/Nod.app/Contents/MacOS/nod\nIdentifier=dev.wachtelhund.nod\nTeamIdentifier=AB12CD34EF\n";
+        assert_eq!(parse_team_id(dv).as_deref(), Some("AB12CD34EF"));
+        assert_eq!(
+            parse_team_id("Signature=adhoc\nTeamIdentifier=not set\n"),
+            None
+        );
+        assert_eq!(parse_team_id("TeamIdentifier=ab\"cd\n"), None);
+        assert!(team_requirement("AB12CD34EF").contains("leaf[subject.OU] = \"AB12CD34EF\""));
+    }
+
+    #[test]
+    fn ad_hoc_install_accepts_any_update_but_a_team_install_refuses_ad_hoc() {
+        let d = tmpdir("team");
+        let app = d.join("Nod.app");
+        make_bundle(&app, "0.0.2", crate::BUNDLE_ID);
+        // A real Mach-O main executable, so the bundle can carry a code signature.
+        let exe = app.join("Contents/MacOS").join(crate::BUNDLE_EXE);
+        let _ = std::fs::remove_file(&exe);
+        std::fs::copy("/usr/bin/true", &exe).unwrap();
+        // Only the main executable: an unsigned nested script would fail signing.
+        let _ = std::fs::remove_file(app.join("Contents/MacOS").join(crate::LEGACY_BUNDLE_EXE));
+        let mut c = Command::new("/usr/bin/codesign");
+        c.args(["--force", "--sign", "-", "--timestamp=none"])
+            .arg(&app);
+        process::run(c, None, Duration::from_secs(60)).unwrap();
+        assert_eq!(team_id(&app), None, "ad-hoc has no team");
+        check_signature(&app, &app).unwrap();
+        assert!(check_signature_for_team("AB12CD34EF", &app).is_err());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -45,7 +45,7 @@ while [[ $# -gt 0 ]]; do
     --no-build) build=0 ;;
     --out) out_dir="$2"; shift ;;
     --version) export DAILY_BUILD_VERSION="${2#v}"; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
     *) echo "bundle.sh: unknown argument: $1" >&2; exit 64 ;;
   esac
   shift
@@ -98,19 +98,36 @@ plutil -lint -s "$app/Contents/Info.plist"
 
 # Signature. Default: ad-hoc (no identity, no keys). NOD_SIGN_IDENTITY=<a
 # "Developer ID Application: ..." identity in the login keychain> signs with
-# the hardened runtime and packaging/Nod.entitlements (needed for
-# notarization; scripts/release.sh picks the identity). The extra `daily`
-# executable is nested code and is signed first.
+# the hardened runtime, a secure timestamp and packaging/Nod.entitlements
+# (needed for notarization; scripts/release.sh notarizes). Inner code first:
+# the extra `daily` executable is nested code and is signed before the bundle.
+# NOD_SIGN_DRYRUN=1 prints the Developer ID commands instead of running them
+# and signs ad-hoc for real, so the bundle stays usable (tests, no Apple).
 identity="${NOD_SIGN_IDENTITY:--}"
-if [[ "$identity" == "-" ]]; then
+dryrun="${NOD_SIGN_DRYRUN:-0}"
+apple() { # print, then run unless dry-run
+  printf '+ %s\n' "$*" >&2
+  [[ "$dryrun" == 1 ]] || "$@"
+}
+adhoc() {
   codesign --force --sign - --timestamp=none --identifier "$bundle_id" "$app" >&2
+}
+if [[ "$identity" == "-" ]]; then
+  adhoc
 else
   sign=(codesign --force --sign "$identity" --options runtime --timestamp
         --entitlements packaging/Nod.entitlements)
-  "${sign[@]}" --identifier "$bundle_id.daily" "$app/Contents/MacOS/daily" >&2
-  "${sign[@]}" --identifier "$bundle_id" "$app" >&2
+  apple "${sign[@]}" --identifier "$bundle_id.daily" "$app/Contents/MacOS/daily" >&2
+  apple "${sign[@]}" --identifier "$bundle_id" "$app" >&2
+  [[ "$dryrun" == 1 ]] && adhoc
 fi
 codesign --verify --strict --deep "$app" >&2
+if [[ "$identity" != "-" && "$dryrun" != 1 ]]; then
+  # The signature must carry the hardened runtime and a team (notarization needs both).
+  info=$(codesign -dv --verbose=2 "$app" 2>&1)
+  grep -q 'flags=.*runtime' <<<"$info" || { echo "bundle.sh: no hardened runtime in the signature" >&2; exit 1; }
+  grep -q '^TeamIdentifier=[A-Z0-9]\{10\}$' <<<"$info" || { echo "bundle.sh: signature has no team" >&2; exit 1; }
+fi
 
 echo "bundled Nod $version ($bundle_id)" >&2
 echo "$app"

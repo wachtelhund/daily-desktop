@@ -480,8 +480,10 @@ characters (80 bits from `/dev/urandom`); the link holds no webhook URL, secret 
 - **Store** `~/.nod/pairing.json` (0600): SHA-256(per-code salt ‖ code), expiry (15 min), wrong attempts
   (5 burn the code), and after use who paired (agent name, URL host). One code at a time: a new link
   replaces the old. Every change happens under an exclusive lock on `pairing.lock`.
-- **Exchange** (by the agent, on the Mac): `nod agent pair <CODE|link> --url U [--auth hmac|header
-  --header-name N] [--name A] [--secret-stdin]`. Argument errors cost no attempt. hmac without stdin: Nod
+- **Exchange** (by the agent, on the Mac): `nod agent pair --code-stdin --url U [--auth hmac|header
+  --header-name N] [--name A] [--secret-stdin]`; stdin line 1 = the code (or the whole link), line 2 =
+  the secret when `--secret-stdin` is given too (v0.7.1). The 0.7.0 positional `<CODE>` still works but
+  is deprecated and warns on stderr (an argument is visible in the process list). Argument errors cost no attempt. hmac without stdin: Nod
   generates the secret and prints it once (`secret` in the JSON). The connection is saved (Keychain +
   agent.json) inside the locked redeem; the code is consumed only if that worked. Then one signed `ping`;
   the output carries `{ok, http, latency_ms}`. Exit 1 when the code is refused (the JSON says why).
@@ -751,6 +753,12 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   `Daily-<ver>-aarch64.zip` (legacy id `dev.wachtelhund.daily`: the only name and id the installed 0.4.x
   updater accepts), each with `.sha256` and, with `DAILY_MINISIGN_KEY`, `.minisig`. It prints the
   `gh release create` command for the operator. The repo stays `wachtelhund/daily-desktop`.
+- **Developer ID (v0.7.1)**: with `NOD_SIGN_IDENTITY` each bundle (Nod, Daily) is signed (inner `daily`
+  first, hardened runtime, `packaging/Nod.entitlements`), notarized (`notarytool --keychain-profile
+  ${NOD_NOTARY_PROFILE:-nod-notary}`), stapled and verified before zipping; the dmg likewise; any failure
+  fails the release. `NOD_SIGN_DRYRUN=1` prints the Apple commands (`scripts/test-release-sign.sh`).
+  Once the installed app has a Team ID, `stage()` refuses an update not signed by that team
+  (`install::check_signature`); ad-hoc installs skip the check. Details: `docs/UPDATING-SIGNED.md`.
 - **Daily → Nod (v0.5.0)**: the 0.4.x updater installs the `Daily-<ver>` asset by renaming the staged
   `Nod.app` to `~/Applications/Daily.app`, then its watchdog launches it. Once Nod is healthy it moves
   itself: `Daily.app` → `Nod.app`, `Daily.app.previous` → `Nod.app.previous`, and `Daily.app` becomes a

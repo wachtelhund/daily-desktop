@@ -81,26 +81,24 @@ Quit Nod, drag `/Applications/Nod.app` to the Trash, and if you want to remove i
 - **Ad-hoc (fallback).** Without a Developer ID identity the app is ad-hoc signed. It runs on
   other Macs only after the older-build first-open step above, and macOS may ask again for
   permissions after each update, because every ad-hoc build has a new signature.
-- **Developer ID.** If the login keychain has a *Developer ID Application* certificate
-  (from an Apple Developer Program membership), `release.sh` uses it automatically, or set
-  `NOD_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"`. The app is signed
-  with the hardened runtime and `packaging/Nod.entitlements` (Calendars, Apple Events).
-  `NOD_ADHOC=1` forces ad-hoc.
-- **Notarization** (no first-open step for users). Needs the Developer ID identity and an
-  App Store Connect credential stored once in the keychain:
+- **Developer ID.** Set `NOD_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)"`
+  (a certificate in the login keychain). Each bundle (Nod, and Daily with the legacy id) is
+  signed with the hardened runtime and `packaging/Nod.entitlements` (Calendars, Apple Events),
+  inner executable first. Without `NOD_SIGN_IDENTITY` the build is ad-hoc.
+- **Notarization** (no first-open step for users) is required with a Developer ID: each app and
+  the dmg are notarized, stapled and verified, and any failed step fails the release. It needs
+  an App Store Connect credential stored once in the keychain:
 
   ```sh
   xcrun notarytool store-credentials nod-notary \
     --apple-id <apple id> --team-id <team id> --password <app-specific password>
-  NOD_NOTARY_PROFILE=nod-notary scripts/release.sh <version>
+  NOD_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" scripts/release.sh <version>
   ```
 
-  `release.sh` then notarizes and staples the app inside the updater zips (the `Nod` and the
-  legacy `Daily` variant, each signed separately because their bundle ids differ) and the
-  dmg, verifies them (`codesign --verify --deep --strict`, `spctl`, `xcrun stapler
-  validate`), and fails the release on any failed step. `NOD_NOTARY_PROFILE` defaults to
-  `nod-notary`. The Apple ID, team id and app-specific password live only in the keychain
-  profile; never put them in the repo, in scripts or in CI logs. See
-  `docs/UPDATING-SIGNED.md` for how installed updaters handle the switch to a signed build.
+  `NOD_NOTARY_PROFILE` names another profile (default `nod-notary`). The Apple ID, team id and
+  app-specific password live only in the keychain profile; never put them in the repo, in
+  scripts or in CI logs. `NOD_SIGN_DRYRUN=1` prints the Apple commands without running them;
+  `scripts/test-release-sign.sh` checks them. Updating from ad-hoc to signed builds:
+  `docs/UPDATING-SIGNED.md`.
 
 `scripts/test-make-dmg.sh` checks the dmg layout on a dummy bundle (no build, no identity).

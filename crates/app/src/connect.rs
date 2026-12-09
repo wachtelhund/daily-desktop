@@ -126,7 +126,44 @@ pub fn pair_status() -> Result<Value> {
     )?)?)
 }
 
-/// `nod agent pair <CODE> --url …`, run by the agent on this Mac.
+/// Split `nod agent pair` stdin into (code, secret): with both flags line 1 is the code and
+/// line 2 the secret; with one flag all of stdin (one line) is that value.
+pub fn split_pair_stdin(
+    stdin: &str,
+    code_stdin: bool,
+    secret_stdin: bool,
+) -> Result<(Option<String>, Option<String>)> {
+    let mut lines = stdin.lines().map(|l| l.trim_end_matches('\r'));
+    let mut take = |what: &str| {
+        lines
+            .next()
+            .map(str::to_owned)
+            .filter(|l| !l.trim().is_empty())
+            .ok_or_else(|| Error::Parse(format!("stdin: missing the {what} line")))
+    };
+    let code = if code_stdin {
+        Some(take("code")?)
+    } else {
+        None
+    };
+    let secret = if secret_stdin {
+        Some(take(if code_stdin {
+            "secret (line 2)"
+        } else {
+            "secret"
+        })?)
+    } else {
+        None
+    };
+    if lines.any(|l| !l.trim().is_empty()) {
+        return Err(Error::Parse(
+            "stdin: unexpected extra lines (line 1 = code, line 2 = secret)".into(),
+        ));
+    }
+    Ok((code, secret))
+}
+
+/// `nod agent pair --code-stdin --url …`, run by the agent on this Mac.
 pub struct PairArgs {
     pub code: String,
     pub url: String,
@@ -408,6 +445,24 @@ mod tests {
         assert_eq!(v["paired"], true);
         assert!(v.get("secret").is_none(), "a given secret is never echoed");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn pair_stdin_lines() {
+        let s = |a: &str, c, k| split_pair_stdin(a, c, k);
+        assert_eq!(
+            s("NODP-1\n", true, false).unwrap(),
+            (Some("NODP-1".into()), None)
+        );
+        assert_eq!(
+            s("NODP-1\r\nBearer x y\n", true, true).unwrap(),
+            (Some("NODP-1".into()), Some("Bearer x y".into()))
+        );
+        assert_eq!(s("tok\n", false, true).unwrap(), (None, Some("tok".into())));
+        assert_eq!(s("", false, false).unwrap(), (None, None));
+        assert!(s("NODP-1\n", true, true).is_err(), "secret line missing");
+        assert!(s("\n", true, false).is_err());
+        assert!(s("a\nb\n", true, false).is_err(), "extra line");
     }
 
     #[test]

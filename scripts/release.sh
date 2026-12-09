@@ -15,13 +15,20 @@
 #   Nod-<version>.dmg (+ .sha256)        drag-to-Applications image for new
 #                                        installs on other Macs (docs/INSTALL.md)
 #
-# Code signing (see docs/INSTALL.md, "For maintainers"):
-#   NOD_SIGN_IDENTITY="Developer ID Application: ..."   sign with that identity;
-#   otherwise the first Developer ID Application identity in the keychain is
-#   used if there is one, else ad-hoc. NOD_ADHOC=1 forces ad-hoc.
-#   NOD_NOTARY_PROFILE=<notarytool keychain profile> (created once with
-#   `xcrun notarytool store-credentials`) notarizes and staples the app and
-#   the dmg. Credentials stay in the keychain: nothing is read from the repo.
+# Code signing (see docs/INSTALL.md, "For maintainers", and docs/UPDATING-SIGNED.md):
+#   Unset NOD_SIGN_IDENTITY: ad-hoc (local use; other Macs need the first-open steps).
+#   NOD_SIGN_IDENTITY="Developer ID Application: ..." (an identity in the login
+#   keychain): for EACH bundle (Nod, and Daily with the legacy id, signed separately):
+#     sign (inner `daily` first, hardened runtime, timestamp, entitlements),
+#     notarize the app (`xcrun notarytool submit --wait --keychain-profile
+#     "${NOD_NOTARY_PROFILE:-nod-notary}"`), staple, verify (codesign --verify
+#     --deep --strict, stapler validate, spctl -t exec), then zip; and for the
+#     dmg: sign, notarize, staple, verify (stapler validate, spctl -t install).
+#   Any failed step fails the release. The notary profile is created once with
+#   `xcrun notarytool store-credentials`; nothing is read from the repo.
+#   NOD_SIGN_DRYRUN=1: print every Apple command instead of running it (bundles
+#   are signed ad-hoc for real) to test this script without Apple.
+#   NOD_SKIP_NOTARIZE=1: sign but do not notarize (local tests only; never publish).
 #
 # Signing (optional): DAILY_MINISIGN_KEY=<path to a minisign secret key kept
 # outside the repo> signs the zip. Build with DAILY_UPDATE_PUBKEY=<base64
@@ -63,27 +70,55 @@ if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
   echo "release.sh: warning: working tree has uncommitted changes" >&2
 fi
 
-# Signing identity: explicit, else a Developer ID from the keychain, else ad-hoc.
-identity="${NOD_SIGN_IDENTITY:-}"
-if [ -z "$identity" ] && [ "${NOD_ADHOC:-0}" != 1 ]; then
-  identity=$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -nE 's/.*"(Developer ID Application: [^"]+)".*/\1/p' | head -n 1 || true)
-fi
-identity="${identity:--}"
-notary="${NOD_NOTARY_PROFILE:-}"
+# Signing: a Developer ID only when NOD_SIGN_IDENTITY names one.
+identity="${NOD_SIGN_IDENTITY:--}"
+dryrun="${NOD_SIGN_DRYRUN:-0}"
+notary="${NOD_NOTARY_PROFILE:-nod-notary}"
+notarize_on=1
 if [ "$identity" = "-" ]; then
-  echo "release.sh: signing ad-hoc (no Developer ID identity): other Macs need the" >&2
+  echo "release.sh: signing ad-hoc (NOD_SIGN_IDENTITY not set): other Macs need the" >&2
   echo "  first-open steps in docs/INSTALL.md" >&2
-  notary=""
+  notarize_on=0
 else
-  echo "release.sh: signing with a Developer ID identity from the keychain" >&2
-  [ -n "$notary" ] || echo "release.sh: NOD_NOTARY_PROFILE not set: signed but not notarized" >&2
+  case "$identity" in
+    "Developer ID Application: "*) ;;
+    *) echo "release.sh: NOD_SIGN_IDENTITY must be a \"Developer ID Application: ...\" identity" >&2; exit 1 ;;
+  esac
+  echo "release.sh: signing with a Developer ID identity; notary profile: $notary" >&2
+  if [ "${NOD_SKIP_NOTARIZE:-0}" = 1 ]; then
+    echo "release.sh: WARNING: NOD_SKIP_NOTARIZE=1: not notarized, do not publish this build" >&2
+    notarize_on=0
+  fi
+  [ "$dryrun" = 1 ] && echo "release.sh: dry run: Apple commands are printed, not run" >&2
 fi
-export NOD_SIGN_IDENTITY="$identity"
+export NOD_SIGN_IDENTITY="$identity" NOD_SIGN_DRYRUN="$dryrun"
 
-# Notarize a file (zip or dmg) with the stored keychain profile and wait.
+# Print an Apple command, then run it (unless dry-run). set -e fails the release on error.
+apple() {
+  printf '+ %s\n' "$*" >&2
+  [ "$dryrun" = 1 ] || "$@"
+}
+# Notarize a zip or dmg and wait; anything but "Accepted" fails the release.
 notarize() {
-  xcrun notarytool submit "$1" --keychain-profile "$notary" --wait
+  printf '+ xcrun notarytool submit %s --keychain-profile %s --wait\n' "$1" "$notary" >&2
+  [ "$dryrun" = 1 ] && return 0
+  local out status
+  out=$(xcrun notarytool submit "$1" --keychain-profile "$notary" --wait --output-format json)
+  status=$(plutil -extract status raw -o - - <<<"$out" 2>/dev/null || echo unknown)
+  echo "release.sh: notarization of $(basename "$1"): $status" >&2
+  if [ "$status" != "Accepted" ]; then
+    echo "release.sh: notarization failed; see: xcrun notarytool log <id> --keychain-profile $notary" >&2
+    echo "$out" >&2
+    exit 1
+  fi
+}
+# Verify a signed (and, when notarized, stapled) app.
+verify_app() {
+  apple codesign --verify --deep --strict --verbose=2 "$1"
+  if [ "$notarize_on" = 1 ]; then
+    apple xcrun stapler validate "$1"
+    apple spctl -a -vv -t exec "$1"
+  fi
 }
 
 dist="${DIST_DIR:-dist}"
@@ -105,13 +140,14 @@ for flavour in nod daily; do
   fi
   app=$(BUNDLE_ID="$id" scripts/bundle.sh $build_flag --out "$stage/$flavour")
   rm -f "$dist/$zip_name" "$dist/$zip_name.sha256" "$dist/$zip_name.minisig"
-  if [ -n "$notary" ]; then
-    # Notarize the app (submitted as a temporary zip), then staple the ticket
-    # so the zip and dmg below carry it.
+  if [ "$notarize_on" = 1 ]; then
+    # Notarize this bundle (its own id, so its own submission), then staple
+    # the ticket so the zip (and the dmg) carry it.
     ditto -c -k --keepParent "$app" "$stage/notarize-$flavour.zip"
     notarize "$stage/notarize-$flavour.zip"
-    xcrun stapler staple "$app"
+    apple xcrun stapler staple "$app"
   fi
+  [ "$identity" != "-" ] && verify_app "$app"
   # ditto keeps the bundle's metadata and code signature intact.
   ditto -c -k --keepParent "$app" "$dist/$zip_name"
   (cd "$dist" && shasum -a 256 "$zip_name" > "$zip_name.sha256")
@@ -132,11 +168,14 @@ for flavour in nod daily; do
     rm -f "$dist/$dmg_name" "$dist/$dmg_name.sha256"
     scripts/make-dmg.sh "$app" "$dist/$dmg_name" "Nod $version" >/dev/null
     if [ "$identity" != "-" ]; then
-      codesign --force --sign "$identity" --timestamp "$dist/$dmg_name"
+      apple codesign --force --sign "$identity" --timestamp "$dist/$dmg_name"
+      apple codesign --verify --strict --verbose=2 "$dist/$dmg_name"
     fi
-    if [ -n "$notary" ]; then
+    if [ "$notarize_on" = 1 ]; then
       notarize "$dist/$dmg_name"
-      xcrun stapler staple "$dist/$dmg_name"
+      apple xcrun stapler staple "$dist/$dmg_name"
+      apple xcrun stapler validate "$dist/$dmg_name"
+      apple spctl -a -vv -t install "$dist/$dmg_name"
     fi
     (cd "$dist" && shasum -a 256 "$dmg_name" > "$dmg_name.sha256")
     assets+=("$dist/$dmg_name" "$dist/$dmg_name.sha256")
@@ -148,6 +187,15 @@ if [ -n "${DAILY_MINISIGN_KEY:-}" ] && [ -z "${DAILY_UPDATE_PUBKEY:-}" ]; then
 fi
 
 echo
+if [ "$identity" = "-" ]; then
+  echo "Signature: ad-hoc (not notarized)"
+elif [ "$dryrun" = 1 ]; then
+  echo "Signature: DRY RUN (Developer ID commands printed, bundles signed ad-hoc)"
+elif [ "$notarize_on" = 1 ]; then
+  echo "Signature: Developer ID, notarized and stapled (Nod, Daily, dmg); all verifications passed"
+else
+  echo "Signature: Developer ID, NOT notarized (NOD_SKIP_NOTARIZE=1): do not publish"
+fi
 echo "Release $version prepared:"
 for a in "${assets[@]}"; do
   printf '  %s  (%s bytes)\n' "$a" "$(stat -f %z "$a")"
