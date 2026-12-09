@@ -1006,6 +1006,27 @@ pub fn animations() -> Vec<super::snap::Anim> {
             },
         ),
         (
+            "panel-over-motion",
+            "v0.8.0: the open Activity tray stays on top while a step ticks on home and a row slides in",
+            |t| {
+                at(tray_app(false, true), t, |a, t0| {
+                    let si = a.snap.matters[0]
+                        .next_steps
+                        .iter()
+                        .position(|s| !s.done)
+                        .unwrap_or(0);
+                    let _ = a.update(Message::StepToggle(0, si as u32));
+                    for v in a.step_since.values_mut() {
+                        *v = t0;
+                    }
+                    let _ = a.update(Message::SyncNow);
+                    if let Some(e) = a.tray.list.last_mut() {
+                        e.since = t0;
+                    }
+                })
+            },
+        ),
+        (
             "step-tick",
             "Next step ticked: the check pops, the strike-through draws across",
             |t| {

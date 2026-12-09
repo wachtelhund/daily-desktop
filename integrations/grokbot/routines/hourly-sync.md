@@ -7,6 +7,10 @@ proactive proposals.
 
 Nod marks a source stale after 6 hours without a push, so never skip more than a few runs.
 
+Apply the user's saved `preferences` (the latest copy from any request, see `app-requests.md`):
+`instructions`, `surface` (always show those people, domains and projects in matters) and
+`mute` (leave them out of matters and proposals).
+
 ## 0. Declare sources (Nod >= 0.6.0)
 
 Nod shows only the sources you declare. Push the list with `nod ingest sources <file> --json`
