@@ -19,6 +19,7 @@ daily-calendar.workspace = true
 daily-github.workspace = true
 daily-ai.workspace = true
 daily-agentlink.workspace = true
+daily-connection.workspace = true
 daily-updater.workspace = true
 daily-notify.workspace = true
 iced.workspace = true
