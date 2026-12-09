@@ -598,7 +598,36 @@ fn skeleton_cards<'a>() -> Element<'a, Message> {
     .into()
 }
 
-fn empty_state<'a>() -> Element<'a, Message> {
+/// What Ongoing shows with no matters.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Empty {
+    /// Data is on its way (a sync is running, or sources are waiting for their
+    /// first sync): card-shaped skeletons instead of a wrong "empty".
+    Loading,
+    /// Nothing is coming: the empty state (`connect`: no agent is connected).
+    Nothing { connect: bool },
+}
+
+pub(crate) fn when_empty(app: &App) -> Empty {
+    if app.sync_gate(app.clock.now) == super::sync_now::Gate::Running {
+        return Empty::Loading;
+    }
+    let synced = app.snap.sources.iter().any(|s| s.last_sync.is_some())
+        || app.snap.declared.iter().any(|d| d.synced_at.is_some());
+    // Only a source that will sync makes "not synced yet" mean "loading": a local source
+    // that is on, or a declared one while an agent is connected to deliver it.
+    let coming = app.snap.sources.iter().any(|s| s.enabled)
+        || (!app.agent_missing && !app.snap.declared.is_empty());
+    if !synced && coming {
+        Empty::Loading
+    } else {
+        Empty::Nothing {
+            connect: app.agent_missing,
+        }
+    }
+}
+
+fn empty_state<'a>(connect: bool) -> Element<'a, Message> {
     container(
         column![
             text("Nothing ongoing yet")
@@ -610,8 +639,12 @@ fn empty_state<'a>() -> Element<'a, Message> {
             )
             .center()
             .width(Length::Fixed(layout::EMPTY_W)),
-            faint("It pushes them with nod ingest matters. Nod shows nothing it made up.")
-                .size(size::SMALL),
+            faint(if connect {
+                "Connect your agent in Settings to fill it."
+            } else {
+                "It pushes them with nod ingest matters. Nod shows nothing it made up."
+            })
+            .size(size::SMALL),
         ]
         .spacing(space::MD)
         .align_x(Alignment::Center),
@@ -669,13 +702,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn list_view(app: &App) -> Element<'_, Message> {
     if app.derived.ongoing.is_empty() {
-        // Data truly missing (nothing synced yet, or a sync is running):
-        // card-shaped skeletons instead of a blank or a wrong "empty".
-        let never = !app.snap.sources.iter().any(|s| s.last_sync.is_some());
-        if never || app.sync_gate(app.clock.now) == super::sync_now::Gate::Running {
-            return skeleton_cards();
-        }
-        return empty_state();
+        return match when_empty(app) {
+            Empty::Loading => skeleton_cards(),
+            Empty::Nothing { connect } => empty_state(connect),
+        };
     }
     let (list, quiet) = split(app);
     let footer = quiet_footer(app, quiet);

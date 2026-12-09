@@ -1640,7 +1640,6 @@ pub const ACTIVITY_KEEP_HOURS: i64 = 24;
 
 /// The activity state of a request from its delivery and the agent's latest result.
 pub fn activity_state(e: &OutboxEntry, r: Option<&AgentResult>) -> ActivityState {
-    use daily_core::ResultStatus as S;
     let kind = kind_of(e);
     let Some(r) = r else {
         return match (e.delivered_at.is_some(), kind) {
@@ -1650,6 +1649,13 @@ pub fn activity_state(e: &OutboxEntry, r: Option<&AgentResult>) -> ActivityState
             (false, _) => ActivityState::Queued,
         };
     };
+    result_state(r)
+}
+
+/// The activity state a result alone gives (the tray applies the same rule to live results,
+/// so a row never changes group when the persisted list is reloaded).
+pub fn result_state(r: &AgentResult) -> ActivityState {
+    use daily_core::ResultStatus as S;
     if r.status.is_failure() {
         return ActivityState::Failed;
     }

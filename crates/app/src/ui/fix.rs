@@ -967,7 +967,8 @@ impl Fixes {
         });
         settling
             || self.list.iter().any(|f| match &f.state {
-                State::Pending => true,
+                // Waiting; after an hour with no answer the card goes still.
+                State::Pending => !unanswered(f.since, now),
                 State::Proposal { actions, .. } => actions.iter().any(|a| {
                     matches!(
                         a.status,
@@ -1133,6 +1134,11 @@ impl Fixes {
 
 /// The "working" sweep: a flat segment travelling along a track.
 /// Static (centered, dimmer) when motion is reduced.
+/// Sent at `since` and still no answer after [`super::tray::NO_ANSWER`].
+pub fn unanswered(since: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(since) >= super::tray::NO_ANSWER
+}
+
 pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     let p = if motion::reduced() {
         0.5
@@ -1698,6 +1704,23 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
         return Space::new().into();
     };
     let (body, accent, live): (Element<'a, Message>, Color, bool) = match &f.state {
+        State::Pending if unanswered(f.since, now) => (
+            column![
+                head(f, close(fi)),
+                text(format!("No answer from {agent} yet."))
+                    .size(size::BODY)
+                    .color(color::TEXT_MUTED),
+                muted("It may still answer here. You can also send it again.").size(size::SMALL),
+                row![super::widgets::ghost(
+                    "Try again",
+                    Some(Message::Fix(Msg::Retry(fi)))
+                )],
+            ]
+            .spacing(space::MD)
+            .into(),
+            color::TEXT_MUTED,
+            false,
+        ),
         State::Pending => (
             column![
                 head(
@@ -1983,6 +2006,28 @@ mod tests {
             })
         );
         assert!(fx.update(Msg::Approve(0, 0), now).is_none());
+    }
+
+    /// Bug: a card whose agent never answered kept the app redrawing every
+    /// frame (the pending sweep) until the user closed it.
+    #[test]
+    fn unanswered_card_goes_still_and_can_be_sent_again() {
+        let mut fx = Fixes::default();
+        let now = Instant::now();
+        assert!(fx.start(target(), "PR".into(), now).is_some());
+        assert!(fx.animating());
+        let Some(long_ago) = now.checked_sub(super::super::tray::NO_ANSWER) else {
+            return; // a monotonic clock younger than an hour: nothing to test
+        };
+        fx.list[0].since = long_ago;
+        assert!(unanswered(fx.list[0].since, now));
+        assert!(!fx.animating());
+        // "Try again" re-sends it under a new id and the card waits again.
+        let old = fx.list[0].request_id.clone();
+        assert!(fx.update(Msg::Retry(0), now).is_some());
+        assert_ne!(fx.list[0].request_id, old);
+        assert!(matches!(fx.list[0].state, State::Pending));
+        assert!(fx.animating());
     }
 
     #[test]
