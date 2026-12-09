@@ -1064,7 +1064,7 @@ impl App {
 
     /// Approve / dismiss action `ai` of matter `mi` (its card in the matter
     /// detail or the chat panel).
-    fn matter_action(&mut self, mi: u32, ai: usize, approve: bool) {
+    fn matter_action(&mut self, mi: u32, ai: usize, approve: bool, comment: Option<String>) {
         let Some(m) = self.snap.matters.get(mi as usize) else {
             return;
         };
@@ -1075,7 +1075,7 @@ impl App {
         let out = if approve {
             self.fixes.approve_matter(mi, ai, &id, &a, Instant::now())
         } else {
-            self.fixes.dismiss_matter(&id, &a)
+            self.fixes.dismiss_matter(&id, &a, comment)
         };
         if let Some(out) = out {
             self.send(out);
@@ -1500,6 +1500,7 @@ impl App {
                     let _ = self.send(fix::Outgoing::Dismiss {
                         request_id: id,
                         action_id: None,
+                        comment: None,
                     });
                 }
             }
@@ -1710,6 +1711,10 @@ impl App {
         if let Some(r) = stored {
             self.fixes.apply(fix::Update::from(&r));
         }
+        // Settled (dismissed, done, failed): not something to reopen.
+        if self.fixes.list.get(i).is_some_and(fix::Fix::resolved) {
+            return None;
+        }
         Some(i)
     }
 
@@ -1907,6 +1912,11 @@ impl App {
         use keys::{Action as A, Go};
         if self.first_run.is_first_run() {
             return Task::none();
+        }
+        // Esc on an open dismiss comment (even with the field focused):
+        // dismiss without a comment.
+        if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
+            return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
         let Some(action) = self
             .shortcuts
@@ -2191,8 +2201,21 @@ impl App {
                     return operation::focus(memory::TEXT_ID);
                 }
             }
-            Message::Fix(fix::Msg::ApproveMatter(mi, ai)) => self.matter_action(mi, ai, true),
-            Message::Fix(fix::Msg::DismissMatter(mi, ai)) => self.matter_action(mi, ai, false),
+            Message::Fix(fix::Msg::ApproveMatter(mi, ai)) => self.matter_action(mi, ai, true, None),
+            // Dismiss asks for an optional comment first (focus its field).
+            Message::Fix(fix::Msg::DismissAsk(slot)) => {
+                let _ = self
+                    .fixes
+                    .update(fix::Msg::DismissAsk(slot), Instant::now());
+                return operation::focus(fix::COMMENT_ID);
+            }
+            Message::Fix(fix::Msg::DismissConfirm(with))
+                if matches!(self.fixes.dismissing, Some((fix::Slot::Matter(..), _))) =>
+            {
+                if let Some((fix::Slot::Matter(mi, ai), c)) = self.fixes.dismissing.take() {
+                    self.matter_action(mi, ai, false, fix::comment(with, &c));
+                }
+            }
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();
@@ -2909,7 +2932,7 @@ mod tests {
 
     /// The real case (v0.5.0 bugs): Do it for me -> 3 actions; approve two,
     /// dismiss one; results arrive per action AND per approve/dismiss; the
-    /// agent re-pushes a1 as "proposed". Reopening shows the same card.
+    /// agent re-pushes a1 as "proposed". Once all settled, asking again is new.
     #[test]
     fn do_it_approve_dismiss_replay_ends_done_and_reopen_shows_it() {
         use daily_core::{ActionStatus as S, AgentKind as K, ResultStatus as R};
@@ -2963,19 +2986,87 @@ mod tests {
             (S::Dismissed, S::Sent, S::Done)
         );
         assert_eq!(a.tray.list[0].state, tray::State::Done);
-        // Reopening Do it for me shows this card; nothing new is sent.
+        // Every action settled: the request is resolved, so Do it for me
+        // again asks anew instead of reopening it (v0.5.3 dismiss bug).
+        assert!(a.fixes.list[0].resolved());
         let sent = a.agent_out.len();
         a.close_modal();
         let _ = a.update(Message::DoIt(0, None));
-        assert_eq!(a.agent_out.len(), sent);
-        assert!(matches!(&a.modal, Some(Modal::Ai(s)) if s.fix == Some(0)));
-        // "Run again" does send a new request.
-        let _ = a.update(Message::Fix(fix::Msg::Retry(0)));
         assert_eq!(a.agent_out.len(), sent + 1);
         assert!(matches!(
             a.agent_out.last(),
-            Some(fix::Outgoing::DoIt { .. })
+            Some(fix::Outgoing::DoIt { request_id, .. }) if *request_id != rid
         ));
+    }
+
+    /// Priority bug 2 (v0.5.3): dismissing actions in the matter chat left
+    /// the matter soft-locked. Replay with fabricated ids: proposal ->
+    /// dismiss (with and without comment) -> Do it for me sends a NEW do_it
+    /// (no reuse of the settled request), and the Act chat still sends.
+    #[test]
+    fn dismiss_never_locks_the_matter() {
+        use daily_core::{ActionStatus as S, AgentKind as K, ResultStatus as R};
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::DoIt(0, None));
+        let rid = a.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let n = u.actions.len();
+        let proposal = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(proposal)));
+        // First action: Dismiss, type a reason, Enter.
+        let _ = a.update(Message::Fix(fix::Msg::DismissAsk(fix::Slot::Fix(0, 0))));
+        let _ = a.update(Message::Fix(fix::Msg::DismissComment(
+            "  Already called him  ".into(),
+        )));
+        let _ = a.update(Message::Fix(fix::Msg::DismissConfirm(true)));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::Dismiss { comment: Some(c), .. }) if c == "Already called him"
+        ));
+        // The rest: Dismiss, then Esc (no comment).
+        for i in 1..n {
+            let _ = a.update(Message::Fix(fix::Msg::DismissAsk(fix::Slot::Fix(0, i))));
+            let _ = a.update(Message::Fix(fix::Msg::DismissComment("x".into())));
+            let _ = a.update(Message::Key(keys::Press {
+                captured: true,
+                ..keys::Press::plain(keys::K::Escape)
+            }));
+            assert!(matches!(
+                a.agent_out.last(),
+                Some(fix::Outgoing::Dismiss { comment: None, .. })
+            ));
+        }
+        assert!(a.fixes.dismissing.is_none());
+        assert!(a.fixes.list[0].resolved());
+        let st: Vec<S> = match &a.fixes.list[0].state {
+            fix::State::Proposal { actions, .. } => actions.iter().map(|x| x.status).collect(),
+            _ => panic!("no proposal"),
+        };
+        assert!(st.iter().all(|x| *x == S::Dismissed));
+        // Do it for me again: a new request, not the dismissed card.
+        a.close_modal();
+        let sent = a.agent_out.len();
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(a.agent_out.len(), sent + 1);
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::DoIt { request_id, .. }) if *request_id != rid
+        ));
+        // The Act chat still sends.
+        a.close_modal();
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let Some(c) = &mut a.chat else {
+            panic!("no chat")
+        };
+        c.content = iced::widget::text_editor::Content::with_text("Try a phone call instead");
+        let sent = a.agent_out.len();
+        let _ = a.update(Message::Chat(chat::Msg::Send));
+        assert_eq!(a.agent_out.len(), sent + 1);
     }
 
     /// A push removes one card and swaps two: the leaver fades out in its
@@ -3126,7 +3217,7 @@ mod tests {
         assert!(a.tray.list.iter().all(|e| e.request_id != "act-open"));
         assert!(matches!(
             a.agent_out.last(),
-            Some(fix::Outgoing::Dismiss { request_id, action_id: None }) if request_id == "act-open"
+            Some(fix::Outgoing::Dismiss { request_id, action_id: None, .. }) if request_id == "act-open"
         ));
         assert_eq!(a.tray.count(tray::State::NeedsYou), 0);
     }

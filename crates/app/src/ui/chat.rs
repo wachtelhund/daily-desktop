@@ -306,6 +306,24 @@ fn composer<'a>(c: &'a Chat, name: &str) -> Element<'a, Message> {
     .into()
 }
 
+/// "Do it for me" for the matter, when the agent offers it (always live:
+/// a dismissed proposal never blocks asking again).
+fn do_it<'a>(app: &'a App, c: &Chat) -> Element<'a, Message> {
+    let Some((mi, m)) = app
+        .snap
+        .matters
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.id == c.matter_id)
+    else {
+        return Space::new().into();
+    };
+    match &m.do_it {
+        Some(d) => super::widgets::ghost(d.label.as_str(), Some(Message::DoIt(mi as u32, None))),
+        None => Space::new().into(),
+    }
+}
+
 /// The chat panel body: header, conversation (scrolls), input pinned below.
 pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
     let name = fix::agent_name(app);
@@ -319,6 +337,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         ]
         .spacing(space::XXS)
         .width(Length::Fill),
+        do_it(app, c),
         keys("esc"),
     ]
     .spacing(space::MD)
