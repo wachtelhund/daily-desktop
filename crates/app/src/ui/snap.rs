@@ -121,6 +121,11 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_dismiss_app(true),
         ),
         (
+            "matter-steps-select",
+            "Matter steps: two picked for the agent, one marked done",
+            steps_select_app(),
+        ),
+        (
             "settings-agent-status",
             "Settings > Agent: status card, everything ok",
             agent_status_app(false),
@@ -1058,6 +1063,33 @@ fn agent_status_app(failed: bool) -> App {
         }
     })));
     a.page = Page::Settings;
+    a.page_since = a.clock.boot;
+    a
+}
+
+/// The Harbor Street matter page: steps 1 and 3 picked ("Do selected (2)"),
+/// step 2 marked done by the user.
+fn steps_select_app() -> App {
+    let mut a = demo_app(demo::snapshot());
+    let mi = a
+        .snap
+        .matters
+        .iter()
+        .position(|m| m.title.starts_with("Harbor Street"))
+        .unwrap_or(0);
+    let m = &a.snap.matters[mi];
+    let id = m.id.clone();
+    let steps: Vec<String> = m.next_steps.iter().map(|s| s.id.clone()).collect();
+    for (i, sid) in steps.iter().enumerate() {
+        // Everything open, then step 2 done by the user.
+        a.step_overrides.insert((id.clone(), sid.clone()), i == 1);
+    }
+    for i in [0usize, 2] {
+        if let Some(sid) = steps.get(i) {
+            a.step_select.insert((id.clone(), sid.clone()));
+        }
+    }
+    let _ = a.update(Message::OpenMatter(mi as u32));
     a.page_since = a.clock.boot;
     a
 }
