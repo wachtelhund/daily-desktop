@@ -241,9 +241,8 @@ impl UpdateSource for GithubReleases {
             legacy_archive_name(&release.version),
         ] {
             let Some(archive) = get(&zip)? else { continue };
-            let checksum = get(&format!("{zip}.sha256"))?.ok_or_else(|| {
-                UpdateError::Other(Error::Parse(format!("release has no {zip}.sha256")))
-            })?;
+            let checksum = get(&format!("{zip}.sha256"))?
+                .ok_or_else(|| assets_missing(&format!("{zip}.sha256")))?;
             return Ok(Downloaded {
                 archive,
                 checksum,
@@ -251,11 +250,21 @@ impl UpdateSource for GithubReleases {
                 signature: get(&format!("{zip}.minisig"))?,
             });
         }
-        Err(UpdateError::Other(Error::Parse(
-            "release has no .zip".into(),
-        )))
+        Err(assets_missing(&archive_name(&release.version)))
     }
 }
+
+/// A published release without its assets is usually still uploading them: try again later
+/// (with the usual backoff) instead of failing the update.
+fn assets_missing(name: &str) -> UpdateError {
+    UpdateError::Transient {
+        message: format!("the release has no {name} yet (assets still uploading?)"),
+        retry_after: Some(ASSET_RETRY),
+    }
+}
+
+/// When to look again for assets that were missing.
+const ASSET_RETRY: Duration = Duration::from_secs(5 * 60);
 
 #[cfg(test)]
 mod tests {
@@ -332,5 +341,85 @@ mod tests {
     fn retry_after_forms() {
         assert_eq!(parse_retry_after(" 30 "), Some(Duration::from_secs(30)));
         assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+    }
+
+    /// A stand-in for curl: answers each asset URL from a table in a file next to it
+    /// (`<asset name> <http code> [exit code]`), writing a small body for 2xx.
+    fn fake_curl(dir: &Path, table: &str) -> GithubReleases {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("table"), table).unwrap();
+        let script = r#"#!/bin/sh
+d=$(dirname "$0"); out=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out=$2; shift ;; -w|-A|--proto|--proto-redir|--max-time) shift ;; -*) ;; *) url=$1 ;; esac
+  shift
+done
+name=${url##*/}
+line=$(grep "^$name " "$d/table")
+code=$(echo "$line" | cut -d' ' -f2); ex=$(echo "$line" | cut -d' ' -f3)
+[ -n "$code" ] || code=404
+case "$code" in 2*) printf 'partial' > "$out" ;; esac
+[ -n "$ex" ] && { echo "curl: ($ex) transfer closed with outstanding read data remaining" >&2; exit "$ex"; }
+printf '%s' "$code"
+"#;
+        let curl = dir.join("curl");
+        std::fs::write(&curl, script).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        GithubReleases {
+            repo: "example/nod".into(),
+            web_base: "https://example.invalid".into(),
+            curl: curl.to_string_lossy().into_owned(),
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    fn release(v: &str) -> Release {
+        Release {
+            version: v.parse().unwrap(),
+            tag: format!("v{v}"),
+            assets: Vec::new(),
+        }
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nod-gh-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn release_without_assets_yet_is_transient() {
+        let d = tmp("noassets");
+        let gh = fake_curl(&d.join("bin"), "");
+        let e = gh.download(&release("0.8.2"), &d.join("dl")).unwrap_err();
+        assert!(e.is_transient(), "{e}");
+        assert!(e.to_string().contains("Nod-0.8.2-aarch64.zip"), "{e}");
+        // The zip is there but its checksum is not uploaded yet.
+        let gh = fake_curl(&d.join("bin2"), "Nod-0.8.2-aarch64.zip 200\n");
+        let e = gh.download(&release("0.8.2"), &d.join("dl2")).unwrap_err();
+        assert!(e.is_transient() && e.to_string().contains(".sha256"), "{e}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn interrupted_download_is_transient() {
+        let d = tmp("cut");
+        let gh = fake_curl(&d.join("bin"), "Nod-0.8.2-aarch64.zip 200 18\n");
+        let e = gh.download(&release("0.8.2"), &d.join("dl")).unwrap_err();
+        assert!(e.is_transient(), "{e}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn complete_release_downloads() {
+        let d = tmp("ok");
+        let gh = fake_curl(
+            &d.join("bin"),
+            "Nod-0.8.2-aarch64.zip 200\nNod-0.8.2-aarch64.zip.sha256 200\n",
+        );
+        let got = gh.download(&release("0.8.2"), &d.join("dl")).unwrap();
+        assert!(got.archive.is_file() && got.checksum.is_file() && got.signature.is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 }
