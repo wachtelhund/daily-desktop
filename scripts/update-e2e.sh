@@ -235,7 +235,9 @@ if [ "$gui" = 1 ]; then
   wait_for 60 '.update.state == "ready"' nod update status \
     || fail "0.0.1 did not stage 0.0.2: $(nod update status)"
   pass "0.0.1 running, 0.0.2 staged"
-  nod update install >/dev/null
+  out=$(nod update install)
+  # The running app answers with what it does (before v0.8.1: the stale earlier state).
+  expect "install reply names the version" "$(jq -r .installing <<<"$out")" "0.0.2"
   wait_for 90 '.app_running and .version == "0.0.2"' nod status \
     || fail "0.0.2 is not running: $(nod status)"
   pass "0.0.2 running"
