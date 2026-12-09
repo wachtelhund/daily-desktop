@@ -30,7 +30,7 @@ fn advance(c: char, mono: bool) -> f32 {
 
 /// `s` cut to fit `max_w` px at `size` (single line), ending in "…" when cut.
 pub fn ellipsize(s: &str, max_w: f32, size: f32, font: Font) -> Cow<'_, str> {
-    let mono = font.family == theme::MONO.family;
+    let mono = font.family == theme::MONO.get().family;
     let bold = matches!(
         font.weight,
         iced::font::Weight::Semibold
@@ -119,7 +119,7 @@ pub fn avatar<'a>(name: &str, d: f32) -> Element<'a, Message> {
     )
     .center_x(Length::Fixed(d))
     .center_y(Length::Fixed(d))
-    .style(theme::avatar(color::TEXT_MUTED))
+    .style(theme::avatar(color::TEXT_MUTED.get()))
     .into()
 }
 
@@ -148,16 +148,16 @@ mod tests {
     fn ellipsize_cuts_long_text_only() {
         use super::ellipsize;
         use crate::theme;
-        assert_eq!(ellipsize("short", 400.0, 14.0, theme::SANS), "short");
+        assert_eq!(ellipsize("short", 400.0, 14.0, theme::SANS.get()), "short");
         let long = "A very long subject line that cannot possibly fit in this narrow column";
-        let e = ellipsize(long, 120.0, 14.0, theme::SANS);
+        let e = ellipsize(long, 120.0, 14.0, theme::SANS.get());
         assert!(e.ends_with('…') && e.chars().count() < long.chars().count());
-        assert_eq!(ellipsize("a\nb", 400.0, 14.0, theme::SANS), "a b");
+        assert_eq!(ellipsize("a\nb", 400.0, 14.0, theme::SANS.get()), "a b");
         // Mono: 10 chars at 10 px ≈ 61 px.
         assert_eq!(
-            ellipsize("0123456789", 62.0, 10.0, theme::MONO),
+            ellipsize("0123456789", 62.0, 10.0, theme::MONO.get()),
             "0123456789"
         );
-        assert!(ellipsize("0123456789", 40.0, 10.0, theme::MONO).ends_with('…'));
+        assert!(ellipsize("0123456789", 40.0, 10.0, theme::MONO.get()).ends_with('…'));
     }
 }

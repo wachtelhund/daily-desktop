@@ -2,6 +2,8 @@
 # Render every screen headlessly with demo data to PNGs in snap/ (gitignored).
 #   scripts/snap.sh                    all screens -> snap/<screen>.png + INDEX.md
 #   SNAP_ONLY=overview,mail scripts/snap.sh
+#   scripts/snap.sh --quest            every screen in the Quest look -> snap/<screen>-quest.png,
+#                                      plus the buttons sheet in both looks
 #   scripts/snap.sh --long             long-text / HTML-entity stress fixtures -> snap/<screen>-long.png
 #   scripts/snap.sh --sizes [LIST]     every screen, demo + long fixtures, at each window size
 #                                      (default 900x600,1100x700,1440x900,1920x1080)
@@ -28,6 +30,7 @@ run() {
 case "${1:-}" in
   "")
     run ui::snap::snap_all
+    run ui::snap_theme::snap_theme
     # GitHub / AI panel / update pill with long text at 900x600 .. 1920x1080.
     run ui::snap_ui3::snap_ui3_sizes
     run ui::snap_ui3::snap_hover
@@ -35,6 +38,11 @@ case "${1:-}" in
     ;;
   --hover)
     run ui::snap_ui3::snap_hover
+    ;;
+  --quest)
+    SNAP_SETS=quest run ui::snap::snap_all
+    run ui::snap_theme::snap_theme
+    echo "index: $SNAP_DIR/INDEX.md"
     ;;
   --long)
     SNAP_SETS=long run ui::snap::snap_all

@@ -240,18 +240,18 @@ fn wrap(m: Msg) -> Message {
 /// A single-line input on a card (memory rows, action fields).
 pub(super) fn field(_: &Theme, _: text_input::Status) -> text_input::Style {
     text_input::Style {
-        background: Background::Color(color::BG),
+        background: Background::Color(color::BG.get()),
         border: iced::Border {
-            color: color::BORDER_HOVER,
+            color: color::BORDER_HOVER.get(),
             width: 1.0,
             radius: crate::theme::radius::SM.into(),
         },
-        icon: color::TEXT_MUTED,
-        placeholder: color::TEXT_FAINT,
-        value: color::TEXT,
+        icon: color::TEXT_MUTED.get(),
+        placeholder: color::TEXT_FAINT.get(),
+        value: color::TEXT.get(),
         selection: iced::Color {
             a: 0.35,
-            ..color::ACCENT
+            ..color::ACCENT.get()
         },
     }
 }
@@ -263,9 +263,9 @@ fn quiet<'a>(label: &'a str, msg: Message) -> Element<'a, Message> {
         .style(|_, st| button::Style {
             background: None,
             text_color: if matches!(st, button::Status::Hovered | button::Status::Pressed) {
-                color::TEXT
+                color::TEXT.get()
             } else {
-                color::TEXT_MUTED
+                color::TEXT_MUTED.get()
             },
             ..Default::default()
         })
@@ -339,12 +339,12 @@ fn entry_row<'a>(e: &'a Entry) -> Element<'a, Message> {
             .padding([space::XXS, space::XS])
             .style(|_, st| button::Style {
                 background: matches!(st, button::Status::Hovered | button::Status::Pressed)
-                    .then_some(Background::Color(color::SURFACE_HOVER)),
+                    .then_some(Background::Color(color::SURFACE_HOVER.get())),
                 border: iced::Border {
                     radius: crate::theme::radius::SM.into(),
                     ..Default::default()
                 },
-                text_color: color::TEXT,
+                text_color: color::TEXT.get(),
                 ..Default::default()
             })
             .on_press(wrap(Msg::Edit(e.id.clone()))),
@@ -459,9 +459,9 @@ pub fn view<'a>(_app: &'a App, p: &'a Panel) -> Element<'a, Message> {
         .padding([space::SM, space::MD])
         .width(Length::Fill)
         .style(|_: &Theme| container::Style {
-            background: Some(Background::Color(color::SURFACE)),
+            background: Some(Background::Color(color::SURFACE.get())),
             border: iced::Border {
-                color: color::BORDER,
+                color: color::BORDER.get(),
                 width: 1.0,
                 radius: crate::theme::radius::MD.into(),
             },

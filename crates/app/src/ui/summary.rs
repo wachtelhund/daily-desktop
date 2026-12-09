@@ -198,7 +198,7 @@ pub fn latest_blocks(l: &str, format: super::rich::Format, open: bool) -> Latest
 
 fn latest<'a>(l: &str, format: super::rich::Format, open: bool) -> Element<'a, Message> {
     let shown = latest_blocks(l, format, open);
-    let body = super::rich::view(&shown.blocks, size::SMALL, color::TEXT);
+    let body = super::rich::view(&shown.blocks, size::SMALL, color::TEXT.get());
     let mut head = row![
         faint("Latest from your agent")
             .size(size::SMALL)
@@ -239,7 +239,7 @@ fn latest<'a>(l: &str, format: super::rich::Format, open: bool) -> Element<'a, M
 fn chip<'a>(app: &App, r: &Ref) -> Element<'a, Message> {
     let mut c = row![].spacing(space::XS).align_y(Alignment::Center);
     if let Some(d) = super::sources::source_of(app, r) {
-        c = c.push(super::icons::icon(d.icon, color::TEXT_MUTED));
+        c = c.push(super::icons::icon(d.icon, color::TEXT_MUTED.get()));
     }
     c = c.push(
         text(super::widgets::ellipsize(&r.label, 40).into_owned())
@@ -249,7 +249,7 @@ fn chip<'a>(app: &App, r: &Ref) -> Element<'a, Message> {
     );
     container(c)
         .padding([space::XXS, space::SM])
-        .style(theme::pill(color::TEXT_MUTED))
+        .style(theme::pill(color::TEXT_MUTED.get()))
         .into()
 }
 
@@ -332,7 +332,7 @@ pub fn view<'a>(
                             .color(tone)
                             .wrapping(text::Wrapping::WordOrGlyph),
                         if st.done { 1.0 } else { 0.0 },
-                        color::TEXT_FAINT
+                        color::TEXT_FAINT.get()
                     ),
                 ]
                 .spacing(space::SM)

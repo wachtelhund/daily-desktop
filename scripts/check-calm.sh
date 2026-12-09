@@ -5,7 +5,9 @@
 # iced has no CSS, so this is a source scan of the Rust UI (comments ignored):
 #   1. no `Shadow { .. }` literal and no `blur_radius` anywhere: every style
 #      returns `Shadow::default()`;
-#   2. no gradients (`Gradient::`, `Background::Gradient`);
+#   2. no gradients (`Gradient::`, `Background::Gradient`), except in
+#      theme/quest_style.rs (v0.9.0, Hampus: the opt-in Quest look's
+#      bevelled buttons; Classic stays flat);
 #   3. none of the removed hover/press knobs (`hover_glow`, `HOVER_LIFT`,
 #      `CARD_LIFT`, `PRESS_SCALE`, `press_scale`);
 #   4. ui/press.rs (hover/press feedback) has no transform, scale, translate,
@@ -81,6 +83,16 @@ RS
   (cd "$t" && git add -A) >/dev/null
   if "$0" "$t" >/dev/null 2>&1; then echo "self-test: hover glow in aura.rs passed" >&2; return 1; fi
   rm "$t/crates/app/src/ui/aura.rs"
+  # The Quest bevel: gradients in theme/quest_style.rs only.
+  mkdir -p "$t/crates/app/src/theme"
+  printf 'pub fn bevel() -> Background { Background::Gradient(g) }\n' >"$t/crates/app/src/theme/quest_style.rs"
+  (cd "$t" && git add -A) >/dev/null
+  "$0" "$t" >/dev/null || { echo "self-test: gradient in quest_style.rs failed" >&2; return 1; }
+  printf 'pub fn h(s: Status) -> S { S { shadow: Shadow { blur_radius: 4.0, ..Shadow::default() }, ..d() } }\n' >>"$t/crates/app/src/theme/quest_style.rs"
+  (cd "$t" && git add -A) >/dev/null
+  if "$0" "$t" >/dev/null 2>&1; then echo "self-test: shadow in quest_style.rs passed" >&2; return 1; fi
+  rm "$t/crates/app/src/theme/quest_style.rs"
+  (cd "$t" && git add -A) >/dev/null
   printf '.card:hover {\n  box-shadow: 0 0 8px pink;\n}\n' >"$t/web/a.css"
   (cd "$t" && git add -A) >/dev/null
   if "$0" "$t" >/dev/null 2>&1; then echo "self-test: css hover shadow passed" >&2; return 1; fi
@@ -119,11 +131,12 @@ if [[ -n "$rs_files" ]]; then
         sub(/[^a-z_0-9].*/, "", fn_name)
       }
       { line = $0; sub(/\/\/.*/, "", line)
-        glow_ok = FILENAME ~ /(^|\/)ui\/aura\.rs$/ }
+        glow_ok = FILENAME ~ /(^|\/)ui\/aura\.rs$/
+        grad_ok = FILENAME ~ /(^|\/)theme\/quest_style\.rs$/ }
       !glow_ok && (line ~ /Shadow[ \t]*\{/ || line ~ /blur_radius/) {
         print FILENAME ":" FNR ": shadow literal (styles return Shadow::default())"
       }
-      line ~ /Gradient::|Background::Gradient/ {
+      !grad_ok && line ~ /Gradient::|Background::Gradient/ {
         print FILENAME ":" FNR ": gradient (flat colours only)"
       }
       line ~ /hover_glow|HOVER_LIFT|CARD_LIFT|PRESS_SCALE|press_scale/ {

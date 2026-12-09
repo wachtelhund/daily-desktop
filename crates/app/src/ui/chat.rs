@@ -108,21 +108,21 @@ fn entries<'a>(fixes: &'a Fixes, c: &'a Chat) -> Vec<Entry<'a>> {
 
 fn user_bubble(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE_HOVER)),
+        background: Some(Background::Color(color::SURFACE_HOVER.get())),
         border: iced::Border {
             radius: radius::MD.into(),
             ..Default::default()
         },
-        text_color: Some(color::TEXT),
+        text_color: Some(color::TEXT.get()),
         ..Default::default()
     }
 }
 
 fn composer_box(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::SURFACE)),
+        background: Some(Background::Color(color::SURFACE.get())),
         border: iced::Border {
-            color: color::BORDER,
+            color: color::BORDER.get(),
             width: 1.0,
             radius: radius::MD.into(),
         },
@@ -134,11 +134,11 @@ fn input(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     text_editor::Style {
         background: Background::Color(iced::Color::TRANSPARENT),
         border: iced::Border::default(),
-        placeholder: color::TEXT_FAINT,
-        value: color::TEXT,
+        placeholder: color::TEXT_FAINT.get(),
+        value: color::TEXT.get(),
         selection: iced::Color {
             a: 0.35,
-            ..color::ACCENT
+            ..color::ACCENT.get()
         },
     }
 }
@@ -192,7 +192,7 @@ fn agent<'a>(name: &str, when: String, body: Element<'a, Message>) -> Element<'a
 
 /// An agent message in its format (per result / turn; markdown by default).
 fn formatted<'a>(t: &str, format: super::rich::Format) -> Element<'a, Message> {
-    super::rich::render(t, format, size::BODY, color::TEXT)
+    super::rich::render(t, format, size::BODY, color::TEXT.get())
 }
 
 /// The agent's side of a live request: working line, proposal or failure.

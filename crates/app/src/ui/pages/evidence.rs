@@ -78,7 +78,7 @@ pub fn header(app: &App) -> Option<Header<'_>> {
     let back = button(
         text(format!(
             "← {}",
-            super::ellipsize(&dec(&m.title), 260.0, size::SMALL, theme::SANS)
+            super::ellipsize(&dec(&m.title), 260.0, size::SMALL, theme::SANS.get())
         ))
         .size(size::SMALL)
         .color(color::ACCENT),
@@ -128,7 +128,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     match sources::source_of(app, &r) {
         Some(d) => {
             from = from
-                .push(crate::ui::icons::icon(d.icon, color::TEXT_MUTED))
+                .push(crate::ui::icons::icon(d.icon, color::TEXT_MUTED.get()))
                 .push(
                     text(d.label.to_uppercase())
                         .size(size::SMALL)
@@ -275,8 +275,18 @@ fn mail(app: &App, i: usize) -> Element<'_, Message> {
     let head = row![
         avatar(&m.from_name, layout::AVATAR_LG),
         column![
-            fit(&m.from_name, size::BODY, theme::SANS_SEMIBOLD, color::TEXT),
-            fit(&m.from_addr, size::SMALL, theme::MONO, color::TEXT_MUTED),
+            fit(
+                &m.from_name,
+                size::BODY,
+                theme::SANS_SEMIBOLD.get(),
+                color::TEXT.get()
+            ),
+            fit(
+                &m.from_addr,
+                size::SMALL,
+                theme::MONO.get(),
+                color::TEXT_MUTED.get()
+            ),
         ]
         .spacing(space::XXS)
         .width(Length::Fill),
@@ -336,12 +346,12 @@ fn para_view(p: &[Seg], c: iced::Color) -> Element<'_, Message> {
 fn body_of(r: &Rendered, show_quoted: bool) -> Element<'_, Message> {
     let mut c = Column::new().spacing(space::MD).width(Length::Fill);
     for p in &r.main {
-        c = c.push(para_view(p, color::TEXT));
+        c = c.push(para_view(p, color::TEXT.get()));
     }
     if !r.signature.is_empty() {
         let mut sig = Column::new().spacing(space::XS);
         for p in &r.signature {
-            sig = sig.push(para_view(p, color::TEXT_MUTED));
+            sig = sig.push(para_view(p, color::TEXT_MUTED.get()));
         }
         c = c.push(column![label("--"), sig].spacing(space::XS));
     }
@@ -367,7 +377,7 @@ fn body_of(r: &Rendered, show_quoted: bool) -> Element<'_, Message> {
         if show_quoted {
             let mut q = Column::new().spacing(space::SM);
             for p in &r.quoted {
-                q = q.push(para_view(p, color::TEXT_MUTED));
+                q = q.push(para_view(p, color::TEXT_MUTED.get()));
             }
             c = c.push(
                 container(q)
