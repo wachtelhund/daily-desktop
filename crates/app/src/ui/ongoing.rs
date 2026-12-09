@@ -164,6 +164,8 @@ pub fn split_fresh(app: &App) -> (Vec<u32>, Vec<u32>) {
         .ongoing
         .iter()
         .filter(|&&i| (i as usize) < app.snap.matters.len())
+        // Snoozed matters sit in their own section (v0.10.0).
+        .filter(|&&i| !app.is_snoozed(&app.snap.matters[i as usize].id))
         .partition(|&&i| actionable(app, &app.snap.matters[i as usize]))
 }
 
@@ -396,7 +398,7 @@ fn step_row<'a>(
 /// above the buttons; once it is done, failed or needs you the buttons are
 /// back and the line says how it went (v0.8.0, v0.8.1).
 fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
-    run_buttons(mi, m, app.matter_run(&m.id).as_ref())
+    run_buttons(app, mi, m, app.matter_run(&m.id).as_ref())
 }
 
 /// The run line for `m`, if it has a run to show (full card width, above
@@ -439,7 +441,12 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
     line.into()
 }
 
-fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> Element<'a, Message> {
+fn run_buttons<'a>(
+    app: &App,
+    mi: u32,
+    m: &'a Matter,
+    run: Option<&super::MatterRun>,
+) -> Element<'a, Message> {
     use super::RunPhase as P;
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(run) = run.filter(|r| r.phase == P::Working) {
@@ -478,6 +485,8 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
     // The user's own close: calm, at the far end, always one line and as
     // tall as "Do it for me" ("Resolve" when the full label can't fit).
     if m.state != MatterState::Done {
+        // Snooze (v0.10.0): put it away until later.
+        r = r.push(super::snooze::button_classic(app, mi, m));
         r = r.push(
             container(
                 iced::widget::responsive(move |area| {
@@ -559,6 +568,9 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     head = head
         .push(Space::new().width(Length::Fill))
         .push(meta_line(app, m));
+    if theme::quest() && !done {
+        head = head.push(super::snooze::chip_quest(mi));
+    }
     let ink = if done {
         color::TEXT_MUTED.get()
     } else {
@@ -840,7 +852,11 @@ fn list_view(app: &App) -> Element<'_, Message> {
     let keep = |i: &u32| app.find.out.keeps(&app.snap.matters[*i as usize].id);
     let list: Vec<u32> = list.into_iter().filter(keep).collect();
     let quiet: Vec<u32> = quiet.into_iter().filter(keep).collect();
-    let body = if app.find.out.active && list.is_empty() && quiet.is_empty() {
+    let body = if app.find.out.active
+        && list.is_empty()
+        && quiet.is_empty()
+        && app.snoozed_matches().is_empty()
+    {
         super::find::empty_filter()
     } else {
         cards_view(app, list, quiet)
@@ -854,7 +870,10 @@ fn list_view(app: &App) -> Element<'_, Message> {
 }
 
 fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message> {
-    let footer = quiet_footer(app, quiet);
+    let footer: Element<'_, Message> =
+        column![quiet_footer(app, quiet), super::snooze::section(app)]
+            .spacing(space::XS)
+            .into();
     if list.is_empty() && app.find.out.active {
         // Filtering: the quiet matches are the result.
         return footer;
@@ -1206,6 +1225,9 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
         Some(Message::ActFor(super::FixSubject::Matter(mi))),
     ));
     let mut right = Vec::new();
+    if m.state != MatterState::Done && !card {
+        right.push(super::snooze::button_quest(app, mi, m));
+    }
     if m.state != MatterState::Done {
         right.push(action(
             super::names::resolve(true),

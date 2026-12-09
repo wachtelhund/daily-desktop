@@ -76,6 +76,12 @@ pub enum Action {
     Activate,
     /// Delete / Backspace on a sheet's focused row (Activity: dismiss it).
     Delete,
+    /// `z`: snooze the open matter (v0.10.0).
+    Snooze,
+    /// `⇧Z`: show the snoozed matters.
+    ShowSnoozed,
+    /// A digit on a sheet (the snooze menu's presets).
+    Digit(char),
     /// ⌘F: the home list's search field.
     Find,
     /// Esc with no sheet open (the home list drops its focus ring).
@@ -108,6 +114,7 @@ impl Shortcuts {
                 K::Enter if !p.captured && !p.command => Some(Action::Activate),
                 K::Delete if !p.captured => Some(Action::Delete),
                 K::Char('?') if !p.captured => Some(Action::Close),
+                K::Char(c @ '1'..='9') if !p.captured => Some(Action::Digit(c)),
                 _ => None,
             };
         }
@@ -157,6 +164,8 @@ impl Shortcuts {
             K::Char('?') => Some(Action::Help),
             K::Char('r') => Some(Action::Refresh),
             K::Char('a') => Some(Action::Ai),
+            K::Char('z') => Some(Action::Snooze),
+            K::Char('Z') => Some(Action::ShowSnoozed),
             _ => None,
         }
     }
@@ -189,6 +198,8 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("↵", "Open the focused matter"),
             ("Esc", "Back to the list"),
             ("⌘F", "Search and filter"),
+            ("z", "Snooze the focused or open matter"),
+            ("⇧Z", "Wake it if snoozed, else show snoozed"),
         ],
     ),
     ("Evidence", &[("a", "Let AI fix it")]),
@@ -280,7 +291,10 @@ mod tests {
         assert_eq!(press(&mut s, K::Char('?'), t), Some(Action::Help));
         assert_eq!(press(&mut s, K::Char('r'), t), Some(Action::Refresh));
         assert_eq!(press(&mut s, K::Char('a'), t), Some(Action::Ai));
-        for c in ['u', '[', ']', 'z', 'n'] {
+        // z / ⇧Z: snooze (v0.10.0, daily-ui).
+        assert_eq!(press(&mut s, K::Char('z'), t), Some(Action::Snooze));
+        assert_eq!(press(&mut s, K::Char('Z'), t), Some(Action::ShowSnoozed));
+        for c in ['u', '[', ']', 'n'] {
             assert_eq!(press(&mut s, K::Char(c), t), None);
         }
         let rep = Press {

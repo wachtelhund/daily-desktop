@@ -153,6 +153,10 @@ pub struct Extra {
     pub key: &'static str,
     pub label: &'static str,
     pub test: fn(&App, &Matter) -> bool,
+    /// Matters with it are kept off the list, and out of the other chips'
+    /// counts, unless this chip is selected (they are shown elsewhere, e.g.
+    /// the Snoozed section: see [`Out::aside`]).
+    pub hides: bool,
 }
 
 /// Extra chips, added by other features at merge (a few lines each), e.g.
@@ -161,7 +165,16 @@ pub struct Extra {
 /// "Snoozed" toggle. Source extras sit after the source chips; `Show`
 /// extras form their own group. Matching, counts, persistence and the view
 /// pick them up as they are.
-pub const EXTRAS: &[Extra] = &[];
+pub const EXTRAS: &[Extra] = &[
+    // v0.10.0 (daily-ui): snoozed matters wait in the Snoozed section.
+    Extra {
+        group: Group::Show,
+        key: "snoozed",
+        label: "Snoozed",
+        test: |a, m| a.is_snoozed(&m.id),
+        hides: true,
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Chip {
@@ -374,17 +387,27 @@ pub struct Out {
     /// Matters shown, of all on the list.
     pub shown: usize,
     pub total: usize,
+    /// Matters a hiding extra keeps off the list (snoozed) that pass the
+    /// search and every chip group: what their own section shows.
+    aside: HashSet<String>,
 }
 
 impl Out {
     pub fn keeps(&self, id: &str) -> bool {
         !self.active || self.keep.contains(id)
     }
+
+    /// Kept off the list by a hiding extra, but matching the search and the
+    /// chips (always true when nothing is set).
+    pub fn aside(&self, id: &str) -> bool {
+        !self.active || self.aside.contains(id)
+    }
 }
 
 /// Filter `universe` (indices into `matters`, the home list) by `query` and
 /// `selected` chips. `label`: a ref's declared source label; `ext`: the
 /// [`EXTRAS`] predicate; `extras`: the registered extras (group, key).
+#[cfg(test)]
 pub fn compute<'a>(
     matters: &'a [Matter],
     universe: &[u32],
@@ -394,6 +417,29 @@ pub fn compute<'a>(
     ext: &dyn Fn(&'static str, &Matter) -> bool,
     extras: &[(Group, &'static str)],
 ) -> Out {
+    compute_with(matters, universe, query, selected, label, ext, extras, &[])
+}
+
+/// [`compute`] with `hiding`: the keys of extras with [`Extra::hides`]. A
+/// matter carrying one is left out (list and counts) unless its chip is
+/// selected; it lands in [`Out::aside`] when it matches everything else.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_with<'a>(
+    matters: &'a [Matter],
+    universe: &[u32],
+    query: &str,
+    selected: &BTreeSet<Chip>,
+    label: &dyn Fn(&MatterSource) -> Option<&'a str>,
+    ext: &dyn Fn(&'static str, &Matter) -> bool,
+    extras: &[(Group, &'static str)],
+    hiding: &[&'static str],
+) -> Out {
+    // Visible on the list, not counting the hiding rule of `except`.
+    let visible = |m: &Matter, except: Option<&'static str>| {
+        hiding
+            .iter()
+            .all(|&k| Some(k) == except || selected.contains(&Chip::Extra(k)) || !ext(k, m))
+    };
     let words = words(query);
     let ms: Vec<&Matter> = universe
         .iter()
@@ -448,10 +494,16 @@ pub fn compute<'a>(
     let chips = cand
         .into_iter()
         .map(|c| {
+            let own = match c {
+                Chip::Extra(k) => Some(k),
+                _ => None,
+            };
             let n = ms
                 .iter()
                 .zip(&text_ok)
-                .filter(|&(m, &ok)| ok && has(c, m, ext) && pass_all_but(Some(c.group()), m))
+                .filter(|&(m, &ok)| {
+                    ok && has(c, m, ext) && pass_all_but(Some(c.group()), m) && visible(m, own)
+                })
                 .count() as u32;
             (c, n)
         })
@@ -459,16 +511,23 @@ pub fn compute<'a>(
     let keep: HashSet<String> = ms
         .iter()
         .zip(&text_ok)
-        .filter(|&(m, &ok)| ok && pass_all_but(None, m))
+        .filter(|&(m, &ok)| ok && pass_all_but(None, m) && visible(m, None))
+        .map(|(m, _)| m.id.clone())
+        .collect();
+    let aside: HashSet<String> = ms
+        .iter()
+        .zip(&text_ok)
+        .filter(|&(m, &ok)| ok && pass_all_but(None, m) && !visible(m, None))
         .map(|(m, _)| m.id.clone())
         .collect();
     Out {
         active: !words.is_empty() || !selected.is_empty(),
         shown: keep.len(),
-        total: ms.len(),
+        total: ms.iter().filter(|m| visible(m, None)).count(),
         keep,
         hits,
         chips,
+        aside,
     }
 }
 
@@ -592,7 +651,8 @@ impl App {
         };
         let ext = |k: &'static str, m: &Matter| extra(k).is_some_and(|e| (e.test)(self, m));
         let extras: Vec<(Group, &'static str)> = EXTRAS.iter().map(|e| (e.group, e.key)).collect();
-        let out = compute(
+        let hiding: Vec<&'static str> = EXTRAS.iter().filter(|e| e.hides).map(|e| e.key).collect();
+        let out = compute_with(
             &snap.matters,
             &self.derived.ongoing,
             &self.find.query,
@@ -600,6 +660,7 @@ impl App {
             &label,
             &ext,
             &extras,
+            &hiding,
         );
         self.find.out = out;
     }
@@ -613,6 +674,8 @@ impl App {
         if self.quiet_shown() {
             v.extend(quiet.into_iter().filter(keep));
         }
+        // Then the Snoozed rows, when their section is open (v0.10.0).
+        v.extend(self.snoozed_rows());
         v
     }
 

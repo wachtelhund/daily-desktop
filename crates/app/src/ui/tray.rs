@@ -204,6 +204,8 @@ pub struct Tray {
     pub hover: Option<usize>,
     /// The row whose right-click menu is open.
     pub menu: Option<usize>,
+    /// Snoozed matters (v0.10.0): their "needs you" rows do not count.
+    pub snoozed: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -516,15 +518,29 @@ impl Tray {
     }
 
     pub fn count(&self, s: State) -> usize {
-        self.list.iter().filter(|e| e.shown() == s).count()
+        self.list
+            .iter()
+            .filter(|e| e.shown() == s && !(s == State::NeedsYou && self.asleep(e)))
+            .count()
     }
 
-    /// Badge: unseen finished + everything that needs you.
+    /// Badge: unseen finished + everything that needs you (but not about a
+    /// snoozed matter).
     pub fn badge(&self) -> usize {
         self.list
             .iter()
-            .filter(|e| e.shown() == State::NeedsYou || (e.unseen && e.shown().finished()))
+            .filter(|e| {
+                (e.shown() == State::NeedsYou && !self.asleep(e))
+                    || (e.unseen && e.shown().finished())
+            })
             .count()
+    }
+
+    /// The row is about a matter the user snoozed.
+    fn asleep(&self, e: &Entry) -> bool {
+        e.matter_id
+            .as_ref()
+            .is_some_and(|m| self.snoozed.contains(m))
     }
 
     pub fn animating(&self, now: Instant) -> bool {
