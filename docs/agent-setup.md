@@ -58,6 +58,19 @@ small server. It must:
 - answer 2xx at once, then do the work and push the result with `nod ingest agent`,
 - handle `ping` by answering 2xx and doing **nothing else**.
 
+Every result you push needs `request_id`, `kind` (the request's kind) and **`status`**, one of
+`pending`, `running`, `done`, `failed`, `ok`, `error`, `needs_you`. Put them inside each item;
+the envelope holds only `schema`, `source` and `items`. Write `summary` in Markdown (`format`
+defaults to `"markdown"` from Nod 0.8.2; `"text"` and sanitized `"html"` also work):
+
+<!-- check: agent -->
+```json
+{"schema":"v1","source":"agent","items":[
+  {"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","kind":"do_it","status":"needs_you",
+   "matter_id":"m-quote-acme",
+   "summary":"Drafted the follow-up. Approve to send it."}]}
+```
+
 `routines/app-requests.md` above is a complete handler. The URL must be `https://`, or
 `http://127.0.0.1` / `localhost` for a bridge on the Mac itself.
 
@@ -143,6 +156,12 @@ and the same `id`, or leave it out. Never push it as active again, and never rec
 a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
 pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
 `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
+
+**Rarity** (Nod >= 0.8.2): give each matter a `rarity`, judged against the user's
+`preferences`. `legendary` is for the highest stakes for this user (a deadline today, money, a
+customer or legal blocked, people or projects in `surface`), at most 1 or 2 at a time. `epic`
+is important and needs the user soon, `rare` is worth attention this week, and `common` (the
+default) is routine or FYI. Anything in `mute` stays `common`.
 
 Write each payload to a private temp file on the Mac (mode 600), run `nod ingest <feed> <file>
 --json`, read the receipt (counts and warnings; an error names the field and writes nothing),

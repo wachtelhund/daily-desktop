@@ -110,7 +110,11 @@ issues and pull requests, project tools, chat):
 - For each matter: `status` (one line, now), `state` (`active`, `waiting`, `blocked`, `done`),
   `priority` (your order), `phase` and `progress` if meaningful, `blocking` / `waiting_on`,
   `next_steps` for the user (mark the ones you can do with `do_it:true`), `due`, `sources`
-  (references only), `updated_at`.
+  (references only), `updated_at`, and
+  `rarity` (Nod >= 0.8.2), judged against the user's `preferences`: `legendary` only for the
+  highest stakes for this user (deadline today, money, customer or legal blocked, `surface`
+  people or projects), at most 1 or 2 at a time; `epic` important and soon; `rare` worth
+  attention this week; `common` (default) routine or FYI. Anything in `mute` stays `common`.
 - **Proactive proposals:** where you can move a matter forward, add a `do_it` offer with a
   concrete `preview` ("Send the supplier a follow-up asking for the delivery date"). Nothing is
   sent until the user presses Do it for me and then approves your proposal.

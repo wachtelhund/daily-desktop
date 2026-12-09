@@ -96,6 +96,11 @@ never invent one. Source ids are stable, `[a-z0-9._-]{1,40}`.
    a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
    pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
    `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
+   Give each matter a `rarity` (Nod >= 0.8.2), judged against the user's `preferences`:
+   `legendary` only for the highest stakes for this user (deadline today, money, customer or
+   legal blocked, `surface` people or projects), at most 1 or 2 at a time; `epic` important
+   and soon; `rare` worth attention this week; `common` (default) routine or FYI. Anything in
+   `mute` stays `common`.
 6. **Source status.** Item pushes update each source's count and sync time. When a source
    could not be read (expired login, missing permission), push it again with
    `nod ingest sources`, `mode: "merge"`, `status:"error"` and a short `error`; a source
@@ -146,9 +151,12 @@ Answer with exactly one JSON object and nothing else:
   "summary":"One or two sentences.","matter_id":"m-example"}]}
 ```
 
-`status`: `running|done|failed|needs_you` (`pending`, `ok`, `error` are accepted too). Other
-optional fields: `draft`, `error`, `error_code`, `link` (https only), `actions` (hints),
-`proposal`, `step_id`, `memory_add`, `memory_remove`.
+`status` is **required** on every result: `running|done|failed|needs_you` (`pending`, `ok`,
+`error` are accepted too); Nod before 0.8.2 rejects a result without it. Keep `kind` and
+`request_id` inside each item, never beside `schema`/`source`/`items`. Other optional fields:
+`draft`, `error`, `error_code`, `link` (https only), `actions` (hints), `proposal`, `step_id`,
+`memory_add`, `memory_remove`, `format` (Nod >= 0.8.2: `markdown`, the default, `text` or
+sanitized `html`; write `summary` in Markdown: a sentence or two, then a short list).
 
 ### Proposals and agent-defined actions (Nod >= 0.5.3)
 

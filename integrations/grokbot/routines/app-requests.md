@@ -37,6 +37,12 @@ deleted afterwards). A result names the request's `request_id` and `kind`. Push 
 same `request_id` to move the status forward (`running`, then `done`); fields you leave out
 keep their earlier value.
 
+Every result needs `request_id`, `kind` and **`status`** (`pending`, `running`, `done`,
+`failed`, `ok`, `error`, `needs_you`) inside each item; the envelope holds only `schema`,
+`source` and `items`. Nod before 0.8.2 rejects a result without `status`. Write `summary` in
+Markdown (`format` defaults to `"markdown"` from Nod 0.8.2; `"text"` and sanitized `"html"`
+also work): a sentence or two, then a short list if needed.
+
 | kind | What to do | Result |
 |---|---|---|
 | `ping` | **Nothing.** Answer 2xx. It is "Test connection" in Nod. | none |
