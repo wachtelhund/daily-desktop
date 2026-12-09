@@ -18,6 +18,7 @@ mod derived;
 mod first_run;
 mod fix;
 mod fuzzy;
+mod icons;
 mod keys;
 mod memory;
 mod notify_ui;
@@ -33,6 +34,7 @@ mod shift;
 mod snap;
 #[cfg(test)]
 mod snap_ui3;
+mod sources;
 mod sync_now;
 mod textfit;
 mod tray;
@@ -284,6 +286,13 @@ pub struct App {
     read_local: HashMap<String, (bool, Instant)>,
     /// Evidence open on Ongoing: (matter id, source index).
     evidence: Option<(String, usize)>,
+    /// v0.6.0: the agent's declared sources (`None`: not declared yet, show
+    /// what this install has). Stub until the store carries the registry.
+    declared: Option<Vec<sources::Declared>>,
+    /// v0.6.0: generic evidence items (`nod ingest items`). Stub, see above.
+    items: Vec<sources::Item>,
+    /// v0.6.0: matter refs in the new `{source_id, id}` form, by matter id.
+    extra_refs: Vec<(String, sources::Ref)>,
 
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
@@ -487,6 +496,9 @@ impl App {
             show_quoted: false,
             read_local: HashMap::new(),
             evidence: None,
+            declared: None,
+            items: Vec::new(),
+            extra_refs: Vec::new(),
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
@@ -777,13 +789,16 @@ impl App {
         let Some(m) = self.snap.matters.get(mi as usize) else {
             return Task::none();
         };
-        let Some(s) = m.sources.get(si as usize) else {
+        let Some(r) = sources::refs_of(self, &m.id, &m.sources)
+            .into_iter()
+            .nth(si as usize)
+        else {
             return Task::none();
         };
         self.matter_open = Some(m.id.clone());
         self.evidence = Some((m.id.clone(), si as usize));
         self.page = Page::Ongoing;
-        match pages::evidence::resolve(&self.snap, s) {
+        match pages::evidence::resolve(self, &r) {
             Some(pages::evidence::Item::Mail(i)) => {
                 // Load the body even when this mail was open before.
                 self.sel_mail = None;
@@ -834,16 +849,13 @@ impl App {
 
     /// The open evidence item, if it is one the agent can act on.
     fn current_sel(&self) -> Option<Sel> {
-        let (mid, si) = self.evidence.as_ref()?;
-        let m = self.snap.matters.iter().find(|m| m.id == *mid)?;
+        let (_, r) = pages::evidence::open(self)?;
         use pages::evidence::Item;
-        match pages::evidence::resolve(&self.snap, m.sources.get(*si)?)? {
+        match pages::evidence::resolve(self, &r)? {
             Item::Mail(i) => Some(Sel::Mail(i as u32)),
             Item::Event(i) => Some(Sel::Event(i as u32)),
-            Item::Pr(i) => Some(Sel::Pr(i as u32)),
-            Item::Issue(i) => Some(Sel::Issue(i as u32)),
-            // Arc items are not AI subjects (read-only, no Sel).
-            Item::Arc(_) => None,
+            // Generic items are read-only evidence, not AI subjects.
+            Item::Generic(_) => None,
         }
     }
 
@@ -2227,7 +2239,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
     let first = app.first_run.is_first_run();
     let body = if first {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
-        first_run::view(&app.first_run, &app.snap, &app.clock)
+        first_run::view(&app.first_run, &sources::declared(app), &app.clock)
     } else {
         shell::view(app)
     };

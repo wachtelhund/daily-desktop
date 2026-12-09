@@ -28,7 +28,7 @@ fn kind_label(k: Kind) -> &'static str {
         Kind::Event => "Event",
         Kind::Pr => "PR",
         Kind::Issue => "Issue",
-        Kind::Arc => "Arc",
+        Kind::Arc => "Project",
         Kind::Matter => "Matter",
     }
 }
@@ -40,7 +40,7 @@ fn type_label(t: ActionType) -> &'static str {
         ActionType::ForwardMail => "Forward",
         ActionType::ReplyMail => "Reply",
         ActionType::StartAgents => "Start agents",
-        ActionType::ArcNote => "Arc note",
+        ActionType::ArcNote => "Project note",
         ActionType::CalendarReply => "Calendar reply",
         ActionType::SendMail => "New mail",
         ActionType::Other => "Action",

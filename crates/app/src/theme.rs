@@ -104,6 +104,8 @@ pub mod layout {
     pub const PALETTE_ROWS: usize = 9;
     /// Width of the leading time/number column in item rows.
     pub const LEAD: f32 = 56.0;
+    /// Source-name column in Settings > Sources.
+    pub const SOURCE_LABEL: f32 = 160.0;
     /// Diameter of a status dot.
     pub const DOT: f32 = 8.0;
     /// Sidebar width.

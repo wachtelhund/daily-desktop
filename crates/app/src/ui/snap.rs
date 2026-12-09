@@ -21,6 +21,21 @@ pub fn demo_app(snap: Snapshot) -> App {
     let (sync, _) = std::sync::mpsc::channel();
     let (update, _) = std::sync::mpsc::channel();
     let mut a = App::new(snap, None, Handles { sync, update });
+    // v0.6.0: the demo agent declares three neutral sources (one failing)
+    // and pushes generic items; the first matter cites one of them.
+    a.declared = Some(super::sources::fixtures::sources());
+    a.items = super::sources::fixtures::items();
+    if let Some(m) = a.snap.matters.first() {
+        a.extra_refs.push((
+            m.id.clone(),
+            super::sources::Ref {
+                source_id: "tracker".into(),
+                id: "T-123".into(),
+                label: "T-123 Meter rounding".into(),
+                url: None,
+            },
+        ));
+    }
     a.now = demo::now();
     a.drawn = true;
     a.rebuild();
@@ -194,6 +209,28 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
                     a.sel_mail.clone().unwrap_or_default(),
                     Ok(demo::mail_body()),
                 ));
+            }),
+        ),
+        (
+            "settings-sources",
+            "Settings > Sources: only what the agent declared (three sources, one failing)",
+            with(demo_app(demo::snapshot()), |a| a.page = Page::Settings),
+        ),
+        (
+            "evidence-generic",
+            "Evidence: a generic item from a declared source (title, subtitle, fields, body, open)",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Ongoing;
+                let si = a.snap.matters[0].sources.len() as u32;
+                let _ = a.update(Message::OpenEvidence(0, si));
+            }),
+        ),
+        (
+            "onboarding-no-sources",
+            "Agent connected, no sources declared yet",
+            with(demo_app(first_run.clone()), |a| {
+                a.declared = Some(Vec::new());
+                a.first_run.force_connected();
             }),
         ),
         (

@@ -6,7 +6,7 @@ use super::page::{self, Header};
 use super::widgets::{divider_h, divider_v, dot, faint, keys, label, mono, muted};
 use super::{App, Message, Page, derived};
 use crate::theme::{self, color, layout, size, space};
-use daily_core::{SourceKind, SourceState};
+use daily_core::SourceState;
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
@@ -113,25 +113,6 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
         .into()
 }
 
-pub(super) fn source_mark(s: &SourceState) -> iced::Color {
-    match s {
-        SourceState::Ok | SourceState::Syncing => color::OK,
-        SourceState::Off => color::TEXT_FAINT,
-        SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => color::ACCENT,
-        SourceState::Error { .. } => color::URGENT,
-    }
-}
-
-pub(super) fn source_label(k: SourceKind) -> &'static str {
-    match k {
-        SourceKind::Mail => "Mail",
-        SourceKind::Calendar => "Calendar",
-        SourceKind::Github => "GitHub",
-        SourceKind::Ai => "AI",
-        SourceKind::Arc => "Arc",
-    }
-}
-
 /// The update pill: one look per updater state (`ui/update_pill.rs`).
 pub fn update_pill(app: &App) -> Option<Element<'_, Message>> {
     super::update_pill::view(&app.update)
@@ -186,12 +167,17 @@ fn sidebar(app: &App) -> Element<'_, Message> {
 // --- Top bar ------------------------------------------------------------------------
 
 fn sync_indicator(app: &App) -> Element<'_, Message> {
-    let sources = &app.snap.sources;
-    let syncing = sources.iter().any(|s| s.state == SourceState::Syncing);
-    let attention = sources.iter().filter(|s| s.state.needs_action()).count();
-    let errors = sources
+    use super::sources::Status;
+    let declared = super::sources::declared(app);
+    // A sync run is Nod's own state, whichever sources it touches.
+    let syncing = app
+        .snap
+        .sources
         .iter()
-        .filter(|s| matches!(s.state, SourceState::Error { .. }))
+        .any(|s| s.state == SourceState::Syncing);
+    let errors = declared
+        .iter()
+        .filter(|d| d.status == Status::Error)
         .count();
     let (c, msg): (iced::Color, String) = if syncing {
         (color::ACCENT, "Syncing".to_owned())
@@ -200,16 +186,9 @@ fn sync_indicator(app: &App) -> Element<'_, Message> {
             color::URGENT,
             format!("{errors} source error{}", plural(errors)),
         )
-    } else if attention > 0 {
-        (
-            color::ACCENT,
-            format!(
-                "{attention} source{} need{} you",
-                plural(attention),
-                if attention == 1 { "s" } else { "" }
-            ),
-        )
-    } else if let Some(t) = sources.iter().filter_map(|s| s.last_sync).max() {
+    } else if declared.is_empty() {
+        (color::TEXT_FAINT, "No sources yet".to_owned())
+    } else if let Some(t) = declared.iter().filter_map(|d| d.synced_at).max() {
         (
             color::OK,
             format!(

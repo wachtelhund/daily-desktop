@@ -1,96 +1,88 @@
-//! Evidence: one raw item (a mail, event, PR/issue or Arc item) behind a
-//! matter, opened from the matter's Sources chips. Read-only, with a way back
-//! to the matter. Raw items are never a destination of their own.
+//! Evidence: one item behind a matter, opened from the matter's source chips.
+//! Read-only, with a way back to the matter. Raw items are never a
+//! destination of their own.
+//!
+//! v0.6.0: a ref is `{source_id, id}`. Mail and calendar items get their own
+//! views only when the declared source's kind is `mail` / `calendar`; every
+//! other item is generic (title, subtitle, fields, body, open url).
 
 use super::mail_body::{Rendered, Seg};
 use super::{avatar, dec, fit, hline, label};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::page::Header;
+use crate::ui::sources::{self, Ref};
 use crate::ui::widgets::{ghost, mono, muted};
 use crate::ui::{App, Message};
 use chrono::Local;
 use daily_core::Snapshot;
-use daily_core::matters::{MatterSource, MatterSourceType as T};
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
-/// What a source points at in Daily's local data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a ref points at.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Mail(usize),
     Event(usize),
-    Pr(usize),
-    Issue(usize),
-    Arc(usize),
+    Generic(sources::Item),
 }
 
-/// Find the local item a matter source refers to (by id, `repo#number`,
-/// thread id or url). `None`: Daily has no local copy (Discord, docs, …).
-pub fn resolve(snap: &Snapshot, s: &MatterSource) -> Option<Item> {
-    let r = s.reference.as_str();
-    let url = s.url.as_deref();
-    match s.kind {
-        T::Mail | T::Thread => {
-            if let Some(i) = snap.mail.iter().position(|m| m.id == r) {
-                return Some(Item::Mail(i));
-            }
-            // A thread: its latest message.
-            snap.mail
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.thread_id.as_deref() == Some(r))
-                .max_by_key(|(_, m)| m.received)
-                .map(|(i, _)| Item::Mail(i))
-        }
-        T::Event => snap.events.iter().position(|e| e.id == r).map(Item::Event),
-        T::Pr => snap
-            .pull_requests
+/// A mail by id, or a thread id's latest message.
+fn mail_index(snap: &Snapshot, id: &str) -> Option<usize> {
+    if let Some(i) = snap.mail.iter().position(|m| m.id == id) {
+        return Some(i);
+    }
+    snap.mail
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.thread_id.as_deref() == Some(id))
+        .max_by_key(|(_, m)| m.received)
+        .map(|(i, _)| i)
+}
+
+/// Find what `r` refers to. `None`: Nod has no local copy (the agent read it
+/// elsewhere; the chip may still carry a link).
+pub fn resolve(app: &App, r: &Ref) -> Option<Item> {
+    match sources::source_of(app, r) {
+        Some(d) if d.is_mail() => mail_index(&app.snap, &r.id).map(Item::Mail),
+        Some(d) if d.is_calendar() => app
+            .snap
+            .events
             .iter()
-            .position(|p| {
-                p.id == r || format!("{}#{}", p.repo, p.number) == r || Some(p.url.as_str()) == url
-            })
-            .map(Item::Pr),
-        T::Issue => snap
-            .issues
-            .iter()
-            .position(|x| {
-                x.id == r || format!("{}#{}", x.repo, x.number) == r || Some(x.url.as_str()) == url
-            })
-            .map(Item::Issue),
-        T::Arc => snap
-            .arc
-            .iter()
-            .position(|a| a.id == r || Some(a.url.as_str()) == url)
-            .map(Item::Arc),
-        T::Discord | T::Doc | T::Other => None,
+            .position(|e| e.id == r.id)
+            .map(Item::Event),
+        _ => sources::item(app, r).map(Item::Generic),
     }
 }
 
-fn kind_label(k: T) -> &'static str {
-    match k {
-        T::Mail => "MAIL",
-        T::Thread => "MAIL THREAD",
-        T::Pr => "PULL REQUEST",
-        T::Issue => "ISSUE",
-        T::Arc => "ARC",
-        T::Event => "EVENT",
-        T::Discord => "DISCORD",
-        T::Doc => "DOCUMENT",
-        T::Other => "SOURCE",
-    }
-}
-
-/// The open evidence: (matter index, source index), if both still exist.
-fn open(app: &App) -> Option<(usize, usize)> {
+/// The open evidence: (matter index, its ref), if both still exist.
+pub fn open(app: &App) -> Option<(usize, Ref)> {
     let (mid, si) = app.evidence.as_ref()?;
     let mi = app.snap.matters.iter().position(|m| m.id == *mid)?;
-    (*si < app.snap.matters[mi].sources.len()).then_some((mi, *si))
+    let m = &app.snap.matters[mi];
+    let r = sources::refs_of(app, &m.id, &m.sources)
+        .into_iter()
+        .nth(*si)?;
+    Some((mi, r))
+}
+
+/// The open ref's label, borrowed from where it is stored.
+fn ref_label(app: &App, mi: usize) -> &str {
+    let m = &app.snap.matters[mi];
+    let si = app.evidence.as_ref().map_or(0, |e| e.1);
+    match m.sources.get(si) {
+        Some(s) => s.label.as_str(),
+        None => app
+            .extra_refs
+            .iter()
+            .filter(|(id, _)| *id == m.id)
+            .nth(si - m.sources.len())
+            .map_or("", |(_, r)| r.label.as_str()),
+    }
 }
 
 pub fn header(app: &App) -> Option<Header<'_>> {
-    let (mi, si) = open(app)?;
+    let (mi, _) = open(app)?;
     let m = &app.snap.matters[mi];
-    let s = &m.sources[si];
     let back = button(
         text(format!(
             "← {}",
@@ -103,71 +95,33 @@ pub fn header(app: &App) -> Option<Header<'_>> {
     .style(theme::chip(false))
     .on_press(Message::CloseEvidence);
     Some(Header {
-        title: s.label.as_str(),
+        title: ref_label(app, mi),
         subtitle: format!("Evidence for: {}", dec(&m.title)).into(),
         actions: Some(back.into()),
     })
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let Some((mi, si)) = open(app) else {
+    let Some((_, r)) = open(app) else {
         return muted("This source is no longer part of the matter.").into();
     };
-    let s = &app.snap.matters[mi].sources[si];
-    let item = resolve(&app.snap, s);
-    let body: Element<'_, Message> = match item {
-        Some(Item::Mail(i)) => mail(app, i),
-        Some(Item::Event(i)) => event(app, i),
-        Some(Item::Pr(i)) => {
-            let p = &app.snap.pull_requests[i];
-            fields(
-                &p.title,
-                vec![
-                    ("Repository", format!("{}#{}", p.repo, p.number)),
-                    ("Author", p.author.clone()),
-                    ("Updated", p.updated.with_timezone(&Local).format("%a %-d %b %H:%M").to_string()),
-                ],
-            )
-        }
-        Some(Item::Issue(i)) => {
-            let x = &app.snap.issues[i];
-            fields(
-                &x.title,
-                vec![
-                    ("Repository", format!("{}#{}", x.repo, x.number)),
-                    ("Labels", x.labels.join(", ")),
-                    ("Updated", x.updated.with_timezone(&Local).format("%a %-d %b %H:%M").to_string()),
-                ],
-            )
-        }
-        Some(Item::Arc(i)) => {
-            let a = &app.snap.arc[i];
-            let opt = |o: &Option<String>| o.as_deref().map(|v| dec(v).into_owned()).unwrap_or_default();
-            fields(
-                &a.name,
-                vec![
-                    ("Status", opt(&a.status)),
-                    ("Phase", opt(&a.phase)),
-                    ("Next step", opt(&a.next_step)),
-                    ("Owner", opt(&a.owner)),
-                ],
-            )
-        }
-        None => muted(if s.url.as_deref().is_some_and(crate::jobs::is_openable) {
-            "Nod has no local copy of this source. Your agent read it; open the original to see it."
+    let item = resolve(app, &r);
+    let body: Element<'_, Message> = match &item {
+        Some(Item::Mail(i)) => mail(app, *i),
+        Some(Item::Event(i)) => event(app, *i),
+        Some(Item::Generic(it)) => generic(it),
+        None => muted(if r.url.as_deref().is_some_and(crate::jobs::is_openable) {
+            "Nod has no local copy of this item. Your agent read it; open the original to see it."
         } else {
-            "Nod has no local copy of this source and no link to it. Your agent read it; ask it with Act on the matter."
+            "Nod has no local copy of this item and no link to it. Your agent read it; ask it with Act on the matter."
         })
         .into(),
     };
-    let original = s
+    let original = r
         .url
-        .as_deref()
-        .filter(|u| crate::jobs::is_openable(u))
-        .or_else(|| match item {
-            Some(Item::Pr(i)) => Some(app.snap.pull_requests[i].url.as_str()),
-            Some(Item::Issue(i)) => Some(app.snap.issues[i].url.as_str()),
-            Some(Item::Arc(i)) => Some(app.snap.arc[i].url.as_str()),
+        .clone()
+        .or_else(|| match &item {
+            Some(Item::Generic(it)) => it.url.clone(),
             _ => None,
         })
         .filter(|u| crate::jobs::is_openable(u));
@@ -175,17 +129,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .spacing(space::SM)
         .align_y(Alignment::Center);
     if let Some(u) = original {
-        actions = actions.push(ghost(
-            "Open original ↗",
-            Some(Message::OpenLink(u.to_owned())),
-        ));
+        actions = actions.push(ghost("Open original ↗", Some(Message::OpenLink(u))));
+    }
+    // Which source this came from: the declared source's icon and label.
+    let mut from = row![].spacing(space::SM).align_y(Alignment::Center);
+    match sources::source_of(app, &r) {
+        Some(d) => {
+            from = from
+                .push(crate::ui::icons::icon(d.icon, color::TEXT_MUTED))
+                .push(
+                    text(d.label.to_uppercase())
+                        .size(size::SMALL)
+                        .font(theme::SANS_SEMIBOLD)
+                        .color(color::TEXT_MUTED),
+                );
+        }
+        None => from = from.push(label("SOURCE")),
     }
     let card = container(
         column![
             row![
-                label(kind_label(s.kind)),
+                from,
                 iced::widget::space::horizontal(),
-                mono(s.reference.as_str())
+                mono(r.id.clone())
                     .size(size::SMALL)
                     .color(color::TEXT_FAINT),
             ]
@@ -208,13 +174,61 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// A title and label/value rows (empty values skipped).
-fn fields<'a>(title: &str, rows: Vec<(&'static str, String)>) -> Element<'a, Message> {
-    let mut c = Column::new().spacing(space::SM).push(
-        text(dec(title).into_owned())
+/// A generic item: title, subtitle and time, the fields table, the body.
+fn generic<'a>(it: &sources::Item) -> Element<'a, Message> {
+    let mut c = Column::new().spacing(space::LG);
+    let mut top = column![
+        text(dec(&it.title).into_owned())
             .size(size::BODY)
-            .font(theme::SANS_SEMIBOLD),
-    );
+            .font(theme::SANS_SEMIBOLD)
+    ]
+    .spacing(space::XS);
+    let mut sub = row![].spacing(space::MD).align_y(Alignment::Center);
+    if let Some(st) = it.subtitle.as_deref().filter(|v| !v.trim().is_empty()) {
+        sub = sub.push(
+            text(dec(st).into_owned())
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED),
+        );
+    }
+    if let Some(t) = it.timestamp {
+        sub = sub.push(
+            mono(
+                t.with_timezone(&Local)
+                    .format("%a %-d %b %H:%M")
+                    .to_string(),
+            )
+            .size(size::SMALL)
+            .color(color::TEXT_FAINT),
+        );
+    }
+    top = top.push(sub);
+    c = c.push(top);
+    if !it.fields.is_empty() {
+        let rows: Vec<(String, String)> = it
+            .fields
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        c = c.push(table(rows));
+    }
+    if let Some(b) = it.body.as_deref().filter(|b| !b.trim().is_empty()) {
+        let mut paras = Column::new().spacing(space::MD);
+        for p in b.split("\n\n").filter(|p| !p.trim().is_empty()) {
+            paras = paras.push(
+                text(dec(p.trim()).into_owned())
+                    .size(size::BODY)
+                    .line_height(1.6),
+            );
+        }
+        c = c.push(column![hline(), paras].spacing(space::LG));
+    }
+    c.into()
+}
+
+/// Label/value rows (empty values skipped).
+fn table<'a>(rows: Vec<(String, String)>) -> Element<'a, Message> {
+    let mut c = Column::new().spacing(space::SM);
     for (k, v) in rows.into_iter().filter(|(_, v)| !v.trim().is_empty()) {
         c = c.push(
             row![
@@ -230,6 +244,18 @@ fn fields<'a>(title: &str, rows: Vec<(&'static str, String)>) -> Element<'a, Mes
         );
     }
     c.into()
+}
+
+/// A title and label/value rows (empty values skipped).
+fn fields<'a>(title: &str, rows: Vec<(&'static str, String)>) -> Element<'a, Message> {
+    column![
+        text(dec(title).into_owned())
+            .size(size::BODY)
+            .font(theme::SANS_SEMIBOLD),
+        table(rows.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
+    ]
+    .spacing(space::SM)
+    .into()
 }
 
 fn event(app: &App, i: usize) -> Element<'_, Message> {
@@ -364,48 +390,41 @@ fn body_of(r: &Rendered, show_quoted: bool) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::sources::{Ref, fixtures};
 
-    fn src(kind: T, r: &str) -> MatterSource {
-        MatterSource {
-            kind,
-            reference: r.into(),
+    fn r(source_id: &str, id: &str) -> Ref {
+        Ref {
+            source_id: source_id.into(),
+            id: id.into(),
             label: "x".into(),
             url: None,
         }
     }
 
     #[test]
-    fn sources_resolve_to_local_items() {
-        let snap = crate::ui::demo::snapshot();
+    fn refs_resolve_by_declared_kind() {
+        let mut app = crate::ui::snap::demo_app(crate::ui::demo::snapshot());
+        app.declared = Some(fixtures::sources());
+        app.items = fixtures::items();
+        // Kind mail / calendar: the special views.
         assert_eq!(
-            resolve(&snap, &src(T::Mail, "demo-mail-2")),
+            resolve(&app, &r("mail", "demo-mail-2")),
             Some(Item::Mail(2))
         );
         assert_eq!(
-            resolve(&snap, &src(T::Thread, "demo-thread-0")),
+            resolve(&app, &r("mail", "demo-thread-0")),
             Some(Item::Mail(0))
         );
-        let p = &snap.pull_requests[0];
-        assert_eq!(
-            resolve(&snap, &src(T::Pr, &format!("{}#{}", p.repo, p.number))),
-            Some(Item::Pr(0))
-        );
-        assert_eq!(
-            resolve(&snap, &src(T::Arc, "projects/northwind-pilot"))
-                .map(|i| matches!(i, Item::Arc(_))),
-            Some(true)
-        );
-        assert_eq!(resolve(&snap, &src(T::Discord, "#ops")), None);
-        assert_eq!(resolve(&snap, &src(T::Mail, "nope")), None);
-        // The demo matters' mail/thread/event sources point at real demo items.
-        for m in &snap.matters {
-            for s in &m.sources {
-                if matches!(s.kind, T::Mail | T::Thread | T::Event)
-                    && s.reference.starts_with("demo-")
-                {
-                    assert!(resolve(&snap, s).is_some(), "{} -> {}", m.id, s.reference);
-                }
-            }
-        }
+        let ev = app.snap.events[0].id.clone();
+        assert_eq!(resolve(&app, &r("calendar", &ev)), Some(Item::Event(0)));
+        // Anything else: a generic item, or nothing.
+        assert!(matches!(
+            resolve(&app, &r("tracker", "T-123")),
+            Some(Item::Generic(i)) if i.fields.len() == 4
+        ));
+        assert_eq!(resolve(&app, &r("tracker", "nope")), None);
+        // Mail is only special when a source of kind mail is declared.
+        app.declared = Some(vec![]);
+        assert_eq!(resolve(&app, &r("mail", "demo-mail-2")), None);
     }
 }

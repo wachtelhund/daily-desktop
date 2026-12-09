@@ -28,7 +28,7 @@
         { "type": "thread", "ref": "demo-thread-0", "label": "Pilot contract: final redlines", "url": "https://mail.example.com/t/pilot-redlines" },
         { "type": "doc", "ref": "contract-v7", "label": "Contract draft v7", "url": "https://docs.example.com/d/northwind-pilot-v7" },
         { "type": "event", "ref": "demo-event-2", "label": "Pilot kickoff, Tue 10:30" },
-        { "type": "arc", "ref": "projects/northwind-pilot", "label": "Northwind pilot (Arc)", "url": "https://arc.example.com/projects/northwind-pilot" }
+        { "type": "arc", "ref": "projects/northwind-pilot", "label": "Northwind pilot project", "url": "https://projects.example.com/projects/northwind-pilot" }
       ],
       "tags": ["sales", "legal"]
     },
@@ -54,7 +54,7 @@
       "updated_at": "2026-12-08T06:40:00Z",
       "sources": [
         { "type": "thread", "ref": "grid-app-1182", "label": "Westbrook Grid: application 1182" },
-        { "type": "arc", "ref": "site-harbor-street", "label": "Harbor Street depot", "url": "https://arc.example.com/sites/harbor-street" },
+        { "type": "arc", "ref": "site-harbor-street", "label": "Harbor Street depot", "url": "https://projects.example.com/sites/harbor-street" },
         { "type": "doc", "ref": "sld-rev-c", "label": "Single-line diagram rev C", "url": "https://docs.example.com/d/harbor-sld-rev-c" },
         { "type": "discord", "ref": "#grid-connections", "label": "#grid-connections thread" },
         { "type": "event", "ref": "evt-site-visit", "label": "Site visit, Thu 14:00" }
@@ -81,8 +81,8 @@
       },
       "updated_at": "2026-12-08T05:10:00Z",
       "sources": [
-        { "type": "pr", "ref": "example/app#412", "label": "Add account deletion to settings", "url": "https://github.com/example/app/pull/412" },
-        { "type": "issue", "ref": "example/app#398", "label": "Store review rejection 2.4", "url": "https://github.com/example/app/issues/398" },
+        { "type": "pr", "ref": "example/app#412", "label": "Add account deletion to settings", "url": "https://code.example.com/example/app/pull/412" },
+        { "type": "issue", "ref": "example/app#398", "label": "Store review rejection 2.4", "url": "https://code.example.com/example/app/issues/398" },
         { "type": "mail", "ref": "store-review-2-4", "label": "App review: guideline 5.1.1" },
         { "type": "discord", "ref": "#releases", "label": "#releases" }
       ],
@@ -109,7 +109,7 @@
       "sources": [
         { "type": "doc", "ref": "quote-fjordline-v2", "label": "Quote v2 (PDF)", "url": "https://docs.example.com/d/quote-fjordline-v2" },
         { "type": "thread", "ref": "fjordline-rfq", "label": "Fjordline: request for quote" },
-        { "type": "arc", "ref": "proj-fjordline", "label": "Fjordline storage project", "url": "https://arc.example.com/projects/fjordline" }
+        { "type": "arc", "ref": "proj-fjordline", "label": "Fjordline storage project", "url": "https://projects.example.com/projects/fjordline" }
       ],
       "tags": ["sales", "bess"]
     },
@@ -149,8 +149,8 @@
       ],
       "updated_at": "2026-12-08T07:50:00Z",
       "sources": [
-        { "type": "pr", "ref": "example/firmware#88", "label": "Release 3.1", "url": "https://github.com/example/firmware/pull/88" },
-        { "type": "arc", "ref": "fleet", "label": "Fleet: 12 sites", "url": "https://arc.example.com/fleet" },
+        { "type": "pr", "ref": "example/firmware#88", "label": "Release 3.1", "url": "https://code.example.com/example/firmware/pull/88" },
+        { "type": "arc", "ref": "fleet", "label": "Fleet: 12 sites", "url": "https://projects.example.com/fleet" },
         { "type": "discord", "ref": "#ops", "label": "#ops rollout log" }
       ],
       "tags": ["bess", "ops"]

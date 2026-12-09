@@ -1,11 +1,12 @@
 //! Settings: source health (moved here from the sidebar in v0.4.0: raw
 //! sources are evidence, not navigation) and the agent connection.
 
+use super::icons::{self, icon};
 use super::page::Header;
-use super::widgets::{faint, label, mono, muted};
+use super::sources::{Declared, Status};
+use super::widgets::{faint, label, mono};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
-use daily_core::{SourceState, SourceStatus};
 use iced::widget::{Column, Space, column, container, row, text};
 use iced::{Alignment, Element, Length};
 
@@ -33,15 +34,16 @@ fn dot<'a>(c: iced::Color) -> Element<'a, Message> {
         .into()
 }
 
-fn source_row<'a>(app: &'a App, s: &'a SourceStatus) -> Element<'a, Message> {
-    let c = super::shell::source_mark(&s.state);
-    let state = if s.enabled {
-        s.state.describe()
-    } else {
-        "off".to_owned()
+/// One declared source: icon, label, status (with its error), item count and
+/// last sync. Nothing here is specific to any provider.
+fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
+    let status_color = match d.status {
+        Status::Ok => color::OK,
+        Status::Stale => color::TEXT_MUTED,
+        Status::Error => color::URGENT,
     };
-    let last = s
-        .last_sync
+    let last = d
+        .synced_at
         .map(|t| {
             format!(
                 "synced {}",
@@ -49,47 +51,75 @@ fn source_row<'a>(app: &'a App, s: &'a SourceStatus) -> Element<'a, Message> {
             )
         })
         .unwrap_or_else(|| "never synced".to_owned());
-    row![
-        dot(c),
-        text(super::shell::source_label(s.kind))
+    let mut main = row![
+        icon(d.icon, color::TEXT_MUTED),
+        text(d.label.clone())
             .size(size::BODY)
-            .width(Length::Fixed(space::CHECKLIST_LABEL)),
-        container(super::widgets::fit_owned(
-            state,
-            size::SMALL,
-            if matches!(s.state, SourceState::Error { .. }) || s.state.needs_action() {
-                c
-            } else {
-                color::TEXT_MUTED
-            },
-        ))
+            .font(theme::SANS_SEMIBOLD)
+            .width(Length::Fixed(layout::SOURCE_LABEL)),
+        row![
+            dot(status_color),
+            text(d.status.label()).size(size::SMALL).color(status_color)
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center)
         .width(Length::Fill),
-        mono(format!("{} items", s.item_count))
+        mono(format!("{} items", d.item_count))
             .size(size::SMALL)
             .color(color::TEXT_FAINT),
         mono(last).size(size::SMALL).color(color::TEXT_FAINT),
     ]
     .spacing(space::LG)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+    if let Some(u) = d.url.as_deref().filter(|u| crate::jobs::is_openable(u)) {
+        main = main.push(super::widgets::ghost(
+            "Open",
+            Some(Message::OpenLink(u.to_owned())),
+        ));
+    }
+    let mut col = column![main].spacing(space::XS);
+    if let Some(e) = d.error.as_deref().filter(|_| d.status == Status::Error) {
+        col = col.push(
+            container(super::widgets::fit_owned(
+                e.to_owned(),
+                size::SMALL,
+                color::URGENT,
+            ))
+            .padding(iced::Padding::ZERO.left(icons::SIZE + space::LG)),
+        );
+    }
+    col.into()
 }
 
 fn sources(app: &App) -> Element<'_, Message> {
+    let declared = super::sources::declared(app);
     let mut col = Column::new().spacing(space::MD);
-    if app.snap.sources.is_empty() {
-        col = col.push(muted("No sources yet. Your agent sets them up."));
+    if declared.is_empty() {
+        col = col.push(
+            column![
+                text(NO_SOURCES).size(size::BODY),
+                faint(
+                    "Sources are whatever your agent reads for you: mail, a calendar, a tracker, \
+                     chat. It declares them with nod ingest sources; they show up here.",
+                )
+                .size(size::SMALL),
+            ]
+            .spacing(space::XS),
+        );
     }
-    for s in &app.snap.sources {
-        col = col.push(source_row(app, s));
+    for d in &declared {
+        col = col.push(source_row(app, d));
     }
-    col = col.push(
-        faint(
-            "Raw mail, calendar, GitHub and Arc data is evidence: open it from a matter's Sources.",
-        )
-        .size(size::SMALL),
-    );
+    if !declared.is_empty() {
+        col = col.push(
+            faint("Raw items are evidence: open them from a matter's sources.").size(size::SMALL),
+        );
+    }
     card("SOURCES", col)
 }
+
+/// Shown wherever sources would be listed before the agent declares any.
+pub const NO_SOURCES: &str = "Your agent hasn't declared any sources yet.";
 
 fn agent(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.agent_missing {
