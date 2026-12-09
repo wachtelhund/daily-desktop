@@ -359,6 +359,32 @@ local `claude -p` path only keeps priority/insight badges.
   step the matter's `updated_at` becomes now. Matters accept `merge` pushes (`deleted` removes).
 - **Sync state**: `agent::sync_state() -> Idle | Running{since} | Done{at} | Failed{at, error}` from the
   store, so the button and the tray survive restarts; no answer within 30 min counts as failed.
+- **Tray rows (v0.5.3 bugs)**: `activity_in` derives "Answered later" on every read (so stuck rows
+  clear at startup): a needs-you row becomes `Done` + `answered_later` (seen, not counted for the badge)
+  when the same request later finished (flagged on ingest, kv `agent.answered`) or a later act/ask/do_it/fix
+  result on the same matter arrived with done/ok/needs_you. Rows the user dismisses are hidden locally
+  (kv `agent.dismissed_rows`, 8 days; `agent::dismiss_row`, `agent::clear_finished`); a row with proposed
+  actions also sends the usual `dismiss`. Each row has a `target` (`RowTarget`: matter chat at the request,
+  item card, the origin's card for approve/dismiss, sync health).
+- **Dismiss never locks a matter**: `existing_request` reuses only unresolved requests. A dismiss carries
+  the matter and an optional `comment` (<= 500) and adds the user turn `Dismissed "<label>"[: <comment>]`
+  to the matter's chat. do_it and matter act requests carry `previous_dismissed` (`proposal_id`,
+  `action_id`, `comment?`; last 7 days, max 20, newest last; omitted when none).
+- **Agent-defined actions (v0.5.3)**: `ProposalAction` is the agent's own action: `id` (Rust
+  `action_id`), free `kind`, `label`, `description`, `params` (opaque, returned unchanged), `fields`
+  (`ActionField`, max 5), `confirm_text`, `danger`, status/link/error/error_code. Nod never branches on `kind`.
+  `ingest::parse_actions` reads both shapes for `proposal.actions[]` and matters' `actions[]` (a bad action is
+  a warning, the rest kept; mixing legacy and new keys is refused); `upsert_action` merges by id (status-only
+  pushes allowed; never back to proposed). Legacy actions keep `legacy_type`/`title`/`preview`/... and
+  `ProposalAction::normalize` (core, the only place that reads legacy types) derives the new fields; it runs on
+  ingest and on every read (`normalized_actions` on `Proposal.actions` / `Matter.actions`), so stored
+  proposals keep working. Legacy-only behaviour: "Already replied", approve done -> `sent` for mail types,
+  `edited_text`. Approve body `{action_id, kind, params, inputs, matter_id, request_id, action}` (+ legacy
+  `edited_text`), filled by `agent::fill_approve` from the stored action (required fields checked); dismiss
+  `{action_id, request_id, matter_id}`. `Request::ApproveAction {owner: ActionOwner::{Request, Matter},
+  action_id, inputs}` and `Request::DismissMatterAction`; optimistic state and approve/dismiss results
+  move the action wherever it lives (`agent::Moved`). serde_json runs with `preserve_order`, so `params` keep
+  the agent's key order byte for byte (numbers are re-printed by serde_json).
 - **Act chat and matter memory (v0.5.2)**: `daily_store::memory::MemoryDb` is a separate SQLite file,
   `<NOD_HOME or ~/.nod>/memory.sqlite` (dir 0700, file 0600, WAL, own `user_version` migrations), with
   tables `turns`, `decisions`, `facts` keyed by `matter_id` (memory may exist for a matter not pushed yet);

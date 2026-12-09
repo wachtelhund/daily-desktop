@@ -76,17 +76,22 @@ fn source_row<'a>(app: &'a App, s: &'a SourceStatus) -> Element<'a, Message> {
 
 fn sources(app: &App) -> Element<'_, Message> {
     let mut col = Column::new().spacing(space::MD);
-    if app.snap.sources.is_empty() {
+    // Optional local sources (GitHub via gh, AI via claude) appear only once
+    // enabled: a fresh install lists just what the agent delivers.
+    let shown: Vec<&SourceStatus> = app
+        .snap
+        .sources
+        .iter()
+        .filter(|s| daily_agentlink::state::shown_in_settings(s))
+        .collect();
+    if shown.is_empty() {
         col = col.push(muted("No sources yet. Your agent sets them up."));
     }
-    for s in &app.snap.sources {
+    for s in shown {
         col = col.push(source_row(app, s));
     }
     col = col.push(
-        faint(
-            "Raw mail, calendar, GitHub and Arc data is evidence: open it from a matter's Sources.",
-        )
-        .size(size::SMALL),
+        faint("Raw source data is evidence: open it from a matter's Sources.").size(size::SMALL),
     );
     card("SOURCES", col)
 }

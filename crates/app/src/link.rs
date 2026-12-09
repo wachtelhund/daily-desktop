@@ -264,10 +264,11 @@ mod tests {
         let mut v = json!({ "version": "x" });
         augment_status(&mut v, &store, &sources, false);
         assert_eq!(v["ready"], false);
-        assert_eq!(v["progress"], "0/4");
-        assert_eq!(v["next_steps"].as_array().unwrap().len(), 5);
+        // Fresh install: mail + calendar; GitHub and AI are optional local sources.
+        assert_eq!(v["progress"], "0/2");
+        assert_eq!(v["next_steps"].as_array().unwrap().len(), 3);
         assert_eq!(v["permissions"].as_array().unwrap().len(), 3);
-        assert_eq!(v["checklist"].as_array().unwrap().len(), 4);
+        assert_eq!(v["checklist"].as_array().unwrap().len(), 2);
         assert_eq!(v["checklist"][0]["text"], "not enabled yet");
         assert_eq!(v["checklist"][0]["provider"], "agent-bridge");
         assert_eq!(v["checklist"][2]["provider"], serde_json::Value::Null);

@@ -1,22 +1,30 @@
 # Nod with Claude Code as your agent
 
 Nod shows your day; your agent fetches the data and does the work. This folder makes
-**Claude Code** that agent, on your own Mac, with your own Claude login and your own mail
-and calendar tools. Nothing here holds a key.
+**Claude Code** that agent, on your own Mac, with your own Claude login and your own mail,
+calendar and other tools. Nothing here holds a key.
+
+Nod has no built-in source list. Claude declares the sources it can read (for example
+Mail, Calendar, and your issue tracker), and Nod's Settings and matter chips show exactly
+those. Each source shows its status, item count and last sync. Mail and calendar get their
+own views; everything else (pull requests, tickets, builds, documents) appears as generic
+evidence items.
 
 ```
 Nod ──signed webhook──▶ bridge (127.0.0.1) ──▶ claude -p + nod skill ──▶ your mail/calendar tools
  ▲                                                    │
  └──────────── nod ingest / nod MCP tools ◀───────────┘
-launchd, every 30 min: claude -p "sync" ──▶ nod ingest mail / calendar / matters
+launchd, every 30 min: claude -p "sync" ──▶ nod ingest sources / mail / calendar / items / matters
 ```
 
 ## Install (about 10 minutes)
 
 1. Install **Nod 0.6.0 or later** and open it once.
 2. Install **Claude Code** and sign in: `claude`, then `/login`.
-3. Give Claude Code your mail and calendar: add the MCP servers you use
-   (`claude mcp add ...`) or enable the claude.ai connectors. Check with `claude mcp list`.
+3. Give Claude Code your sources: the MCP servers you use for mail, calendar and anything
+   else you want in Nod, such as an issue tracker or CI (`claude mcp add ...`), or enable
+   claude.ai connectors. Check with `claude mcp list`. Claude declares to Nod only the
+   sources it can actually read.
 4. Note the tool names Claude may use: **read** tools (search mail, read a thread, list
    events) and **write** tools (send or reply to mail, mark as read, answer an invitation).
    In `claude`, `/mcp` lists them as `mcp__<server>__<tool>`.
@@ -35,7 +43,9 @@ launchd, every 30 min: claude -p "sync" ──▶ nod ingest mail / calendar / m
    the secret in the macOS Keychain, where the bridge reads it. Press **Done**.
 7. Press **Test connection**: it should show ok in a few milliseconds. The first time,
    macOS asks whether `security` may read the Nod item: choose **Always Allow**.
-8. Wait for the first sync, or press **Sync now** in Nod. Watch
+8. Wait for the first sync, or press **Sync now** in Nod. **Settings > Sources** then lists
+   the sources Claude declared. Until the first sync it says your agent hasn't declared any
+   sources yet. Watch
    `~/Library/Logs/nod-claude-sync.log`; it holds counts and timings, never content.
 9. Try it out: open a mail in Nod, choose **Fix**, and approve a proposal.
 
@@ -76,7 +86,7 @@ Uninstall: `integrations/claude/install.sh --uninstall`.
 
 | Run | Tools |
 |---|---|
-| every run | Nod: `mcp__nod__status`, `mcp__nod__ingest_{mail,calendar,arc,matters}` (and the matching `nod ingest`/`nod status` shell commands), plus your **read** tools |
+| every run | Nod: `mcp__nod__status`, `mcp__nod__sources_list`, `mcp__nod__ingest_{sources,items,mail,calendar,arc,matters}` (and the matching `nod ingest`/`nod status` shell commands), plus your **read** tools |
 | `approve`, `mark_read`, `mark_unread` only | additionally your **write** tools |
 
 Approve is the only thing that leads to externally visible actions. This holds because
@@ -127,6 +137,9 @@ run `install.sh` again, or set the variables before running it.
   more than 5 minutes.
 - **Requests end as failed with "claude run failed"**: run
   `claude -p "say ok" --output-format json` in Terminal. It may need `/login` again.
+- **A source shows an error**: Claude could not read it (an expired login or a missing
+  permission). The error text says which. Fix the tool in Claude Code (`/mcp`), then use
+  **Sync now**.
 - **Nothing syncs**: run `launchctl list | grep nod.claude` and check the two logs in
   `~/Library/Logs/`.
 - Tests: `python3 integrations/claude/bridge/test_bridge.py` (part of `scripts/gate.sh`).
