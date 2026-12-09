@@ -210,20 +210,21 @@ impl Outgoing {
             Outgoing::DismissMatter {
                 matter_id,
                 action_id,
+                comment,
                 ..
             } => Request::DismissMatterAction {
                 matter_id,
                 action_id,
+                comment,
             },
-            // The comment goes on the body once dd-link's dismiss takes it.
             Outgoing::Dismiss {
                 request_id,
                 action_id,
-                ..
+                comment,
             } => Request::Dismiss {
                 request_id,
                 action_id,
-                comment: None,
+                comment,
             },
         }
     }
@@ -2155,5 +2156,10 @@ mod tests {
             Some(Outgoing::DismissMatter { comment: Some(ref c), .. }) if c == "Done by phone"
         ));
         assert!(fx.dismissing.is_none());
+        assert!(matches!(
+            out.unwrap().to_request(),
+            crate::agent::Request::DismissMatterAction { comment: Some(ref c), .. }
+                if c == "Done by phone"
+        ));
     }
 }
