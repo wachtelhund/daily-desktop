@@ -2315,6 +2315,21 @@ impl App {
         if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
             return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
+        // Esc on the full-page matter view: close its evidence, else back
+        // to Ongoing (the same slide as "← Ongoing"). Not while a field
+        // has the key, and sheets keep their own Esc.
+        if p.key == keys::K::Escape
+            && !p.captured
+            && self.modal.is_none()
+            && self.page == Page::Ongoing
+            && self.matter_open.is_some()
+        {
+            return if self.evidence.is_some() {
+                self.update(Message::CloseEvidence)
+            } else {
+                self.update(Message::CloseMatter)
+            };
+        }
         let Some(action) = self
             .shortcuts
             .handle(p, Instant::now(), self.modal.is_some())
@@ -3789,6 +3804,35 @@ mod tests {
                 .contains_key(&m.id)
         );
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// v0.8.2: Esc on the full-page matter view goes back to Ongoing; with
+    /// a sheet open, Esc closes the sheet first and the matter stays.
+    #[test]
+    fn esc_on_the_matter_page_returns_to_ongoing() {
+        let esc = || Message::Key(keys::Press::plain(keys::K::Escape));
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::OpenMatter(0));
+        assert!(a.matter_open.is_some());
+        // A sheet on top: Esc closes it, the matter stays open.
+        a.modal = Some(Modal::Help);
+        let _ = a.update(esc());
+        assert!(a.modal.is_none());
+        assert!(a.matter_open.is_some());
+        // A focused field keeps its Esc.
+        let _ = a.update(Message::Key(keys::Press {
+            captured: true,
+            ..keys::Press::plain(keys::K::Escape)
+        }));
+        assert!(a.matter_open.is_some());
+        // Now Esc goes back to the list.
+        let _ = a.update(esc());
+        assert!(a.matter_open.is_none());
+        assert_eq!(a.page, Page::Ongoing);
+        // On the list, Esc does nothing more.
+        let _ = a.update(esc());
+        assert_eq!(a.page, Page::Ongoing);
     }
 
     fn steps_app() -> App {
