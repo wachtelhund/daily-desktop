@@ -511,6 +511,38 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(true, true),
         ),
         (
+            "tray-rows-actions",
+            "Activity: hovered row shows Dismiss, an older needs-you reads 'Answered later', Clear finished on top",
+            with(base(), |a| {
+                use daily_core::AgentKind as K;
+                use daily_core::matters::ActivityState as A;
+                let act = super::tray::tests::activity;
+                let m = Some("m-example-contract");
+                let mut rows = vec![
+                    act("act-1", K::Act, A::NeedsYou, m, 71),
+                    act("act-2", K::Act, A::Done, m, 50),
+                    act("ask-3", K::Ask, A::Done, m, 40),
+                    act("act-9", K::Act, A::NeedsYou, Some("m-other"), 12),
+                    act("approve-old", K::Approve, A::Failed, None, 17 * 60),
+                ];
+                let titles = [
+                    "Northwind pilot contract: ask legal for the redline",
+                    "Northwind pilot contract: send the signed annex",
+                    "Asked: what is still open on the Northwind contract?",
+                    "Harbor Street: confirm the meter swap date",
+                    "Approved: reply to Maya",
+                ];
+                for (r, t) in rows.iter_mut().zip(titles) {
+                    r.title = t.into();
+                }
+                rows[4].summary = Some("The webhook answered HTTP 502".into());
+                a.agent_name = Some("Master Chief".into());
+                a.tray.load(rows, std::time::Instant::now());
+                a.tray.hover = a.tray.list.iter().position(|e| e.request_id == "act-9");
+                a.modal = Some(Modal::Tray);
+            }),
+        ),
+        (
             "ongoing-step-struck-long",
             "A ticked step too long for the card: the strike-through ends with the shortened text",
             with(demo_app(demo::snapshot()), |a| {

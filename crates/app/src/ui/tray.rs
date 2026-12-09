@@ -10,6 +10,12 @@
 //! Entries are recorded when a request is queued ([`Tray::record`]) and
 //! moved along by the bus (`AgentRequest` delivery, `AgentResult`).
 //! Closing any panel never cancels a request.
+//!
+//! v0.5.3 rows: every row opens something (`App::open_row`); a "needs you"
+//! answered by a later request on the same matter reads "Answered later"
+//! and stops counting; finished or stale rows can be dismissed (hover
+//! "Dismiss", right-click menu, Delete key) and "Clear finished" hides the
+//! finished ones. Dismissing is local bookkeeping, not a request.
 
 use super::widgets::{mono, muted};
 use super::{App, Message};
@@ -17,7 +23,7 @@ use crate::motion;
 use crate::theme::{self, color, overlay, size, space};
 use chrono::{DateTime, Local, Utc};
 use daily_core::{AgentDelivery, AgentKind, AgentResult, ResultStatus};
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
 use std::time::{Duration, Instant};
 
@@ -95,6 +101,39 @@ pub struct Entry {
     pub retried_as: Option<String>,
     /// A result for it was rejected or ignored (shown, never silent).
     pub warning: Option<String>,
+    /// The matter it concerns (for approve/dismiss: the proposal's).
+    pub matter_id: Option<String>,
+    /// The item it concerns (Fix / Act on mail, an event, a PR...).
+    pub item: Option<daily_core::AgentItem>,
+    /// It carries a proposal (actions to approve or dismiss).
+    pub has_proposal: bool,
+    /// "Needs you", but a later request on the same matter was answered:
+    /// shown as "Answered later" with the finished rows, not counted.
+    pub answered_later: bool,
+}
+
+impl Entry {
+    /// The state the tray shows and counts.
+    pub fn shown(&self) -> State {
+        if self.answered_later && self.state == State::NeedsYou {
+            State::Done
+        } else {
+            self.state
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        if self.answered_later && self.state == State::NeedsYou {
+            "Answered later"
+        } else {
+            self.state.label()
+        }
+    }
+
+    /// Finished or stale: it can be dismissed.
+    pub fn dismissable(&self) -> bool {
+        !self.state.live() || self.warning.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -102,12 +141,28 @@ pub struct Tray {
     pub list: Vec<Entry>,
     /// The expanded row (its full summary).
     pub expanded: Option<usize>,
+    /// Rows the user dismissed (request ids): never shown again.
+    pub dismissed: std::collections::HashSet<String>,
+    /// Keyboard focus (Up/Down, Enter opens, Delete dismisses).
+    pub focus: Option<usize>,
+    /// The row under the pointer (reveals its "Dismiss").
+    pub hover: Option<usize>,
+    /// The row whose right-click menu is open.
+    pub menu: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Open,
     Row(usize),
+    /// Pointer entered (Some) / left (None) a row.
+    Hover(Option<usize>),
+    /// Right-click on a row: its menu.
+    Menu(usize),
+    /// Hide a row (local; dismisses its still-proposed actions too).
+    Dismiss(usize),
+    /// Hide every finished row (local).
+    ClearFinished,
     Link(usize),
     /// Re-send the original request of card N (its proposal expired).
     Rerun(usize),
@@ -156,7 +211,9 @@ fn capital(s: &str) -> String {
 impl Tray {
     /// A request was queued.
     pub fn record(&mut self, request_id: String, kind: AgentKind, title: String, opens: Opens) {
-        if self.list.iter().any(|e| e.request_id == request_id) {
+        if self.list.iter().any(|e| e.request_id == request_id)
+            || self.dismissed.contains(&request_id)
+        {
             return;
         }
         self.list.push(Entry {
@@ -174,6 +231,10 @@ impl Tray {
             expired: false,
             retried_as: None,
             warning: None,
+            matter_id: None,
+            item: None,
+            has_proposal: false,
+            answered_later: false,
         });
     }
 
@@ -192,6 +253,9 @@ impl Tray {
                 .map_or(now, |d| now.checked_sub(d).unwrap_or(now))
         };
         for e in entries {
+            if self.dismissed.contains(&e.request_id) {
+                continue;
+            }
             let state = match e.state {
                 A::Queued => State::Queued,
                 A::Sent => State::Sent,
@@ -219,6 +283,13 @@ impl Tray {
                     x.unseen = unseen;
                     x.expired = e.expired;
                     x.warning = e.warning;
+                    x.has_proposal |= e.has_proposal;
+                    if e.matter_id.is_some() {
+                        x.matter_id = e.matter_id;
+                    }
+                    if e.item.is_some() {
+                        x.item = e.item;
+                    }
                     if e.retried_as.is_some() {
                         x.retried_as = e.retried_as;
                     }
@@ -238,9 +309,115 @@ impl Tray {
                     expired: e.expired,
                     retried_as: e.retried_as,
                     warning: e.warning,
+                    matter_id: e.matter_id,
+                    item: e.item,
+                    has_proposal: e.has_proposal,
+                    answered_later: false,
                 }),
             }
         }
+        self.resolve();
+    }
+
+    /// A "needs you" on a matter is answered once a later Act / Ask /
+    /// Do it for me / Fix on the same matter finished (done, ok or needs
+    /// you): the older row reads "Answered later" and stops counting.
+    pub fn resolve(&mut self) {
+        let asks = |k: AgentKind| {
+            matches!(
+                k,
+                AgentKind::Act | AgentKind::Ask | AgentKind::DoIt | AgentKind::Fix
+            )
+        };
+        let later: Vec<bool> = self
+            .list
+            .iter()
+            .map(|e| {
+                e.state == State::NeedsYou
+                    && asks(e.kind)
+                    && e.matter_id.as_deref().is_some_and(|m| {
+                        self.list.iter().any(|x| {
+                            x.request_id != e.request_id
+                                && asks(x.kind)
+                                && x.matter_id.as_deref() == Some(m)
+                                && x.created_at > e.created_at
+                                && matches!(x.state, State::Done | State::NeedsYou)
+                        })
+                    })
+            })
+            .collect();
+        for (e, l) in self.list.iter_mut().zip(later) {
+            e.answered_later = l;
+        }
+    }
+
+    /// Rows in the order the panel shows them (by group, newest first).
+    pub fn order(&self) -> Vec<usize> {
+        let mut v = Vec::new();
+        for (_, states, _) in groups() {
+            let mut idx: Vec<usize> = (0..self.list.len())
+                .filter(|&i| states.contains(&self.list[i].shown()))
+                .collect();
+            idx.sort_by_key(|&i| std::cmp::Reverse(self.list[i].since));
+            v.extend(idx);
+        }
+        v
+    }
+
+    /// Hide row `i` for good (this session; persisted by the store).
+    pub fn dismiss(&mut self, i: usize) -> Option<Entry> {
+        if i >= self.list.len() {
+            return None;
+        }
+        let e = self.list.remove(i);
+        self.dismissed.insert(e.request_id.clone());
+        self.expanded = None;
+        self.menu = None;
+        self.hover = None;
+        // Keep the keyboard on the next row.
+        self.focus = self
+            .focus
+            .filter(|_| !self.list.is_empty())
+            .map(|f| f.min(self.list.len() - 1));
+        Some(e)
+    }
+
+    /// Hide every finished row (done, failed, answered later). Returns their ids.
+    pub fn clear_finished(&mut self) -> Vec<String> {
+        let gone: Vec<String> = self
+            .list
+            .iter()
+            .filter(|e| e.shown().finished())
+            .map(|e| e.request_id.clone())
+            .collect();
+        self.list.retain(|e| !e.shown().finished());
+        self.dismissed.extend(gone.iter().cloned());
+        self.expanded = None;
+        self.menu = None;
+        self.hover = None;
+        self.focus = None;
+        gone
+    }
+
+    /// Any row "Clear finished" would hide.
+    pub fn any_finished(&self) -> bool {
+        self.list.iter().any(|e| e.shown().finished())
+    }
+
+    /// Move the keyboard focus one row up or down (panel order).
+    pub fn step_focus(&mut self, down: bool) {
+        let order = self.order();
+        if order.is_empty() {
+            self.focus = None;
+            return;
+        }
+        let pos = self.focus.and_then(|f| order.iter().position(|&i| i == f));
+        let next = match (pos, down) {
+            (None, _) => 0,
+            (Some(p), true) => (p + 1).min(order.len() - 1),
+            (Some(p), false) => p.saturating_sub(1),
+        };
+        self.focus = Some(order[next]);
     }
 
     /// Delivery progress from the outbox.
@@ -265,6 +442,10 @@ impl Tray {
         let Some(e) = self.find(&r.request_id) else {
             return;
         };
+        if e.matter_id.is_none() {
+            e.matter_id = r.matter_id.clone();
+        }
+        e.has_proposal |= r.proposal.is_some();
         let needs_you = r.proposal.as_ref().is_some_and(|p| {
             p.actions
                 .iter()
@@ -299,6 +480,7 @@ impl Tray {
             }
             e.state = state;
         }
+        self.resolve();
     }
 
     /// Needs-you entries that the user has since handled move on.
@@ -311,17 +493,18 @@ impl Tray {
                 e.finished = Some(Instant::now());
             }
         }
+        self.resolve();
     }
 
     pub fn count(&self, s: State) -> usize {
-        self.list.iter().filter(|e| e.state == s).count()
+        self.list.iter().filter(|e| e.shown() == s).count()
     }
 
     /// Badge: unseen finished + everything that needs you.
     pub fn badge(&self) -> usize {
         self.list
             .iter()
-            .filter(|e| e.state == State::NeedsYou || (e.unseen && e.state.finished()))
+            .filter(|e| e.shown() == State::NeedsYou || (e.unseen && e.shown().finished()))
             .count()
     }
 
@@ -332,7 +515,7 @@ impl Tray {
     /// The tray was looked at: finished entries are seen.
     pub fn seen(&mut self) {
         for e in &mut self.list {
-            if e.state.finished() {
+            if e.shown().finished() {
                 e.unseen = false;
             }
         }
@@ -366,6 +549,14 @@ fn kind_label(k: AgentKind) -> &'static str {
 }
 
 fn elapsed(e: &Entry, now: Instant) -> String {
+    // Answered by a later request: just when it was asked.
+    if e.answered_later && e.state == State::NeedsYou {
+        return e
+            .created_at
+            .with_timezone(&Local)
+            .format("%H:%M")
+            .to_string();
+    }
     let end = e.finished.unwrap_or(now);
     let s = end.saturating_duration_since(e.since).as_secs();
     let t = if s < 60 {
@@ -476,6 +667,26 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
+/// The panel's groups: label, the shown states in it, label colour.
+fn groups() -> [(&'static str, &'static [State], Color); 5] {
+    [
+        ("NEEDS YOU", &[State::NeedsYou], color::ACCENT),
+        ("RUNNING", &[State::Running, State::Sent], color::OK),
+        ("QUEUED", &[State::Queued], color::TEXT_MUTED),
+        ("FAILED", &[State::Failed], color::URGENT),
+        ("EARLIER TODAY", &[State::Done], color::TEXT_MUTED),
+    ]
+}
+
+/// A quiet text button (Dismiss, Clear finished, menu entries).
+fn quiet<'a>(label: &'a str, msg: Message) -> Element<'a, Message> {
+    button(text(label).size(size::SMALL).color(color::TEXT_MUTED))
+        .padding(0)
+        .style(theme::button_link)
+        .on_press(msg)
+        .into()
+}
+
 fn section<'a>(label: &'a str, n: usize, c: Color) -> Element<'a, Message> {
     row![
         text(label)
@@ -519,10 +730,14 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                 .font(theme::SANS_SEMIBOLD)
                 .wrapping(text::Wrapping::WordOrGlyph),
             row![
-                text(e.state.label())
+                text(e.label())
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
-                    .color(e.state.color()),
+                    .color(if e.answered_later {
+                        color::TEXT_MUTED
+                    } else {
+                        e.state.color()
+                    }),
                 mono(elapsed(e, now))
                     .size(size::SMALL)
                     .color(color::TEXT_MUTED),
@@ -535,7 +750,12 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
-    if e.unseen {
+    // "Dismiss" shows on the row under the pointer or the keyboard.
+    let reveal = app.tray.hover == Some(i) || app.tray.focus == Some(i);
+    if reveal && e.dismissable() && app.tray.menu != Some(i) {
+        head = head.push(quiet("Dismiss", Message::Tray(Msg::Dismiss(i))));
+    }
+    if e.unseen && e.shown() != State::Done {
         head = head.push(
             container(iced::widget::Space::new())
                 .width(Length::Fixed(theme::layout::DOT))
@@ -544,6 +764,21 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
         );
     }
     let mut col = column![head].spacing(space::SM);
+    // Right-click menu.
+    if app.tray.menu == Some(i) {
+        let mut m = column![quiet("Open", Message::Tray(Msg::Row(i)))].spacing(space::SM);
+        if e.dismissable() {
+            m = m.push(quiet("Dismiss", Message::Tray(Msg::Dismiss(i))));
+        }
+        col = col.push(
+            container(
+                container(m)
+                    .padding([space::SM, space::MD])
+                    .style(theme::tooltip),
+            )
+            .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
+        );
+    }
     let expanded = app.tray.expanded == Some(i);
     if let Some(s) = &e.summary {
         let s = if expanded || s.chars().count() <= 140 {
@@ -638,12 +873,22 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     }
     col = col
         .push(container(links).padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)));
-    let row_el: Element<'a, Message> = button(col)
+    let row_btn = button(col)
         .width(Length::Fill)
         .padding(space::MD)
         .style(theme::row_item(expanded))
-        .on_press(Message::Tray(Msg::Row(i)))
+        .on_press(Message::Tray(Msg::Row(i)));
+    let row_el: Element<'a, Message> = mouse_area(row_btn)
+        .on_enter(Message::Tray(Msg::Hover(Some(i))))
+        .on_exit(Message::Tray(Msg::Hover(None)))
+        .on_right_press(Message::Tray(Msg::Menu(i)))
         .into();
+    // Keyboard focus: a visible ring.
+    let row_el: Element<'a, Message> = if app.tray.focus == Some(i) {
+        container(row_el).style(theme::focus_ring).into()
+    } else {
+        row_el
+    };
     // A request that just arrived slides in.
     let p =
         motion::Tween::new(e.since, motion::dur::ENTER, motion::ease::out_cubic).at(app.clock.now);
@@ -660,10 +905,14 @@ pub fn panel(app: &App) -> Element<'_, Message> {
         ]
         .spacing(space::XXS),
         iced::widget::space::horizontal(),
-        super::widgets::keys("esc"),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center);
+    let mut head = head;
+    if a.any_finished() {
+        head = head.push(quiet("Clear finished", Message::Tray(Msg::ClearFinished)));
+    }
+    let head = head.push(super::widgets::keys("esc"));
     let mut c = Column::new().spacing(space::LG).push(head);
     if a.list.is_empty() {
         c = c.push(muted(
@@ -671,16 +920,9 @@ pub fn panel(app: &App) -> Element<'_, Message> {
              and stay here when you close a panel.",
         ));
     }
-    let groups: [(&str, &[State], Color); 5] = [
-        ("NEEDS YOU", &[State::NeedsYou], color::ACCENT),
-        ("RUNNING", &[State::Running, State::Sent], color::OK),
-        ("QUEUED", &[State::Queued], color::TEXT_MUTED),
-        ("FAILED", &[State::Failed], color::URGENT),
-        ("EARLIER TODAY", &[State::Done], color::TEXT_MUTED),
-    ];
-    for (label, states, col) in groups {
+    for (label, states, col) in groups() {
         let mut idx: Vec<usize> = (0..a.list.len())
-            .filter(|&i| states.contains(&a.list[i].state))
+            .filter(|&i| states.contains(&a.list[i].shown()))
             .collect();
         if idx.is_empty() {
             continue;
@@ -719,7 +961,7 @@ pub fn panel(app: &App) -> Element<'_, Message> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn result(id: &str, status: ResultStatus) -> AgentResult {
@@ -782,6 +1024,144 @@ mod tests {
         assert_eq!(a.badge(), 0);
         a.prune(Instant::now() + KEEP + Duration::from_secs(1));
         assert!(a.list.is_empty());
+    }
+
+    /// An activity row as dd-link's list gives it (fabricated ids).
+    pub(crate) fn activity(
+        id: &str,
+        kind: AgentKind,
+        state: daily_core::matters::ActivityState,
+        matter: Option<&str>,
+        mins_ago: i64,
+    ) -> daily_core::matters::ActivityEntry {
+        daily_core::matters::ActivityEntry {
+            request_id: id.into(),
+            title: format!("Request {id}"),
+            kind,
+            created_at: Utc::now() - chrono::Duration::minutes(mins_ago),
+            state,
+            finished_at: Some(Utc::now() - chrono::Duration::minutes(mins_ago - 1)),
+            delivery_error: None,
+            link: None,
+            summary: None,
+            item: None,
+            matter_id: matter.map(Into::into),
+            has_proposal: state == daily_core::matters::ActivityState::NeedsYou,
+            seen: true,
+            expired: false,
+            retried_as: None,
+            retry_of: None,
+            warning: None,
+        }
+    }
+
+    /// v0.5.3 bug (structure of the real case, fabricated ids): an Act on a
+    /// matter ended "needs you"; later Act / Ask / Do it for me / Act on
+    /// the same matter all ended done. The old row reads "Answered later",
+    /// sits with the finished rows and stops counting.
+    #[test]
+    fn needs_you_is_answered_by_a_later_request_on_the_same_matter() {
+        use daily_core::matters::ActivityState as A;
+        let m = Some("m-example-contract");
+        let mut t = Tray::default();
+        t.load(
+            vec![
+                activity("act-1", AgentKind::Act, A::NeedsYou, m, 71),
+                activity("other", AgentKind::Act, A::NeedsYou, Some("m-other"), 60),
+            ],
+            Instant::now(),
+        );
+        assert_eq!(t.count(State::NeedsYou), 2);
+        assert_eq!(t.badge(), 2);
+        t.load(
+            vec![
+                activity("act-2", AgentKind::Act, A::Done, m, 50),
+                activity("ask-3", AgentKind::Ask, A::Done, m, 40),
+                activity("doit-4", AgentKind::DoIt, A::Done, m, 30),
+                activity("act-5", AgentKind::Act, A::Done, m, 20),
+            ],
+            Instant::now(),
+        );
+        let old = t.list.iter().find(|e| e.request_id == "act-1").unwrap();
+        assert!(old.answered_later);
+        assert_eq!(old.shown(), State::Done);
+        assert_eq!(old.label(), "Answered later");
+        // The other matter's row is untouched.
+        assert_eq!(t.count(State::NeedsYou), 1);
+        assert_eq!(t.badge(), 1);
+        // It lists with the finished rows, after the open one.
+        let order: Vec<&str> = t
+            .order()
+            .iter()
+            .map(|&i| t.list[i].request_id.as_str())
+            .collect();
+        assert_eq!(order[0], "other");
+        assert!(order.iter().position(|&x| x == "act-1") > Some(0));
+    }
+
+    #[test]
+    fn needs_you_moves_on_with_a_later_result_for_the_same_request() {
+        let mut t = Tray::default();
+        t.record("r1".into(), AgentKind::Act, "Act".into(), Opens::Inline);
+        t.on_result(&result("r1", ResultStatus::NeedsYou));
+        assert_eq!(t.badge(), 1);
+        t.on_result(&result("r1", ResultStatus::Done));
+        assert_eq!(t.list[0].shown(), State::Done);
+        assert_eq!(t.count(State::NeedsYou), 0);
+    }
+
+    #[test]
+    fn dismissed_rows_stay_hidden_and_stop_counting() {
+        use daily_core::matters::ActivityState as A;
+        let list = || {
+            vec![
+                activity("n", AgentKind::Act, A::NeedsYou, Some("m-a"), 30),
+                activity("f", AgentKind::Approve, A::Failed, None, 20 * 60),
+                activity("d", AgentKind::Ask, A::Done, None, 10),
+            ]
+        };
+        let mut t = Tray::default();
+        t.load(list(), Instant::now());
+        assert_eq!(t.badge(), 1);
+        let n = t.list.iter().position(|e| e.request_id == "n").unwrap();
+        assert!(t.list[n].dismissable());
+        t.dismiss(n);
+        assert_eq!(t.badge(), 0);
+        // The next reload (the store still lists it) keeps it hidden.
+        t.load(list(), Instant::now());
+        assert!(t.list.iter().all(|e| e.request_id != "n"));
+        // Clear finished: the old failed approve and the done question go.
+        assert!(t.any_finished());
+        let gone = t.clear_finished();
+        assert_eq!(gone.len(), 2);
+        assert!(t.list.is_empty());
+        t.load(list(), Instant::now());
+        assert!(t.list.is_empty(), "hidden after a reload too");
+    }
+
+    #[test]
+    fn keyboard_focus_walks_the_panel_order() {
+        use daily_core::matters::ActivityState as A;
+        let mut t = Tray::default();
+        t.load(
+            vec![
+                activity("done", AgentKind::Ask, A::Done, None, 10),
+                activity("needs", AgentKind::Act, A::NeedsYou, Some("m-a"), 5),
+            ],
+            Instant::now(),
+        );
+        t.step_focus(true);
+        assert_eq!(t.list[t.focus.unwrap()].request_id, "needs");
+        t.step_focus(true);
+        assert_eq!(t.list[t.focus.unwrap()].request_id, "done");
+        t.step_focus(true);
+        assert_eq!(
+            t.list[t.focus.unwrap()].request_id,
+            "done",
+            "stays on the last row"
+        );
+        t.step_focus(false);
+        assert_eq!(t.list[t.focus.unwrap()].request_id, "needs");
     }
 
     #[test]

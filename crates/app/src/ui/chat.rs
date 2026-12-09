@@ -323,7 +323,11 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
     } else {
         let mut col = Column::new().spacing(space::LG);
         for e in list {
-            col = col.push(match e {
+            let rid: &'a str = match &e {
+                Entry::Stored(t) => t.request_id.as_str(),
+                Entry::Live(fi) => app.fixes.list[*fi].request_id.as_str(),
+            };
+            let turn: Element<'a, Message> = match e {
                 Entry::Stored(t) => {
                     let when = clock(t.ts.with_timezone(&Local));
                     match t.role {
@@ -343,16 +347,41 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
                         .spacing(space::LG)
                         .into()
                 }
-            });
+            };
+            // The request an Activity row opened the chat at: outlined.
+            let turn = if app.chat_focus.as_deref() == Some(rid) {
+                container(turn)
+                    .padding(space::SM)
+                    .style(crate::theme::focus_ring)
+                    .into()
+            } else {
+                turn
+            };
+            col = col.push(super::shift::shift(turn, false, move |b| {
+                app.note_turn(rid, b);
+                Some(iced::Vector::ZERO)
+            }));
         }
-        scrollable(container(col).padding(iced::Padding {
-            right: space::MD,
-            ..Default::default()
-        }))
-        .id(SCROLL_ID)
-        .anchor_bottom()
-        .height(Length::Fill)
-        .into()
+        let content = super::shift::shift(
+            container(col).padding(iced::Padding {
+                right: space::MD,
+                ..Default::default()
+            }),
+            false,
+            move |b| {
+                app.note_turn("__content", b);
+                Some(iced::Vector::ZERO)
+            },
+        );
+        let view: Element<'a, Message> = scrollable(content)
+            .id(SCROLL_ID)
+            .anchor_bottom()
+            .height(Length::Fill)
+            .into();
+        super::shift::shift(view, false, move |b| {
+            app.note_turn("__view", b);
+            Some(iced::Vector::ZERO)
+        })
     };
     column![
         head,
