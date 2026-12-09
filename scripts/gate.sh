@@ -20,6 +20,9 @@ scripts/check-calm.sh --self-test
 echo "== Webhook-looking URLs"
 scripts/check-urls.sh --self-test
 scripts/check-urls.sh
+echo "== Clean-install e2e (headless, temp HOME, stub Keychain, local stub agent)"
+# preferences / ping_result: daily-link's v0.8.0 work; drop them here once it is on main.
+CLEAN_E2E_PENDING="preferences ping_result" scripts/clean-e2e.sh
 echo "== gitleaks (full history, redacted)"
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "gitleaks not installed" >&2
