@@ -121,6 +121,26 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_dismiss_app(true),
         ),
         (
+            "onboarding-empty",
+            "Onboarding: connect your agent, nothing filled in",
+            onboarding_app(0),
+        ),
+        (
+            "onboarding-generated",
+            "Onboarding: HMAC secret generated (shown once), test passed",
+            onboarding_app(1),
+        ),
+        (
+            "onboarding-header",
+            "Onboarding: header auth, pasted value, test answered 401",
+            onboarding_app(2),
+        ),
+        (
+            "onboarding-settings",
+            "Settings > Agent: connected, test connection result",
+            onboarding_app(3),
+        ),
+        (
             "act-chat-empty",
             "Act on a matter: a new chat thread",
             chat_app(0),
@@ -937,5 +957,62 @@ fn chat_dismiss_app(done: bool) -> App {
             "Already called them".into(),
         )));
     }
+    a
+}
+
+/// Agent connection: 0 empty sheet, 1 HMAC generated + test ok, 2 header +
+/// test failed, 3 Settings > Agent connected with a test result. Fabricated.
+fn onboarding_app(stage: u8) -> App {
+    use super::connect::{Form, Hidden, Msg, Ping};
+    let mut a = demo_app(demo::snapshot());
+    if stage == 3 {
+        a.agent_missing = false;
+        a.agent_name = Some("Atlas".into());
+        a.page = Page::Settings;
+        a.page_since = a.clock.boot;
+        a.agent_ping = Some(Some(Ok(Ping {
+            ok: true,
+            http: Some(200),
+            latency_ms: 142,
+            error: None,
+        })));
+        return a;
+    }
+    let mut f = Form::new(true, None);
+    if stage > 0 {
+        f.update(Msg::Name("Atlas".into()));
+        f.update(Msg::Url("https://agent.example.invalid/nod".into()));
+    }
+    if stage == 1 {
+        f.update(Msg::Generate);
+        f.update(Msg::Saved(
+            Ok(Some(Hidden::new(
+                "demo0000demo0000demo0000demo0000demo0000demo0000",
+            ))),
+            super::connect::After::Stay,
+        ));
+        f.update(Msg::Test);
+        f.update(Msg::Tested(Ok(Ping {
+            ok: true,
+            http: Some(200),
+            latency_ms: 142,
+            error: None,
+        })));
+    }
+    if stage == 2 {
+        f.update(Msg::Header(true));
+        f.update(Msg::Secret(Hidden::new("demo-value")));
+        f.update(Msg::Test);
+        f.update(Msg::Saved(Ok(None), super::connect::After::Test));
+        f.update(Msg::Tested(Ok(Ping {
+            ok: false,
+            http: Some(401),
+            latency_ms: 88,
+            error: None,
+        })));
+    }
+    a.connect = Some(f);
+    a.modal = Some(Modal::Connect);
+    a.modal_since = a.clock.boot;
     a
 }
