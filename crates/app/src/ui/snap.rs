@@ -111,6 +111,16 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             matter_actions_app(),
         ),
         (
+            "chat-dismiss-comment",
+            "Chat: Dismiss pressed on a matter action, optional comment open",
+            chat_dismiss_app(false),
+        ),
+        (
+            "chat-after-dismiss",
+            "Chat right after a dismiss: input and Do it for me stay live",
+            chat_dismiss_app(true),
+        ),
+        (
             "act-chat-empty",
             "Act on a matter: a new chat thread",
             chat_app(0),
@@ -870,5 +880,62 @@ fn matter_actions_app() -> App {
     a.snap.matters[mi].actions = vec![send, book, log];
     let _ = a.update(Message::OpenMatter(mi as u32));
     a.page_since = a.clock.boot;
+    a
+}
+
+/// The chat with the matter's own actions; Dismiss pressed on the first
+/// (comment open), or `done`: dismissed with a comment, thread turn added.
+fn chat_dismiss_app(done: bool) -> App {
+    use super::fix::ActionStatus as S;
+    let mut a = chat_app(1);
+    let Some(mi) = a
+        .chat
+        .as_ref()
+        .and_then(|c| a.snap.matters.iter().position(|m| m.id == c.matter_id))
+    else {
+        return a;
+    };
+    let mut reply = agent_action(
+        "ma1",
+        "mail.reply",
+        "Ask Westbrook Grid for the account and portal details",
+        "Replies to connections@example.invalid asking for the customer account number and portal login for the connection.",
+        vec![field(
+            "body",
+            "Message",
+            true,
+            "Hello, could you send the customer account number and the portal details for Harbor Street? Thanks",
+        )],
+    );
+    reply.confirm_text = Some("Approve & send".into());
+    let note = agent_action(
+        "ma2",
+        "arc.note",
+        "Log the redraw request",
+        "Adds a note to the Harbor Street project: SLD redraw requested by Westbrook Grid.",
+        vec![],
+    );
+    if done {
+        reply.status = S::Dismissed;
+        let ts = (demo::now() - chrono::Duration::minutes(1)).with_timezone(&chrono::Utc);
+        if let Some(c) = a.chat.as_mut() {
+            c.history.push(super::chat::Turn {
+                role: super::chat::Role::User,
+                text: "Dismissed \"Ask Westbrook Grid for the account and portal details\": Already called them"
+                    .into(),
+                ts,
+                request_id: "req-demo-dismiss".into(),
+            });
+        }
+    }
+    a.snap.matters[mi].actions = vec![reply, note];
+    if !done {
+        let _ = a.update(Message::Fix(super::fix::Msg::DismissAsk(
+            super::fix::Slot::Matter(mi as u32, 0),
+        )));
+        let _ = a.update(Message::Fix(super::fix::Msg::DismissComment(
+            "Already called them".into(),
+        )));
+    }
     a
 }
