@@ -7,8 +7,10 @@
 #    Keychain, signed ping verifies with it; status flips to connected; reuse refused
 #  - 5 wrong codes burn the link (the right code is refused too)
 #  - expiry; a new link invalidates the old one
-#  - header mode with the value on stdin
-#  - the code and the secret never appear in argv, agent.json, pairing.json
+#  - header mode: code (line 1) and header value (line 2) on stdin
+#  - `--code-stdin` everywhere; the deprecated positional code still works and warns
+#  - the code and the secret never appear in nod's or security's argv (new form),
+#    agent.json, pairing.json
 #
 # Usage: scripts/pair-e2e.sh        KEEP=1 keeps the temp dir.
 set -euo pipefail
@@ -85,12 +87,14 @@ RECV_PID=$!
 for _ in $(seq 50); do [[ -s "$T/port" ]] && break; sleep 0.1; done
 URL="http://127.0.0.1:$(cat "$T/port")/hook"
 
-nod() { env -u DAILY_DATA_DIR -u DAILY_HOME -u NOD_DATA_DIR -u NOD_HOME HOME="$H" \
+nod() { printf '%s\n' "$*" >> "$T/nod-argv.log"
+  env -u DAILY_DATA_DIR -u DAILY_HOME -u NOD_DATA_DIR -u NOD_HOME HOME="$H" \
   DAILY_NO_UPDATE_CHECK=1 NOD_SECURITY_BIN="$KC/security" NOD_SETUP_URL="https://setup.example.invalid/agent-setup.md" \
   "$BIN" "$@"; }
 pairing() { nod --json agent status | jq -r .pairing.state; }
 code_of() { sed -n 's/.*#nod-pair=//p' <<<"$1"; }
-pair() { nod --json agent pair "$@" || true; } # exit 1 on refusal; the JSON says why
+# pair CODE ARGS...: the code goes on stdin (exit 1 on refusal; the JSON says why)
+pair() { local c=$1; shift; printf '%s\n' "$c" | nod --json agent pair --code-stdin "$@" || true; }
 
 echo "== link"
 link=$(nod agent link)
@@ -123,7 +127,7 @@ r=$(pair "$old" --url "$URL")
 expect "old link refused" "$(jq -r .paired <<<"$r")" "false"
 
 echo "== pair (hmac, generated secret)"
-r=$(nod --json agent pair "$link" --url "$URL" --name "E2E Agent")
+r=$(printf '%s\n' "$link" | nod --json agent pair --code-stdin --url "$URL" --name "E2E Agent")
 expect "paired" "$(jq -r .paired <<<"$r")" "true"
 expect "ping ok" "$(jq -r .ping.ok <<<"$r")" "true"
 secret=$(jq -r .secret <<<"$r")
@@ -140,7 +144,7 @@ grep -q "already used" <<<"$r" && ok "reuse refused"
 echo "== header mode (value on stdin), re-pair while connected"
 code2=$(code_of "$(nod agent link)")
 token="Bearer e2e-$(openssl rand -hex 16)"
-r=$(printf '%s\n' "$token" | nod --json agent pair "$code2" --url "$URL" --name "E2E Agent" \
+r=$(printf '%s\n%s\n' "$code2" "$token" | nod --json agent pair --code-stdin --url "$URL" --name "E2E Agent" \
   --auth header --header-name Authorization --secret-stdin)
 expect "paired (header)" "$(jq -r .paired <<<"$r")" "true"
 expect "no secret echoed" "$(jq -r 'has("secret")' <<<"$r")" "false"
@@ -148,12 +152,19 @@ expect "Keychain holds the header value" "$(cat "$KC/item")" "$token"
 expect "ping carries the header" "$(tail -1 "$T/recv.log" | jq -r .headers.Authorization)" "$token"
 expect "no signature in header mode" "$(tail -1 "$T/recv.log" | jq -r '.headers | has("X-Nod-Signature")')" "false"
 
+echo "== deprecated positional code (0.7.0 form)"
+code3=$(code_of "$(nod agent link)")
+r=$(env -u DAILY_DATA_DIR -u DAILY_HOME -u NOD_DATA_DIR -u NOD_HOME HOME="$H" DAILY_NO_UPDATE_CHECK=1 \
+  NOD_SECURITY_BIN="$KC/security" "$BIN" --json agent pair "$code3" --url "$URL" --name "E2E Agent" 2>"$T/warn.log")
+expect "positional code still pairs" "$(jq -r .paired <<<"$r")" "true"
+grep -q "deprecated.*--code-stdin" "$T/warn.log" && ok "it warns (deprecated, use --code-stdin)"
+
 echo "== hygiene"
-for f in "$KC/argv.log" "$H/.nod/agent.json" "$H/.nod/pairing.json"; do
+for f in "$T/nod-argv.log" "$KC/argv.log" "$H/.nod/agent.json" "$H/.nod/pairing.json"; do
   for s in "$secret" "$token" "$code" "$code2"; do
     grep -qF -- "$s" "$f" && fail "$(basename "$f") contains a code or secret"
   done
 done
-ok "no code or secret in argv, agent.json, pairing.json"
+ok "no code or secret in nod/security argv (stdin form), agent.json, pairing.json"
 expect "agent.json mode" "$(stat -f %Lp "$H/.nod/agent.json")" "600"
 echo "pair-e2e: OK"
