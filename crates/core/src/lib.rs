@@ -791,7 +791,7 @@ impl ProposalAction {
     }
 
     /// Fill the new fields from a legacy action: id, kind=type, label=title, description=preview
-    /// plus recipients/subject/target lines, params=exec, fields=[subject?, body=editable_text],
+    /// plus recipients/target lines (the subject is a field), params=exec, fields=[subject?, body=editable_text],
     /// confirm_text "Approve & send" for mail. For new actions, mirror label/description into
     /// `title`/`preview` for older views. Idempotent.
     pub fn normalize(&mut self) {
@@ -818,9 +818,7 @@ impl ProposalAction {
         if !self.cc.is_empty() {
             lines.push(format!("Cc: {}", people(&self.cc)));
         }
-        if let Some(s) = &self.subject {
-            lines.push(format!("Subject: {s}"));
-        }
+        // The subject is an editable field below: not repeated in the description.
         if let Some(x) = &self.target {
             let kind = serde_json::to_value(x.kind)
                 .ok()
@@ -851,7 +849,7 @@ impl ProposalAction {
                 label: "Message".into(),
                 kind: FieldType::Textarea,
                 value: b.clone(),
-                required: false,
+                required: true,
             });
         }
         self.fields = fields;

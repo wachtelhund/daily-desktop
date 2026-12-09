@@ -223,6 +223,7 @@ impl Outgoing {
             } => Request::Dismiss {
                 request_id,
                 action_id,
+                comment: None,
             },
         }
     }
