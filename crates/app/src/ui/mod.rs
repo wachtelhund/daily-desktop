@@ -3137,6 +3137,40 @@ mod tests {
         App::new(fixtures::snapshot(), None, Handles { sync, update })
     }
 
+    /// Bug: with no source ever synced, Ongoing showed loading skeletons
+    /// forever, also on a fresh install or with no agent connected (nothing
+    /// would ever arrive).
+    #[test]
+    fn ongoing_empty_view_never_loads_forever() {
+        use ongoing::{Empty, when_empty};
+        let mut a = app();
+        for s in &mut a.snap.sources {
+            s.enabled = false;
+            s.last_sync = None;
+        }
+        a.snap.declared.clear();
+        a.agent_missing = true;
+        assert_eq!(when_empty(&a), Empty::Nothing { connect: true });
+        // Connected, but the agent declared nothing yet.
+        a.agent_missing = false;
+        assert_eq!(when_empty(&a), Empty::Nothing { connect: false });
+        // Declared sources waiting for their first sync: loading.
+        let mail = daily_core::sources::DeclaredSource::for_kind(
+            daily_core::SourceKind::Mail,
+            Default::default(),
+        )
+        .unwrap();
+        a.snap.declared.push(mail);
+        assert_eq!(when_empty(&a), Empty::Loading);
+        // The agent was disconnected: nothing will come.
+        a.agent_missing = true;
+        assert_eq!(when_empty(&a), Empty::Nothing { connect: true });
+        // Synced, and still nothing ongoing: the plain empty state.
+        a.agent_missing = false;
+        a.snap.declared[0].synced_at = Some(chrono::Utc::now());
+        assert_eq!(when_empty(&a), Empty::Nothing { connect: false });
+    }
+
     #[test]
     fn sync_event_reaches_snapshot_and_derived() {
         let mut a = app();
