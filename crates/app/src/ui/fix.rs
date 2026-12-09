@@ -1568,7 +1568,7 @@ pub fn sends_mail(a: &Action) -> bool {
 }
 
 /// The "Act" prompt box: tell the agent what to do with an item.
-pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Message>> {
+pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
     let c = fixes.compose.as_ref()?;
     let ready = !c.content.text().trim().is_empty();
     let send = iced::widget::button(
@@ -1608,7 +1608,7 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
                 .align_y(Alignment::Center),
                 text_editor(&c.content)
                     .id(ACT_INPUT_ID)
-                    .placeholder(format!("Tell {agent} what to do…"))
+                    .placeholder(super::summary::placeholder(&c.title))
                     .on_action(|a| Message::Fix(Msg::ComposeAction(a)))
                     .size(size::BODY)
                     .height(Length::Fixed(theme::overlay::PROMPT_H))

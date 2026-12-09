@@ -29,6 +29,8 @@ pub struct Chat {
     pub history: Vec<Turn>,
     /// "Decisions & facts" for the matter.
     pub memory: super::memory::Panel,
+    /// The summary box: shown / hidden by the user (`None`: by the thread).
+    pub summary_open: Option<bool>,
 }
 
 impl Chat {
@@ -41,6 +43,7 @@ impl Chat {
             title,
             content: text_editor::Content::new(),
             history,
+            summary_open: None,
         }
     }
 
@@ -265,11 +268,23 @@ fn empty<'a>(name: &str) -> Element<'a, Message> {
     .into()
 }
 
-fn composer<'a>(c: &'a Chat, name: &str) -> Element<'a, Message> {
+/// Nothing in the conversation yet (no turns, no actions on the matter).
+pub fn thread_empty(app: &App, c: &Chat) -> bool {
+    entries(&app.fixes, c).is_empty()
+        && app
+            .snap
+            .matters
+            .iter()
+            .position(|m| m.id == c.matter_id)
+            .and_then(|mi| super::ongoing::action_cards(app, mi as u32))
+            .is_none()
+}
+
+fn composer(c: &Chat) -> Element<'_, Message> {
     let ready = !c.content.text().trim().is_empty();
     let editor = text_editor(&c.content)
         .id(INPUT_ID)
-        .placeholder(format!("Message {name}…"))
+        .placeholder(super::summary::placeholder(&c.title))
         .on_action(|a| Message::Chat(Msg::Edit(a)))
         .key_binding(|kp| {
             let enter = matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter));
@@ -351,7 +366,8 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         .iter()
         .position(|m| m.id == c.matter_id)
         .and_then(|mi| super::ongoing::action_cards(app, mi as u32));
-    let body: Element<'a, Message> = if list.is_empty() && actions.is_none() {
+    let list_empty = list.is_empty() && actions.is_none();
+    let body: Element<'a, Message> = if list_empty {
         empty(name)
     } else {
         let mut col = Column::new().spacing(space::LG);
@@ -422,11 +438,25 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
             Some(iced::Vector::ZERO)
         })
     };
+    // What you are acting on, above the thread (even an empty one).
+    let summary: Element<'a, Message> = match super::summary::for_matter(app, &c.matter_id) {
+        Some(s) => {
+            let empty = list_empty;
+            super::summary::view(
+                app,
+                &s,
+                super::summary::expanded(c.summary_open, empty),
+                !empty,
+            )
+        }
+        None => Space::new().into(),
+    };
     column![
         head,
+        summary,
         super::memory::view(app, &c.memory),
         container(body).height(Length::Fill),
-        composer(c, name)
+        composer(c)
     ]
     .spacing(space::LG)
     .padding(space::XL)

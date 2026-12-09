@@ -166,6 +166,18 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_app(1),
         ),
         (
+            "act-summary",
+            "Act chat with a thread: the summary box shown (Hide summary)",
+            with(chat_app(1), |a| {
+                let _ = a.update(Message::ToggleSummary);
+            }),
+        ),
+        (
+            "act-summary-empty",
+            "Act on a matter with an empty thread: the summary, contextual placeholder",
+            chat_app(0),
+        ),
+        (
             "act-chat-memory",
             "Act chat: Decisions & facts, one fact in edit mode",
             with(chat_app(1), |a| {

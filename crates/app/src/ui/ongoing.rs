@@ -45,7 +45,7 @@ pub fn order(snap: &Snapshot, now: DateTime<Utc>) -> Vec<u32> {
     v
 }
 
-fn state_label(s: MatterState) -> &'static str {
+pub fn state_label(s: MatterState) -> &'static str {
     match s {
         MatterState::Active => "ACTIVE",
         MatterState::Waiting => "WAITING",

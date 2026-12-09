@@ -69,6 +69,8 @@ pub struct Sheet {
     pub sel: Option<Sel>,
     /// The outstanding `ask` request: id and when it was sent.
     ask: Option<(String, std::time::Instant)>,
+    /// The summary box: shown / hidden by the user (`None`: by the thread).
+    pub summary_open: Option<bool>,
 }
 
 /// What Run produced: a local offline draft, or an `ask` for the agent.
@@ -197,6 +199,7 @@ impl Sheet {
             fix: None,
             sel: s,
             ask: None,
+            summary_open: None,
         }
     }
 
@@ -731,8 +734,18 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     let mut c = column![head].spacing(space::XL);
-    let agent = super::fix::agent_name(app);
-    if let Some(box_) = super::fix::composer(&app.fixes, agent) {
+    // An item: what you are acting on, always first.
+    if let Some(f) = &s.focus {
+        let sum = super::summary::for_item(app, f.kind, &f.title, &f.sub, s.fix);
+        let has_thread = s.fix.is_some();
+        c = c.push(super::summary::view(
+            app,
+            &sum,
+            super::summary::expanded(s.summary_open, !has_thread),
+            has_thread,
+        ));
+    }
+    if let Some(box_) = super::fix::composer(&app.fixes) {
         c = c.push(box_);
     } else if let Some(fi) = s.fix {
         c = c.push(super::fix::card(

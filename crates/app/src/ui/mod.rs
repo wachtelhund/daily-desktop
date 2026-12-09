@@ -39,6 +39,7 @@ mod snap;
 #[cfg(test)]
 mod snap_ui3;
 mod sources;
+mod summary;
 mod sync_now;
 mod textfit;
 mod tray;
@@ -372,6 +373,8 @@ pub enum Message {
     Tick,
     /// Settings > Behavior.
     Behavior(behavior::Msg),
+    /// Show / hide the summary box of the open Act / chat view.
+    ToggleSummary,
     SettingsTab(settings::Tab),
     /// "Sync now" (top bar, palette, `r`).
     SyncNow,
@@ -1944,6 +1947,19 @@ impl App {
         Some(i)
     }
 
+    /// Flip the open chat's (or item sheet's) summary box from what it shows now.
+    fn toggle_summary(&mut self) {
+        if let Some(c) = &self.chat {
+            let shown = summary::expanded(c.summary_open, chat::thread_empty(self, c));
+            if let Some(c) = self.chat.as_mut() {
+                c.summary_open = Some(!shown);
+            }
+        } else if let Some(Modal::Ai(s)) = self.modal.as_mut() {
+            let shown = summary::expanded(s.summary_open, s.fix.is_none());
+            s.summary_open = Some(!shown);
+        }
+    }
+
     /// Act button: open the AI panel with the prompt box for the item.
     fn act_for(&mut self, subj: FixSubject) -> Task<Message> {
         let Some((target, title)) = self.fix_target(subj) else {
@@ -2509,6 +2525,7 @@ impl App {
             Message::Connect(m) => return self.connect_msg(m),
             Message::Behavior(m) => return self.behavior.update(m),
             Message::SettingsTab(t) => self.settings_tab = t,
+            Message::ToggleSummary => self.toggle_summary(),
             Message::Pair(m) => return self.pair_msg(m),
             Message::Chat(chat::Msg::Memory(m)) => {
                 let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));
