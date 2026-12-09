@@ -1096,14 +1096,16 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     let m = &app.snap.matters[mi as usize];
     // Quest: a fixed window. The title plate (its X goes back to the Quest
     // Log), the parchment scrolls inside, the buttons sit in the footer bar.
-    let banner = super::quest_window::banner(
-        &m.title,
-        super::quest_window::TITLE_PAGE,
-        Some(Message::CloseMatter),
-    );
+    // The slim plate names where this window belongs; the matter's title
+    // is the large heading on the parchment.
+    let banner = super::quest_window::banner(super::names::ongoing(), Some(Message::CloseMatter));
     let sheet = iced::widget::scrollable(
         container(
-            column![super::quest_window::subtitle(m.status.clone()), body].spacing(space::LG),
+            column![
+                super::quest_window::title_block(&m.title, Some(m.status.clone())),
+                body
+            ]
+            .spacing(space::LG),
         )
         .padding(iced::Padding::ZERO.right(space::LG)),
     )

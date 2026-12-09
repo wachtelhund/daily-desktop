@@ -30,9 +30,12 @@ use crate::theme::quest_style::sampled as rc;
 
 /// A section heading inside the parchment ("Objectives").
 pub const HEADING: f32 = 16.0;
-/// Title on the plate: the matter view, a panel.
-pub const TITLE_PAGE: f32 = 16.0;
-pub const TITLE_PANEL: f32 = 15.0;
+/// The short label on the slim title plate (who or where, like the
+/// reference's name plate); the real title is [`title_block`] on the
+/// parchment.
+pub const PLATE_TEXT: f32 = 14.0;
+/// The window's large title at the top of the parchment (Cinzel Bold).
+pub const TITLE: f32 = 25.0;
 /// Close X: plate and glyph edge.
 const CLOSE: f32 = 26.0;
 const CLOSE_GLYPH: f32 = 10.0;
@@ -392,18 +395,18 @@ pub fn card_window<'a>(
 
 /// The title plate: `title` centred in light text, rivets at the ends; the
 /// red close X beside it when `close` is given.
-pub fn banner<'a>(title: &str, title_size: f32, close: Option<Message>) -> Element<'a, Message> {
+pub fn banner<'a>(title: &str, close: Option<Message>) -> Element<'a, Message> {
     let plate = painted(
         Paint::Banner,
         container(
             text(title.to_owned())
-                .size(title_size)
+                .size(PLATE_TEXT)
                 .font(theme::SANS_SEMIBOLD)
                 .color(rc::TITLE)
                 .align_x(Alignment::Center)
                 .wrapping(text::Wrapping::WordOrGlyph),
         )
-        .padding([space::XS + space::XXS, space::XL])
+        .padding([space::XS, space::XL])
         .center_x(Length::Fill),
     );
     match close {
@@ -415,14 +418,29 @@ pub fn banner<'a>(title: &str, title_size: f32, close: Option<Message>) -> Eleme
     }
 }
 
-/// A plain line under the title on the parchment (who, what it is about).
-pub fn subtitle<'a>(s: impl Into<String>) -> Element<'a, Message> {
-    text(s.into())
-        .size(size::SMALL)
-        .font(theme::SANS)
-        .color(theme::color::TEXT_MUTED)
-        .wrapping(text::Wrapping::WordOrGlyph)
-        .into()
+/// The window's title at the top of the parchment, like the reference's
+/// quest name: large Cinzel Bold in the heading red-brown, the ornamental
+/// divider, then the status line in body size.
+pub fn title_block<'a>(title: &str, status: Option<String>) -> Element<'a, Message> {
+    let mut c = column![
+        text(title.to_owned())
+            .size(TITLE)
+            .font(theme::HEADING)
+            .color(quest::HEADING)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        quest_draw::ornament(),
+    ]
+    .spacing(space::SM);
+    if let Some(s) = status.filter(|s| !s.trim().is_empty()) {
+        c = c.push(
+            text(s)
+                .size(size::BODY.get())
+                .font(theme::SANS)
+                .color(theme::color::TEXT)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
+    }
+    c.into()
 }
 
 /// The footer bar: `left` buttons at the start, `right` ones at the end.
