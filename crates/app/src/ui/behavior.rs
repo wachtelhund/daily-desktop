@@ -12,8 +12,9 @@
 use super::widgets::{faint, label, mono, muted};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, NaiveTime, Timelike, Utc};
-use iced::widget::{Column, Row, button, column, container, row, text, text_editor, text_input};
+use iced::widget::{Column, Row, button, column, container, row, text_editor, text_input};
 use iced::{Alignment, Element, Length, Task};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

@@ -21,9 +21,10 @@ use super::widgets::{mono, muted};
 use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, overlay, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, Local, Utc};
 use daily_core::{AgentDelivery, AgentKind, AgentResult};
-use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, text};
+use iced::widget::{Column, button, column, container, mouse_area, row, scrollable};
 use iced::{Alignment, Color, Element, Length};
 use std::time::{Duration, Instant};
 

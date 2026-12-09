@@ -9,8 +9,9 @@ use super::keys::HELP;
 use super::widgets::{keys, mono, muted};
 use super::{App, Message};
 use crate::theme::{self, color, layout, overlay, radius, size, space};
+use crate::ui::widgets::text;
 use iced::widget::text::Span;
-use iced::widget::{Column, button, column, container, rich_text, row, text, text_input};
+use iced::widget::{Column, button, column, container, rich_text, row, text_input};
 use iced::{Alignment, Color, Element, Font, Length};
 
 pub const INPUT_ID: &str = "palette-input";

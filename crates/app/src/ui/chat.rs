@@ -11,8 +11,9 @@ use super::fix::{self, Fixes, Kind, State};
 use super::widgets::{faint, keys, muted};
 use super::{App, Message};
 use crate::theme::{color, radius, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, Local};
-use iced::widget::{Column, Space, button, column, container, row, scrollable, text, text_editor};
+use iced::widget::{Column, Space, button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Background, Element, Length, Theme, keyboard};
 
 pub const INPUT_ID: &str = "act-chat-input";

@@ -12,7 +12,8 @@ use super::sources::Ref;
 use super::widgets::{faint, muted};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
-use iced::widget::{Column, Row, button, column, container, mouse_area, row, scrollable, text};
+use crate::ui::widgets::text;
+use iced::widget::{Column, Row, button, column, container, mouse_area, row, scrollable};
 use iced::{Alignment, Element, Length};
 
 /// Longest title in the input placeholder before it is ellipsized.
