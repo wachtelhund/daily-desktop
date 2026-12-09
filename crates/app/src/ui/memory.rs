@@ -237,7 +237,8 @@ fn wrap(m: Msg) -> Message {
     Message::Chat(super::chat::Msg::Memory(m))
 }
 
-fn field(_: &Theme, _: text_input::Status) -> text_input::Style {
+/// A single-line input on a card (memory rows, action fields).
+pub(super) fn field(_: &Theme, _: text_input::Status) -> text_input::Style {
     text_input::Style {
         background: Background::Color(color::BG),
         border: iced::Border {

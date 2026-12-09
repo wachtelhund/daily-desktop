@@ -7,6 +7,7 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
+mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;
@@ -1020,6 +1021,55 @@ impl App {
                 tray::title(K::Dismiss, card_title(request_id).as_deref(), None),
                 opens(request_id),
             ),
+            fix::Outgoing::ApproveMatter {
+                matter_id,
+                action_id,
+                ..
+            }
+            | fix::Outgoing::DismissMatter {
+                matter_id,
+                action_id,
+                ..
+            } => {
+                let k = if matches!(out, fix::Outgoing::ApproveMatter { .. }) {
+                    K::Approve
+                } else {
+                    K::Dismiss
+                };
+                let label = self
+                    .snap
+                    .matters
+                    .iter()
+                    .find(|m| &m.id == matter_id)
+                    .and_then(|m| m.actions.iter().find(|a| &a.action_id == action_id))
+                    .map(|a| a.label.clone());
+                (
+                    k,
+                    tray::title(k, label.as_deref(), None),
+                    tray::Opens::Inline,
+                )
+            }
+        }
+    }
+
+    /// Approve / dismiss action `ai` of matter `mi` (its card in the matter
+    /// detail or the chat panel).
+    fn matter_action(&mut self, mi: u32, ai: usize, approve: bool) {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return;
+        };
+        let Some(a) = m.actions.get(ai) else {
+            return;
+        };
+        let (id, a) = (m.id.clone(), a.clone());
+        let out = if approve {
+            self.fixes.approve_matter(mi, ai, &id, &a, Instant::now())
+        } else {
+            self.fixes.dismiss_matter(&id, &a)
+        };
+        if let Some(out) = out {
+            self.send(out);
+            self.sync_tray_cards();
         }
     }
 
@@ -1856,6 +1906,8 @@ impl App {
                     return operation::focus(memory::TEXT_ID);
                 }
             }
+            Message::Fix(fix::Msg::ApproveMatter(mi, ai)) => self.matter_action(mi, ai, true),
+            Message::Fix(fix::Msg::DismissMatter(mi, ai)) => self.matter_action(mi, ai, false),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();

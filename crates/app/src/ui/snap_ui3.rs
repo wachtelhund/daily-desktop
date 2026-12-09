@@ -638,7 +638,20 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "fix-proposal-edit",
             "Fix: editing the reply text before approving",
             with(fix_app(false, Some(0)), |a| {
-                let _ = a.update(Message::Fix(super::fix::Msg::Edit(0, 1)));
+                // The editor opens with the draft the card shows.
+                let body = match a.fixes.list.first().map(|f| &f.state) {
+                    Some(super::fix::State::Proposal { actions, .. }) => actions
+                        .get(1)
+                        .and_then(|x| x.fields.iter().find(|f| f.name == "body"))
+                        .map(|f| f.value.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let _ = a.update(Message::Fix(super::fix::Msg::Edit(
+                    super::fix::Slot::Fix(0, 1),
+                    "body".into(),
+                    body,
+                )));
             }),
         ),
         (
