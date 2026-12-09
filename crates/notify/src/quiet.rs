@@ -82,16 +82,14 @@ impl Default for QuietHours {
 }
 
 impl QuietHours {
-    /// From the stored fields. Missing times use the default window. If only
-    /// one of them is invalid, quiet hours count as off, so a half-broken
-    /// value never silences notifications at a surprising hour.
+    /// From the stored fields. A missing or invalid time falls back to its
+    /// default, exactly like `Preferences::normalize`: the window Nod enforces
+    /// is always the one Settings > Behavior shows and the agent receives.
     pub fn from_parts(enabled: bool, start: Option<&str>, end: Option<&str>) -> Self {
-        let start = start.and_then(Clock::parse);
-        let end = end.and_then(Clock::parse);
         Self {
-            enabled: enabled && start.is_some() == end.is_some(),
-            start: start.unwrap_or(DEFAULT_START),
-            end: end.unwrap_or(DEFAULT_END),
+            enabled,
+            start: start.and_then(Clock::parse).unwrap_or(DEFAULT_START),
+            end: end.and_then(Clock::parse).unwrap_or(DEFAULT_END),
         }
     }
 
@@ -203,9 +201,11 @@ mod tests {
         let q = QuietHours::from_parts(true, Some("22:30"), Some("06:15"));
         assert_eq!((q.start, q.end), (c("22:30"), c("06:15")));
         assert!(q.enabled);
-        // One broken time: off, so nothing is silenced at a surprising hour.
+        // Bug: one broken time turned quiet hours off here, while the saved
+        // preferences (normalized) showed them on with the default time.
         let q = QuietHours::from_parts(true, Some("22:30"), Some("nope"));
-        assert!(!q.enabled);
+        assert!(q.enabled);
+        assert_eq!((q.start, q.end), (c("22:30"), DEFAULT_END));
         // Both missing: the default window.
         let q = QuietHours::from_parts(true, None, None);
         assert!(q.enabled && q.start == DEFAULT_START && q.end == DEFAULT_END);

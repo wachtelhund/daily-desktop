@@ -16,6 +16,7 @@
 
 use daily_core::Result;
 use daily_core::matters::{ActivityEntry, ActivityState};
+use daily_core::preferences::Preferences;
 use daily_notify::{Backend, Clock, Entry, Notifier, Policy, QuietHours, SETTING_KEY, State};
 use daily_store::Store;
 use serde_json::{Value, json};
@@ -59,13 +60,19 @@ fn activity_from_store(store: &Store) -> Result<Feed> {
 }
 
 /// Entries + badge inputs from the activity list. Pure.
+///
+/// A row that was run again (`retried_as`) is superseded by its retry: it
+/// does not count on the badge (the retry does), so one task never counts twice.
+/// A needs-you row answered later is recorded silently: the later request
+/// announces itself.
 pub fn feed_of(list: &[ActivityEntry]) -> Feed {
     let mut f = Feed::default();
     for a in list {
-        if a.state.is_finished() && !a.seen {
+        let counts = a.retried_as.is_none();
+        if counts && a.state.is_finished() && !a.seen {
             f.unseen_finished += 1;
         }
-        if a.state == ActivityState::NeedsYou {
+        if counts && a.state == ActivityState::NeedsYou {
             f.needs_you += 1;
         }
         f.entries.push(Entry {
@@ -73,6 +80,7 @@ pub fn feed_of(list: &[ActivityEntry]) -> Feed {
             title: a.title.clone(),
             state: state_of(a.state),
             summary: a.summary.clone().or_else(|| a.delivery_error.clone()),
+            silent: a.answered_later,
         });
     }
     f
@@ -188,15 +196,20 @@ pub fn ui_stream() -> impl iced::futures::Stream<Item = UiEvent> {
 // Quiet hours
 // ---------------------------------------------------------------------------
 
-/// Quiet hours from the `preferences` object (`{"quiet_hours": {"enabled",
-/// "start", "end"}}`). Missing or malformed fields give the default (off).
-pub fn quiet_hours_from(prefs: &Value) -> QuietHours {
-    let q = &prefs["quiet_hours"];
-    QuietHours::from_parts(
-        q["enabled"].as_bool().unwrap_or(false),
-        q["start"].as_str(),
-        q["end"].as_str(),
-    )
+/// Quiet hours from the saved preferences, normalized exactly as
+/// `crate::preferences::load` does, so the enforced window is the one
+/// Settings > Behavior shows and the agent receives.
+pub fn quiet_hours_of(p: &Preferences) -> QuietHours {
+    let q = &p.quiet_hours;
+    QuietHours::from_parts(q.enabled, Some(&q.start), Some(&q.end))
+}
+
+/// [`quiet_hours_of`] from preferences.json bytes (unreadable -> defaults, as
+/// `crate::preferences::load`).
+pub fn quiet_hours_from_json(bytes: &[u8]) -> QuietHours {
+    let mut p: Preferences = serde_json::from_slice(bytes).unwrap_or_default();
+    p.normalize();
+    quiet_hours_of(&p)
 }
 
 /// The local time of day on this Mac.
@@ -204,21 +217,6 @@ pub fn local_clock() -> Clock {
     use chrono::Timelike;
     let t = chrono::Local::now().time();
     Clock::from_minutes(t.hour() * 60 + t.minute())
-}
-
-/// `<NOD_HOME or ~/.nod>/preferences.json`.
-///
-/// Stub reader until daily-link's preferences API lands: it owns that file
-/// (format, 0600, atomic writes). Swap [`QuietSource::load`] for its loader.
-#[cfg(not(test))]
-fn preferences_path() -> PathBuf {
-    crate::agent::dir().join("preferences.json")
-}
-
-/// Tests never read the real ~/.nod.
-#[cfg(test)]
-fn preferences_path() -> PathBuf {
-    std::env::temp_dir().join("nod-test-absent/preferences.json")
 }
 
 /// Quiet hours, re-read only when preferences.json changes (one `stat` per look).
@@ -230,7 +228,8 @@ pub struct QuietSource {
 
 impl Default for QuietSource {
     fn default() -> Self {
-        Self::at(preferences_path())
+        // The file daily-link's preferences store owns (tests: a temp file).
+        Self::at(crate::preferences::path())
     }
 }
 
@@ -260,11 +259,7 @@ impl QuietSource {
     }
 
     fn load(path: &std::path::Path) -> QuietHours {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .map(|v| quiet_hours_from(v.get("preferences").unwrap_or(&v)))
-            .unwrap_or_default()
+        quiet_hours_from_json(&std::fs::read(path).unwrap_or_default())
     }
 }
 
@@ -373,6 +368,7 @@ mod tests {
                 title: "Adding note to Example Site".into(),
                 state: State::parse(state),
                 summary: None,
+                silent: false,
             }],
             unseen_finished: unseen,
             needs_you: needs,
@@ -490,23 +486,31 @@ mod tests {
     }
 
     #[test]
-    fn quiet_hours_from_preferences() {
-        let p = json!({"version": 1, "quiet_hours": {"enabled": true, "start": "22:00", "end": "07:00"}});
-        let q = quiet_hours_from(&p);
-        assert!(q.enabled);
-        assert!(q.is_quiet(Clock::parse("23:30").unwrap()));
-        assert!(q.is_quiet(Clock::parse("06:00").unwrap()));
-        assert!(!q.is_quiet(Clock::parse("07:00").unwrap()));
-        assert!(!q.is_quiet(Clock::parse("12:00").unwrap()));
-        // Missing, off or malformed: never quiet.
-        for p in [
-            json!({}),
-            json!({"quiet_hours": {"enabled": false, "start": "22:00", "end": "07:00"}}),
-            json!({"quiet_hours": {"enabled": "yes"}}),
-            json!({"quiet_hours": {"enabled": true, "start": "25:00", "end": "07:00"}}),
+    fn quiet_hours_match_the_saved_preferences() {
+        let c = |t: &str| Clock::parse(t).unwrap();
+        let q = quiet_hours_from_json(
+            br#"{"version":1,"quiet_hours":{"enabled":true,"start":"22:00","end":"07:00"}}"#,
+        );
+        assert!(q.is_quiet(c("23:30")) && q.is_quiet(c("06:00")));
+        assert!(!q.is_quiet(c("07:00")) && !q.is_quiet(c("12:00")));
+        // Bug: an invalid time turned quiet hours off for the notifier while
+        // the preferences store normalized it to the default (on, 22:00-07:00).
+        let raw = br#"{"quiet_hours":{"enabled":true,"start":"25:99","end":"07:00"}}"#;
+        let q = quiet_hours_from_json(raw);
+        let mut p: Preferences = serde_json::from_slice(raw).unwrap();
+        p.normalize();
+        assert!(q.enabled && p.quiet_hours.enabled);
+        assert_eq!(q.start.to_string(), p.quiet_hours.start);
+        assert_eq!(q.end.to_string(), p.quiet_hours.end);
+        assert!(q.is_quiet(c("23:30")));
+        // Missing, off or unreadable: never quiet.
+        for raw in [
+            &b"{}"[..],
+            br#"{"quiet_hours":{"enabled":false,"start":"22:00","end":"07:00"}}"#,
+            b"not json",
+            b"",
         ] {
-            let q = quiet_hours_from(&p);
-            assert!(!q.is_quiet(Clock::parse("23:30").unwrap()), "{p}");
+            assert!(!quiet_hours_from_json(raw).is_quiet(c("23:30")));
         }
     }
 
@@ -517,10 +521,9 @@ mod tests {
         let path = dir.join("preferences.json");
         let mut src = QuietSource::at(path.clone());
         assert!(!src.current().enabled, "no file: off");
-        // The wire shape (`{"preferences": {...}}`) and the bare object both work.
         std::fs::write(
             &path,
-            r#"{"preferences":{"version":1,"quiet_hours":{"enabled":true,"start":"21:00","end":"06:30"}}}"#,
+            r#"{"version":1,"quiet_hours":{"enabled":true,"start":"21:00","end":"06:30"}}"#,
         )
         .unwrap();
         let q = src.current();
@@ -531,6 +534,26 @@ mod tests {
         assert!(!src.current().enabled, "unreadable: off");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!src.current().enabled);
+    }
+
+    #[test]
+    fn retried_rows_do_not_count_twice_and_answered_later_is_silent() {
+        // Bug: a failed (or expired needs-you) row that was run again kept
+        // counting on the badge beside its retry.
+        let mut old = act("a", ActivityState::Failed, false);
+        old.retried_as = Some("b".into());
+        let retry = act("b", ActivityState::Done, false);
+        let mut stale = act("c", ActivityState::NeedsYou, false);
+        stale.retried_as = Some("d".into());
+        let f = feed_of(&[old, retry, stale]);
+        assert_eq!((f.unseen_finished, f.needs_you), (1, 0));
+        // Bug: a needs-you row answered by a later request flipped to done and
+        // got its own "Done:" banner beside the later request's banner.
+        let mut answered = act("e", ActivityState::Done, true);
+        answered.answered_later = true;
+        let f = feed_of(&[answered]);
+        assert!(f.entries[0].silent);
+        assert!(!feed_of(&[act("f", ActivityState::Done, false)]).entries[0].silent);
     }
 
     #[test]
