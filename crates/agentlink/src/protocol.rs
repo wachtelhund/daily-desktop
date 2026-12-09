@@ -71,6 +71,11 @@ pub enum Request {
     IngestItems { batch: Value },
     /// Agent webhook config, secret presence and outbox counts (never the URL or secret).
     AgentStatus,
+    /// "Copy connection link": a new one-time pairing link (Nod >= 0.7.0). For the app's own UI
+    /// and `nod agent link`; not an MCP tool.
+    PairStart,
+    /// Pairing state: none, waiting, connected or expired (Nod >= 0.7.0).
+    PairStatus,
 }
 
 fn yes() -> bool {
@@ -100,6 +105,12 @@ pub struct Method {
     pub description: &'static str,
     /// JSON schema of the params object.
     pub params_schema: fn() -> Value,
+}
+
+/// Methods an agent may use (MCP tools, SETUP.md). Pairing is the user's own act: the link is
+/// made in Nod's UI (or `nod agent link`), never through an agent's tools.
+pub fn agent_facing(m: &Method) -> bool {
+    !m.name.starts_with("pair.")
 }
 
 fn no_params() -> Value {
@@ -386,6 +397,22 @@ pub const METHODS: &[Method] = &[
         params_schema: no_params,
     },
     Method {
+        name: "pair.start",
+        cmd: "pair_start",
+        fixed: None,
+        wrap: None,
+        description: "Make a new one-time connection link (valid 15 minutes; the old one stops working). Returns {link, expires_at}. For the user's own UI, not for agents.",
+        params_schema: no_params,
+    },
+    Method {
+        name: "pair.status",
+        cmd: "pair_status",
+        fixed: None,
+        wrap: None,
+        description: "Connection link state: none, waiting (expires_at), connected (agent_name, host) or expired (burned).",
+        params_schema: no_params,
+    },
+    Method {
         name: "update.status",
         cmd: "update",
         wrap: None,
@@ -511,6 +538,8 @@ impl Request {
             Request::IngestSources { .. } => "ingest.sources",
             Request::IngestItems { .. } => "ingest.items",
             Request::AgentStatus => "agent.status",
+            Request::PairStart => "pair.start",
+            Request::PairStatus => "pair.status",
         }
     }
 }
@@ -653,6 +682,8 @@ mod tests {
             (json!({"schema": "v1"}), "ingest.sources"),
             (json!({"schema": "v1"}), "ingest.items"),
             (json!({}), "agent.status"),
+            (json!({}), "pair.start"),
+            (json!({}), "pair.status"),
             (json!({}), "update.status"),
             (json!({}), "update.check"),
             (json!({}), "update.install"),

@@ -1,5 +1,10 @@
 # Connect a Grok Bot agent to Nod
 
+**The easy way (Nod >= 0.7.0):** in Nod, press **Copy connection link** (onboarding or
+Settings > Agent) and paste the link to your bot. The bot reads `docs/agent-setup.md`, pairs
+itself with `nod agent pair`, stores the secret and sets up the routines below. The link is
+valid for 15 minutes and works once. The steps below are the manual way.
+
 This sets up a Grok Bot as your Nod agent. You need Nod on your Mac (see `docs/INSTALL.md`)
 and a Grok Bot workspace where you can add connectors, a machine and routines. Wherever you
 see `{{AGENT_NAME}}` (your bot's name) or `{{USER_EMAIL}}` (your mail address), fill in your

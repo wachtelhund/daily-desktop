@@ -27,6 +27,9 @@
 # outside the repo> signs the zip. Build with DAILY_UPDATE_PUBKEY=<base64
 # public key> so the app requires the signature.
 #
+# Release notes: docs/release-notes/<version>.md, if present, becomes the
+# GitHub release body (--notes-file); otherwise the body is "Nod <version>".
+#
 # Publishing is the operator's step: this prints the `gh release create`
 # command and runs nothing against GitHub.
 set -euo pipefail
@@ -151,8 +154,15 @@ for a in "${assets[@]}"; do
 done
 for z in "${zips[@]}" "Nod-$version.dmg"; do echo "SHA256 $z: $(cut -d' ' -f1 "$dist/$z.sha256")"; done
 echo
+notes_file="docs/release-notes/$version.md"
 echo "Publish (operator):"
-printf '  gh release create v%s --repo %s --title "Nod v%s" --notes "Nod v%s"' \
-  "$version" "$repo" "$version" "$version"
+if [ -f "$notes_file" ]; then
+  printf '  gh release create v%s --repo %s --title "Nod v%s" --notes-file %q' \
+    "$version" "$repo" "$version" "$notes_file"
+else
+  echo "release.sh: no $notes_file: the release body will be just the version" >&2
+  printf '  gh release create v%s --repo %s --title "Nod v%s" --notes "Nod v%s"' \
+    "$version" "$repo" "$version" "$version"
+fi
 for a in "${assets[@]}"; do printf ' %q' "$a"; done
 echo

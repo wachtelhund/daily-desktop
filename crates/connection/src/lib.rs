@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub mod keychain;
+pub mod pair;
 pub mod transport;
 
 pub use keychain::{KeychainError, MemoryStore, SecretStore, SecretValue, SecurityCli};
@@ -188,31 +189,36 @@ pub fn load(dir: &Path) -> Result<Option<Connection>> {
     Connection::from_stored(s).map(Some)
 }
 
-fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 
-/// Write `agent.json` (0600) atomically: a private temp file, then rename.
-pub fn save(dir: &Path, c: &Connection) -> Result<()> {
+/// Write `dir/name` (0600, dir 0700) atomically: a private temp file, then rename.
+pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    c.check()?;
     private_dir(dir)?;
-    let tmp = dir.join(format!(".{AGENT_JSON}.tmp-{}", std::process::id()));
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
-    f.write_all(&serde_json::to_vec_pretty(&c.to_stored())?)?;
+    f.write_all(bytes)?;
     f.write_all(b"\n")?;
     f.sync_all()?;
-    std::fs::rename(&tmp, config_path(dir))?;
+    std::fs::rename(&tmp, dir.join(name))?;
     Ok(())
+}
+
+/// Write `agent.json` (0600) atomically.
+pub fn save(dir: &Path, c: &Connection) -> Result<()> {
+    c.check()?;
+    write_private(dir, AGENT_JSON, &serde_json::to_vec_pretty(&c.to_stored())?)
 }
 
 /// 32 random bytes as 64 hex characters (the 0.5.x format), for "Generate HMAC secret".
