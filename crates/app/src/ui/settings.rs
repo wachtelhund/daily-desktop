@@ -122,7 +122,7 @@ fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
         col = col.push(
             container(super::widgets::fit_owned(
                 e.to_owned(),
-                size::SMALL,
+                size::SMALL.get(),
                 color::URGENT.get(),
             ))
             .padding(iced::Padding::ZERO.left(icons::SIZE + space::LG)),

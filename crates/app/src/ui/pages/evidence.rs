@@ -79,7 +79,7 @@ pub fn header(app: &App) -> Option<Header<'_>> {
     let back = button(
         text(format!(
             "← {}",
-            super::ellipsize(&dec(&m.title), 260.0, size::SMALL, theme::SANS.get())
+            super::ellipsize(&dec(&m.title), 260.0, size::SMALL.get(), theme::SANS.get())
         ))
         .size(size::SMALL)
         .color(color::ACCENT),
@@ -278,13 +278,13 @@ fn mail(app: &App, i: usize) -> Element<'_, Message> {
         column![
             fit(
                 &m.from_name,
-                size::BODY,
+                size::BODY.get(),
                 theme::SANS_SEMIBOLD.get(),
                 color::TEXT.get()
             ),
             fit(
                 &m.from_addr,
-                size::SMALL,
+                size::SMALL.get(),
                 theme::MONO.get(),
                 color::TEXT_MUTED.get()
             ),

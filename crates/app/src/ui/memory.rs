@@ -283,6 +283,7 @@ fn editor<'a>(ed: &'a Editing) -> Element<'a, Message> {
         },
         &ed.text,
     )
+    .font(crate::theme::SANS.get())
     .id(TEXT_ID)
     .on_input(|t| wrap(Msg::Text(t)))
     .on_submit(wrap(Msg::Save))
@@ -293,6 +294,7 @@ fn editor<'a>(ed: &'a Editing) -> Element<'a, Message> {
     if ed.kind == Kind::Fact {
         r = r.push(
             text_input("Label", &ed.key)
+                .font(crate::theme::SANS.get())
                 .on_input(|k| wrap(Msg::Key(k)))
                 .on_submit(wrap(Msg::Save))
                 .size(size::SMALL)

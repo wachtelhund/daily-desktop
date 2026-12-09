@@ -65,7 +65,7 @@ fn highlighted<'a>(s: &'a str, query: &str, base: Color, size_px: f32) -> Elemen
 }
 
 fn span_of<'a>(s: String, lit: bool, base: Color) -> Span<'a, (), Font> {
-    let sp = Span::new(s);
+    let sp = Span::new(s).font(theme::SANS.get());
     if lit {
         sp.color(color::ACCENT).font(theme::SANS_BOLD)
     } else {
@@ -82,6 +82,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .font(theme::MONO_BOLD)
                 .color(color::ACCENT),
             text_input("Search matters or type a command…", &app.query)
+                .font(crate::theme::SANS.get())
                 .id(INPUT_ID)
                 .on_input(Message::PaletteQuery)
                 .on_submit(Message::PaletteSubmit)
@@ -191,7 +192,7 @@ fn result_row<'a>(app: &'a App, e: &'a Entry, pos: usize) -> Element<'a, Message
         &e.title,
         &app.query,
         color::TEXT.get(),
-        size::BODY
+        size::BODY.get()
     )]
     .spacing(space::XXS)
     .width(Length::Fill);
@@ -200,7 +201,7 @@ fn result_row<'a>(app: &'a App, e: &'a Entry, pos: usize) -> Element<'a, Message
             &e.sub,
             &app.query,
             color::TEXT_MUTED.get(),
-            size::SMALL,
+            size::SMALL.get(),
         ));
     }
     let hint: Element<'a, Message> = if selected {
@@ -277,7 +278,12 @@ mod tests {
 
     #[test]
     fn highlight_builds_for_unicode() {
-        let _ = highlighted("Über – roadmap ✦", "road", color::TEXT.get(), size::BODY);
-        let _ = highlighted("plain", "", color::TEXT.get(), size::BODY);
+        let _ = highlighted(
+            "Über – roadmap ✦",
+            "road",
+            color::TEXT.get(),
+            size::BODY.get(),
+        );
+        let _ = highlighted("plain", "", color::TEXT.get(), size::BODY.get());
     }
 }

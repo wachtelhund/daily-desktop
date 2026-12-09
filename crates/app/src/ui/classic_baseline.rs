@@ -38,6 +38,8 @@ fn fnv(bytes: &[u8]) -> String {
 fn hashes(dir: &Path) -> Vec<(String, String)> {
     snap::screens()
         .into_iter()
+        // Screens drawn in the Quest look are not Classic's to guard.
+        .filter(|(_, _, app)| app.look == crate::theme::Kind::Classic)
         .map(|(name, _, app)| {
             let p = snap::render(&app, dir, name);
             let h = fnv(&std::fs::read(&p).expect("png"));
