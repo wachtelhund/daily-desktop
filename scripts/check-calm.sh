@@ -12,7 +12,11 @@
 #      lift, shadow or glow;
 #   5. any fn that handles a Hovered / Pressed status (or `hovered`) applies no
 #      scale / translate / Transformation and sets no shadow other than
-#      `Shadow::default()`.
+#      `Shadow::default()`;
+#   6. (v0.8.0) no `shadow:` field set to anything but `Shadow::default()`
+#      (a hover glow drawn by a custom widget's quad, e.g. under a card);
+#   7. (v0.8.0) no iced `float` in the UI: it draws in the overlay layer, above
+#      open panels; moving content uses ui/shift.rs (drawn in place).
 # And, should CSS ever appear: no box-shadow and no transform: scale/translate
 # inside a :hover or :active rule.
 #
@@ -42,6 +46,8 @@ RS
     'pub fn c(s: Status) -> T { match s { Status::Pressed => Transformation::scale(0.97), _ => id() } }'
     'pub fn d(hovered: bool) -> S { if hovered { s.shadow = glow(); } s }'
     'pub fn e() -> Color { theme::hover_glow() }'
+    'pub fn f(h: f32) -> Quad { Quad { shadow: glow_under(h), ..Quad::default() } }'
+    'pub fn g(el: E) -> E { float(el).translate(|_, _| v).into() }'
   )
   local i=0 b
   for b in "${bad[@]}"; do
@@ -98,6 +104,12 @@ if [[ -n "$rs_files" ]]; then
       }
       line ~ /hover_glow|HOVER_LIFT|CARD_LIFT|PRESS_SCALE|press_scale/ {
         print FILENAME ":" FNR ": removed hover/press effect knob"
+      }
+      line ~ /shadow[ \t]*:/ && line !~ /shadow[ \t]*:[ \t]*Shadow::default\(\)/ {
+        print FILENAME ":" FNR ": shadow set to something other than Shadow::default() (a glow)"
+      }
+      line ~ /(^|[^a-z_.])float\(|widget::float/ {
+        print FILENAME ":" FNR ": iced float draws above open panels (use ui/shift.rs)"
       }
       FILENAME ~ /ui\/press\.rs$/ {
         l = tolower(line)
