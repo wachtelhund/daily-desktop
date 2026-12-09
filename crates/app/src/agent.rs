@@ -236,7 +236,7 @@ pub struct Pending {
 // Config
 // ---------------------------------------------------------------------------
 
-/// `~/.nod` (or `DAILY_HOME`).
+/// `~/.nod` (or `NOD_HOME`, or the old `DAILY_HOME`).
 pub fn dir() -> PathBuf {
     daily_agentlink::setup_dir()
 }
@@ -272,6 +272,23 @@ pub fn secret_store() -> Box<dyn SecretStore> {
 /// Is an agent configured? (Otherwise the views show "Connect your agent".)
 pub fn configured() -> bool {
     config().is_some()
+}
+
+/// The webhook is set up and can sign: a valid `agent.json` in the Nod home (`~/.nod`, or
+/// `NOD_HOME`) and its secret in the Keychain (or a 0.5.x secret file not migrated yet). A
+/// Keychain that cannot be asked right now (locked) counts as configured: the connection exists.
+pub fn webhook_configured_in(dir: &std::path::Path, secrets: &dyn SecretStore) -> bool {
+    use daily_connection::SecretState as S;
+    daily_connection::load(dir).ok().flatten().is_some()
+        && matches!(
+            daily_connection::secret_state(dir, secrets),
+            S::Keychain | S::FileMigrationPending | S::KeychainUnavailable
+        )
+}
+
+/// [`webhook_configured_in`] for the app (Nod home + the Keychain).
+pub fn webhook_configured() -> bool {
+    webhook_configured_in(&dir(), secret_store().as_ref())
 }
 
 /// The agent's display name ("your agent" when not set).
@@ -5150,5 +5167,50 @@ mod tests {
         assert!(b.validate().is_err());
         crate::memory::set_path_for_tests(None);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// First run on a fresh install: no `~/.daily`, only the Nod home. The flag follows the
+    /// resolved home and the Keychain, never `$HOME/agent.json` or `~/.daily`.
+    #[test]
+    fn webhook_configured_uses_the_nod_home_and_keychain() {
+        use daily_connection::{AuthMode, Connection, MemoryStore, SecretStore as _};
+        let home = temp_dir();
+        let nod = home.join(".nod");
+        let keychain = MemoryStore::default();
+        assert!(!home.join(".daily").exists());
+        assert!(!webhook_configured_in(&nod, &keychain), "nothing yet");
+        let c = Connection {
+            webhook_url: "https://agent.example.invalid/hook".into(),
+            agent_name: None,
+            auth: AuthMode::Hmac,
+        };
+        daily_connection::save(&nod, &c).unwrap();
+        assert!(!webhook_configured_in(&nod, &keychain), "no secret yet");
+        keychain
+            .set(&daily_connection::generate_hmac_secret().unwrap())
+            .unwrap();
+        assert!(
+            webhook_configured_in(&nod, &keychain),
+            "agent.json + Keychain secret"
+        );
+        assert!(
+            !home.join(".daily").exists(),
+            "nothing created under ~/.daily"
+        );
+        keychain.set_unavailable(true);
+        assert!(
+            webhook_configured_in(&nod, &keychain),
+            "a locked Keychain still counts"
+        );
+        // The old place alone does not count (it is migrated at startup, not read here).
+        let other = temp_dir();
+        std::fs::create_dir_all(other.join(".daily")).unwrap();
+        daily_connection::save(&other.join(".daily"), &c).unwrap();
+        assert!(!webhook_configured_in(
+            &other.join(".nod"),
+            &MemoryStore::default()
+        ));
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(other);
     }
 }

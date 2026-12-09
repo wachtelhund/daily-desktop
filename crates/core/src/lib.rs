@@ -1080,7 +1080,7 @@ pub enum AgentDelivery {
         next_attempt: DateTime<Utc>,
         error: String,
     },
-    /// No agent configured (`~/.daily/agent.json` missing): kept until one is.
+    /// No agent configured (no `agent.json` in the Nod home): kept until one is.
     NotConfigured,
     /// The agent's result arrived.
     Answered,

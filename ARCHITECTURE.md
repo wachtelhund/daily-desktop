@@ -787,8 +787,10 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   (`example.com`).
 - Three layers: (1) a gitleaks pre-commit hook (`core.hooksPath`, never `--no-verify`); (2) `scripts/gate.sh`
   runs `gitleaks detect --redact` over the full history; (3) GitHub secret scanning with push protection.
-- Runtime data lives only in `~/Library/Application Support/Nod` (override: `DAILY_DATA_DIR`) and
-  `~/.nod/` (`SETUP.md`, `setup.json`, `daily.sock`; override: `DAILY_HOME`). Nothing is stored inside the repo.
+- Runtime data lives only in `~/Library/Application Support/Nod` (override: `NOD_DATA_DIR`, old
+  `DAILY_DATA_DIR`) and `~/.nod/` (`SETUP.md`, `setup.json`, `agent.json`, `memory.sqlite`, `nod.sock`;
+  override: `NOD_HOME`, old `DAILY_HOME`); the webhook secret is in the Keychain. The first-run "webhook
+  configured" flag is `agent::webhook_configured` (that home + the Keychain). Nothing is stored inside the repo.
 - Daily never reads `gh` or `claude` credentials; those CLIs handle their own authentication.
 
 ## Gate
