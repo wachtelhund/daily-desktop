@@ -46,7 +46,7 @@ keep their earlier value.
 | `ask` | Answer `prompt` (about `item` if given) using your research. | `done` + `summary` |
 | `fix` | Gather context for `item`, then propose 1 to 3 concrete actions. | `running`, then `done` + `proposal` |
 | `act` | Like `fix`, steered by `prompt`. On a matter, read `thread` (earlier chat) and `memory`. | `running`, then `summary` and/or `proposal` |
-| `do_it` | "Do it for me" on `matter.id` (one step if `matter.step_id`). Plan it, then propose. If the user must decide something first, ask. | `running`, then `proposal`, or `needs_you` + question in `summary` |
+| `do_it` | "Do it for me" on `matter.id`: one step if `matter.step_id`; only the steps in `params.step_ids` if present (Nod >= 0.8.0; never steps the user marked done); otherwise the whole matter. Plan it, then propose. If the user must decide something first, ask. | `running`, then `proposal`, or `needs_you` + question in `summary` |
 | `step_done` / `step_undone` | Note the tick; reflect it in the next matters push. | none |
 | `approve` | Execute **exactly** the approved action (section 4). | per-action status + result |
 | `dismiss` | Record the dismissal and the reason (section 5). Nothing external. | `done` |

@@ -56,6 +56,11 @@ the protocol document.
   >= 0.6.0; older versions take `{"type","ref","label","url"?}`). **Never copy mail bodies or
   issue text into a matter: summarize.**
 - Use stable ids (`m-<short-slug>`) so the user's ticked steps and chat history stay attached.
+- **Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
+  and the same `id`, or leave it out. Never push it as active again, and never recreate it under
+  a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
+  pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
+  `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
 - Push the whole set with `mode:"replace"`. Set `state:"done"` for finished matters; Nod fades
   them after 24 hours.
 
