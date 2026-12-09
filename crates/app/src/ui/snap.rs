@@ -141,6 +141,26 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             onboarding_app(3),
         ),
         (
+            "onboarding-link",
+            "Onboarding: one button, Copy connection link",
+            link_app(0),
+        ),
+        (
+            "link-copied",
+            "Connection link copied: valid 15 minutes, waiting, countdown",
+            link_app(1),
+        ),
+        (
+            "link-connected",
+            "Connection link used: connected agent",
+            link_app(2),
+        ),
+        (
+            "link-expired",
+            "Settings > Agent: the link expired",
+            link_app(3),
+        ),
+        (
             "act-chat-empty",
             "Act on a matter: a new chat thread",
             chat_app(0),
@@ -1034,6 +1054,36 @@ fn onboarding_app(stage: u8) -> App {
         })));
     }
     a.connect = Some(f);
+    a.modal = Some(Modal::Connect);
+    a.modal_since = a.clock.boot;
+    a
+}
+
+/// "Copy connection link": 0 onboarding, 1 copied + waiting, 2 connected
+/// (onboarding), 3 expired (Settings, no agent yet).
+fn link_app(stage: u8) -> App {
+    use super::pair::{Msg, State, Status};
+    let mut a = demo_app(demo::snapshot());
+    a.agent_missing = true;
+    let t0 = demo::now().with_timezone(&chrono::Utc);
+    if stage >= 1 {
+        a.pair.start();
+        a.pair.started(Ok(t0 + chrono::Duration::minutes(15)), t0);
+        a.pair.now = Some(t0 + chrono::Duration::seconds(48));
+    }
+    if stage == 2 {
+        let _ = a.update(Message::Pair(Msg::Status(Ok(Status::Connected {
+            name: "Atlas".into(),
+            host: Some("agent.example.invalid".into()),
+        }))));
+    }
+    if stage == 3 {
+        a.pair.state = State::Expired;
+        a.page = Page::Settings;
+        a.page_since = a.clock.boot;
+        return a;
+    }
+    a.connect = Some(super::connect::Form::new(true, None));
     a.modal = Some(Modal::Connect);
     a.modal_since = a.clock.boot;
     a
