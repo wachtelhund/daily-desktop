@@ -9,10 +9,33 @@ Nod marks a source stale after 6 hours without a push, so never skip more than a
 
 ## 0. Declare sources (Nod >= 0.6.0)
 
-Push the list of sources you deliver with `nod ingest sources <file> --json`,
-`mode:"replace"`: one entry per connector (`id`, `label`, `kind`, `icon`, `status`,
-`item_count`, `synced_at`, and `error` when a connector fails). Do this at the end of the run
-too, with the final counts and statuses. A source you stop delivering disappears from Nod.
+Nod shows only the sources you declare. Push the list with `nod ingest sources <file> --json`
+and `mode:"replace"`, one entry per connector you read. Push it again at the end of the run
+with the final counts and statuses. A source you stop listing disappears from Nod.
+
+| Field | Notes |
+|---|---|
+| `id` | Required, stable, `[a-z0-9._-]{1,40}`. Items and matter refs use it. |
+| `label` | Required, up to 40 chars. |
+| `kind` | Free text up to 40 chars. `mail` and `calendar` get Nod's richer views; anything else the generic one. |
+| `icon` | `mail`, `calendar`, `code`, `ticket`, `folder`, `doc`, `chat`, `people`, `bolt` or `dot`. |
+| `status` | `ok`, `error` or `stale`. |
+| `item_count`, `synced_at` | How many items you delivered, and when you last read the source (RFC 3339). |
+| `error` | With `status:"error"`: a short reason, up to 300 chars. Never a token or a credential URL. |
+| `url` | Optional `https://` link to the source. |
+
+<!-- check: sources -->
+```json
+{"schema":"v1","source":"agent","mode":"replace","sources":[
+  {"id":"mail","label":"Mail","kind":"mail","icon":"mail","status":"ok","item_count":54,
+   "synced_at":"2026-12-09T08:00:00Z"},
+  {"id":"calendar","label":"Calendar","kind":"calendar","icon":"calendar","status":"ok","item_count":37,
+   "synced_at":"2026-12-09T08:00:00Z"},
+  {"id":"tickets","label":"Example Tracker","kind":"tickets","icon":"ticket","status":"ok","item_count":12,
+   "synced_at":"2026-12-09T08:01:00Z","url":"https://tracker.example.invalid/org"},
+  {"id":"chat","label":"Team chat","kind":"chat","icon":"chat","status":"error","item_count":0,
+   "synced_at":"2026-12-09T06:00:00Z","error":"Connector signed out; reconnect it in the bot workspace"}]}
+```
 
 ## 1. Mail
 
@@ -41,10 +64,34 @@ too, with the final counts and statuses. A source you stop delivering disappears
 ## 3. Other sources (optional)
 
 For every other connected tool (ticket system, code host, project tool, documents, chat), push
-the items that matter for the user's matters as generic evidence: `nod ingest items <file>
---json` with the declared `source_id`, each item with `id`, `title`, optional `subtitle`,
-`url` (https), `timestamp`, a few `fields` (state, owner, due) and a short plain-text `body`.
-Use `mode:"replace"` for the full current set of that source. Use every tool **read-only**.
+the items that matter for the user's matters as generic evidence with `nod ingest items <file>
+--json`, one push per source. Use every tool **read-only**.
+
+| Field | Notes |
+|---|---|
+| `source_id` | Top level: a source id you declared. |
+| `id` | Required, up to 200 chars, unique within the source. |
+| `title` | Required, up to 300 chars. |
+| `subtitle` | Optional, up to 300 chars ("repo example-app · Open"). |
+| `url` | Optional, `https://` only. |
+| `timestamp` | When the item last changed (RFC 3339). |
+| `fields` | A few string-to-string pairs (state, owner, due): up to 20, values up to 500 chars. |
+| `body` | Optional short plain text, up to 20000 chars. Summarize; never secrets. |
+
+`mode:"replace"` sends the full current set of that source; `mode:"merge"` upserts, with
+`deleted:[ids]`.
+
+<!-- check: items -->
+```json
+{"schema":"v1","source_id":"tickets","mode":"replace","items":[
+  {"id":"T-42","title":"Meter export rounds to the wrong unit","subtitle":"Example app · In review",
+   "url":"https://tracker.example.invalid/T-42","timestamp":"2026-12-09T07:40:00Z",
+   "fields":{"State":"In review","Owner":"Example Person","Due":"2026-12-12"},
+   "body":"Readings are exported in Wh instead of kWh. Fix is open for review."},
+  {"id":"T-57","title":"Order the transformer for the depot","subtitle":"Example depot battery · Open",
+   "url":"https://tracker.example.invalid/T-57","timestamp":"2026-12-08T15:10:00Z",
+   "fields":{"State":"Open","Owner":"Alex Example"}}]}
+```
 
 (Nod < 0.6.0 has no `items` feed; there, a project tool can use the older `arc` feed with the
 base URL the user configured in Nod.)
@@ -65,8 +112,53 @@ issues and pull requests, project tools, chat):
   sent until the user presses Do it for me and then approves your proposal.
 - Use each matter's memory (decisions and facts, sent with every request, and shown with
   `nod memory show <matter_id> --json`) as ground truth.
+- `sources` are references to evidence you pushed: `{"source_id","id","label"?}`. Nod shows
+  them as small chips that open the item. Never copy mail bodies or ticket text into a matter.
+- **Matter actions** (`actions`, up to 10): concrete one-click actions on the card, in the same
+  shape as proposal actions (`id`, `label`, `kind`, `description`, `params`, `fields`,
+  `confirm_text`, `danger`). They run only when the user approves; the approve request then
+  carries `"request_id": null` and the `matter_id` (see `app-requests.md`). Leaving `actions`
+  out keeps the ones Nod has.
 - Matters that are finished get `state:"done"` once; drop them from the set on a later run.
 - Push the whole set: `nod ingest matters <file> --json` with `mode:"replace"`.
+
+<!-- check: matters -->
+```json
+{"schema":"v1","source":"agent","mode":"replace","generated_at":"2026-12-09T08:05:00Z",
+ "items":[
+  {"id":"m-depot-grid","title":"Example depot: grid connection",
+   "status":"Grid operator's connection offer is 4 days overdue","state":"waiting","priority":1,
+   "phase":"Projecting","progress":0.4,
+   "waiting_on":"Example Grid Co",
+   "next_steps":[{"id":"s1","text":"Approve the follow-up to the grid operator","done":false,"do_it":true}],
+   "do_it":{"label":"Do it for me","preview":"Send the grid operator a follow-up asking for the offer date"},
+   "due":"2026-12-15","updated_at":"2026-12-09T08:00:00Z",
+   "sources":[{"source_id":"mail","id":"msg-1001","label":"Mail: grid application"},
+              {"source_id":"tickets","id":"T-57","label":"Transformer order"}],
+   "actions":[{"id":"follow-up","label":"Send the grid operator a follow-up","kind":"mail.send",
+     "description":"Sends a short follow-up in the grid application thread, asking for the offer date.",
+     "params":{"thread_id":"thr-77"},
+     "fields":[{"name":"body","label":"Message","type":"textarea","value":"Hello, could you tell us when we can expect the connection offer?","required":true}],
+     "confirm_text":"Approve & send","danger":false,"status":"proposed"}],
+   "tags":["grid"]},
+  {"id":"m-meter-export","title":"Meter export rounding bug","status":"Fix is in review",
+   "state":"waiting","priority":2,"waiting_on":"Example Person (review)",
+   "updated_at":"2026-12-09T07:40:00Z",
+   "sources":[{"source_id":"tickets","id":"T-42","label":"T-42"}]}]}
+```
+
+After you executed an approved matter action, push its status on the matter (with `merge`, the
+matter's full fields, and only the action's `id` plus the new status):
+
+<!-- check: matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[
+  {"id":"m-depot-grid","title":"Example depot: grid connection",
+   "status":"Follow-up sent; waiting for the offer","state":"waiting","priority":1,
+   "updated_at":"2026-12-09T09:10:00Z",
+   "actions":[{"id":"follow-up","status":"sent","link":"https://mail.example.invalid/thread/77"}]}]}
+```
 
 ## 5. Memory
 
@@ -79,5 +171,6 @@ Never store secrets or mail bodies.
 - If this run answers a `sync` request: push `status:"done"` for that `request_id` (or
   `failed` with an `error`).
 - Delete all temp files and raw connector outputs.
-- Report counts only: `mail 54 (3 new), calendar 2 calendars / 37 events, projects 12,
+- Push the sources list again with the final counts and statuses.
+- Report counts only: `mail 54 (3 new), calendar 2 calendars / 37 events, tickets 12,
   matters 7 (1 new, 2 updated, 1 done), memory +2 facts`.
