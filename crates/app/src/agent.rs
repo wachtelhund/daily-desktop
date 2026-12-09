@@ -2458,6 +2458,7 @@ pub fn status_json(store: &Store) -> Result<Value> {
     for k in ["connected", "auth", "header_name", "secret_state", "secret"] {
         v[k] = conn[k].clone();
     }
+    v["pairing"] = crate::connect::pair_status().unwrap_or_default();
     Ok(v)
 }
 
