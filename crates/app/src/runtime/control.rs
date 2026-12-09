@@ -216,6 +216,11 @@ impl Control {
             }
             Request::PairStart => crate::connect::pair_start(),
             Request::PairStatus => crate::connect::pair_status(),
+            Request::DevRequest {
+                kind,
+                matter_id,
+                step_id,
+            } => crate::devtools::request(&kind, matter_id, step_id),
             Request::TestSource { .. }
             | Request::Permissions
             | Request::RequestPermission { .. } => {

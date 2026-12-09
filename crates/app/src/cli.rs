@@ -308,6 +308,18 @@ pub enum DevCmd {
     },
     /// Clear setup state (back to the first-run screen).
     Reset,
+    /// Development builds: run the background runtime (sync, agent delivery, control socket)
+    /// without a window, until killed (scripts/clean-e2e.sh).
+    Headless,
+    /// Development builds: queue a request to the agent as the UI would.
+    Request {
+        /// Only `do_it` for now.
+        kind: String,
+        #[arg(long)]
+        matter: String,
+        #[arg(long)]
+        step: Option<String>,
+    },
 }
 
 fn auth_mode(
@@ -486,6 +498,12 @@ fn direct(req: Request) -> daily_core::Result<Value> {
         }
         Request::PairStart => crate::connect::pair_start(),
         Request::PairStatus => crate::connect::pair_status(),
+        // No app: queued in the outbox; the app delivers it when it starts.
+        Request::DevRequest {
+            kind,
+            matter_id,
+            step_id,
+        } => crate::devtools::request(&kind, matter_id, step_id),
         Request::AgentStatus => {
             let mut v = crate::agent::status_json(&open_store()?)?;
             v["app_running"] = json!(false);
@@ -799,6 +817,22 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
             )?;
             out(Kind::Other, json!(res))
         }
+        Cmd::Dev {
+            action: DevCmd::Headless,
+        } => {
+            crate::devtools::headless()?;
+            out(Kind::Other, json!({ "stopped": true }))
+        }
+        Cmd::Dev {
+            action: DevCmd::Request { kind, matter, step },
+        } => out(
+            Kind::Other,
+            dispatch(Request::DevRequest {
+                kind,
+                matter_id: matter,
+                step_id: step,
+            })?,
+        ),
         Cmd::Dev {
             action: DevCmd::SeedFixtures { mail },
         } => {
