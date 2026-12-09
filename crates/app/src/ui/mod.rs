@@ -630,7 +630,7 @@ impl App {
         // drafted, and the pulse of agent requests still running on Home.
         self.clock.continuous = self.first_run.is_first_run()
             || self.fixes.animating()
-            || self.tray.animating()
+            || self.tray.animating(Instant::now())
             || matches!(self.modal, Some(Modal::Tray));
     }
 
@@ -1702,7 +1702,7 @@ impl App {
         let Some(e) = self.tray.list.get(i).cloned() else {
             return;
         };
-        if !e.dismissable() {
+        if !e.dismissable(Instant::now()) {
             return;
         }
         let card = match e.opens {

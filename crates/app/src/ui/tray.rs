@@ -22,13 +22,31 @@ use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, overlay, size, space};
 use chrono::{DateTime, Local, Utc};
-use daily_core::{AgentDelivery, AgentKind, AgentResult, ResultStatus};
+use daily_core::{AgentDelivery, AgentKind, AgentResult};
 use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Color, Element, Length};
 use std::time::{Duration, Instant};
 
 /// Finished requests stay in the tray this long.
 pub const KEEP: Duration = Duration::from_secs(24 * 3600);
+
+/// A delivered request with no news from the agent for this long reads "No answer": it stops
+/// counting as running (pill, spinner, redraws) and can be dismissed. A later answer still
+/// moves it on as usual.
+pub const NO_ANSWER: Duration = Duration::from_secs(3600);
+
+/// The tray state for a persisted activity state.
+fn from_activity(s: daily_core::matters::ActivityState) -> State {
+    use daily_core::matters::ActivityState as A;
+    match s {
+        A::Queued => State::Queued,
+        A::Sent => State::Sent,
+        A::Running => State::Running,
+        A::NeedsYou => State::NeedsYou,
+        A::Done => State::Done,
+        A::Failed => State::Failed,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
@@ -114,6 +132,9 @@ pub struct Entry {
     /// What the row opens (dd-link's activity list; `None` for rows this
     /// session recorded before the list knew them).
     pub target: Option<daily_core::matters::RowTarget>,
+    /// When the row entered its current state (rows first seen in the
+    /// persisted list: their creation time).
+    pub changed: Instant,
 }
 
 impl Entry {
@@ -126,17 +147,38 @@ impl Entry {
         }
     }
 
-    fn label(&self) -> &'static str {
+    fn label(&self, now: Instant) -> &'static str {
         if self.answered_later {
             "Answered later"
+        } else if self.no_answer(now) {
+            "No answer"
         } else {
             self.state.label()
         }
     }
 
-    /// Finished or stale: it can be dismissed.
-    pub fn dismissable(&self) -> bool {
-        !self.state.live() || self.warning.is_some()
+    /// Delivered, and nothing heard from the agent for [`NO_ANSWER`].
+    pub fn no_answer(&self, now: Instant) -> bool {
+        matches!(self.state, State::Sent | State::Running)
+            && now.saturating_duration_since(self.changed) >= NO_ANSWER
+    }
+
+    /// Counted and animated as running.
+    pub fn in_flight(&self, now: Instant) -> bool {
+        self.state.live() && !self.no_answer(now)
+    }
+
+    /// Finished, stale or unanswered: it can be dismissed.
+    pub fn dismissable(&self, now: Instant) -> bool {
+        !self.state.live() || self.warning.is_some() || self.no_answer(now)
+    }
+
+    /// Move to `s`, noting when (a repeat of the same state is no change).
+    fn set(&mut self, s: State, now: Instant) {
+        if s != self.state {
+            self.state = s;
+            self.changed = now;
+        }
     }
 }
 
@@ -240,6 +282,7 @@ impl Tray {
             has_proposal: false,
             answered_later: false,
             target: None,
+            changed: Instant::now(),
         });
     }
 
@@ -259,7 +302,6 @@ impl Tray {
     /// survives restarts and knows titles and seen marks. Rows this session
     /// already has keep what they reopen.
     pub fn load(&mut self, entries: Vec<daily_core::matters::ActivityEntry>, now: Instant) {
-        use daily_core::matters::ActivityState as A;
         let ago = |t: DateTime<Utc>| {
             (Utc::now() - t)
                 .to_std()
@@ -269,21 +311,14 @@ impl Tray {
             if self.dismissed.contains(&e.request_id) {
                 continue;
             }
-            let state = match e.state {
-                A::Queued => State::Queued,
-                A::Sent => State::Sent,
-                A::Running => State::Running,
-                A::NeedsYou => State::NeedsYou,
-                A::Done => State::Done,
-                A::Failed => State::Failed,
-            };
+            let state = from_activity(e.state);
             let summary = e
                 .summary
                 .or_else(|| e.delivery_error.as_ref().map(|x| format!("Retrying: {x}")));
             let unseen = !e.seen && (state.finished() || state == State::NeedsYou);
             match self.list.iter_mut().find(|x| x.request_id == e.request_id) {
                 Some(x) => {
-                    x.state = state;
+                    x.set(state, now);
                     if summary.is_some() {
                         x.summary = summary;
                     }
@@ -329,6 +364,7 @@ impl Tray {
                     has_proposal: e.has_proposal,
                     answered_later: e.answered_later,
                     target: row_target(e.target),
+                    changed: ago(e.created_at),
                 }),
             }
         }
@@ -409,7 +445,9 @@ impl Tray {
         if e.state.finished() || e.state == State::NeedsYou {
             return;
         }
-        e.state = match d {
+        let s = match d {
+            // A delivered sync runs until the agent reports (as the persisted list says).
+            AgentDelivery::Delivered if e.kind == AgentKind::Sync => State::Running,
             AgentDelivery::Delivered => State::Sent,
             AgentDelivery::Queued | AgentDelivery::NotConfigured => State::Queued,
             AgentDelivery::Retrying { error, .. } => {
@@ -418,6 +456,7 @@ impl Tray {
             }
             AgentDelivery::Answered => e.state,
         };
+        e.set(s, Instant::now());
     }
 
     /// The agent's result (or a later push of it).
@@ -429,19 +468,8 @@ impl Tray {
             e.matter_id = r.matter_id.clone();
         }
         e.has_proposal |= r.proposal.is_some();
-        let needs_you = r.proposal.as_ref().is_some_and(|p| {
-            p.actions
-                .iter()
-                .any(|a| a.status == daily_core::ActionStatus::Proposed)
-        });
-        let state = match r.status {
-            ResultStatus::NeedsYou => State::NeedsYou,
-            ResultStatus::Pending => State::Sent,
-            ResultStatus::Running => State::Running,
-            ResultStatus::Failed | ResultStatus::Error => State::Failed,
-            _ if needs_you => State::NeedsYou,
-            ResultStatus::Done | ResultStatus::Ok => State::Done,
-        };
+        // The persisted list's rule, so a reload never moves the row to another group.
+        let state = from_activity(crate::agent::result_state(r));
         if let Some(s) = r
             .proposal
             .as_ref()
@@ -461,7 +489,7 @@ impl Tray {
             if state.finished() {
                 e.finished = Some(Instant::now());
             }
-            e.state = state;
+            e.set(state, Instant::now());
         }
     }
 
@@ -489,8 +517,8 @@ impl Tray {
             .count()
     }
 
-    pub fn animating(&self) -> bool {
-        self.list.iter().any(|e| e.state.live())
+    pub fn animating(&self, now: Instant) -> bool {
+        self.list.iter().any(|e| e.in_flight(now))
     }
 
     /// The tray was looked at: finished entries are seen.
@@ -568,7 +596,7 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
     if a.list.is_empty() {
         return None;
     }
-    let running = a.list.iter().filter(|e| e.state.live()).count();
+    let running = a.list.iter().filter(|e| e.in_flight(app.clock.now)).count();
     let needs = a.count(State::NeedsYou);
     let failed = a
         .list
@@ -694,7 +722,7 @@ fn section<'a>(label: &'a str, n: usize, c: Color) -> Element<'a, Message> {
 fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     let now = app.clock.now;
     // Leading mark: a static dot while live, else the kind as quiet text.
-    let mark: Element<'a, Message> = if e.state.live() {
+    let mark: Element<'a, Message> = if e.in_flight(now) {
         container(
             container(iced::widget::Space::new())
                 .width(Length::Fixed(theme::layout::DOT))
@@ -719,10 +747,10 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                 .font(theme::SANS_SEMIBOLD)
                 .wrapping(text::Wrapping::WordOrGlyph),
             row![
-                text(e.label())
+                text(e.label(now))
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
-                    .color(if e.answered_later {
+                    .color(if e.answered_later || e.no_answer(now) {
                         color::TEXT_MUTED
                     } else {
                         e.state.color()
@@ -741,7 +769,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     .align_y(Alignment::Center);
     // "Dismiss" shows on the row under the pointer or the keyboard.
     let reveal = app.tray.hover == Some(i) || app.tray.focus == Some(i);
-    if reveal && e.dismissable() && app.tray.menu != Some(i) {
+    if reveal && e.dismissable(now) && app.tray.menu != Some(i) {
         head = head.push(quiet("Dismiss", Message::Tray(Msg::Dismiss(i))));
     }
     if e.unseen && e.shown() != State::Done {
@@ -756,7 +784,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     // Right-click menu.
     if app.tray.menu == Some(i) {
         let mut m = column![quiet("Open", Message::Tray(Msg::Row(i)))].spacing(space::SM);
-        if e.dismissable() {
+        if e.dismissable(now) {
             m = m.push(quiet("Dismiss", Message::Tray(Msg::Dismiss(i))));
         }
         col = col.push(
@@ -952,6 +980,7 @@ pub fn panel(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use daily_core::ResultStatus;
 
     fn result(id: &str, status: ResultStatus) -> AgentResult {
         AgentResult {
@@ -998,7 +1027,7 @@ pub(crate) mod tests {
         a.record("r1".into(), AgentKind::Ask, "Asked".into(), Opens::Inline);
         a.record("r1".into(), AgentKind::Ask, "dup".into(), Opens::Inline);
         assert_eq!(a.list.len(), 1);
-        assert!(a.animating());
+        assert!(a.animating(Instant::now()));
         a.on_delivery("r1", &AgentDelivery::Delivered);
         assert_eq!(a.list[0].state, State::Sent);
         a.on_result(&result("r1", ResultStatus::Running));
@@ -1014,6 +1043,105 @@ pub(crate) mod tests {
         assert_eq!(a.badge(), 0);
         a.prune(Instant::now() + KEEP + Duration::from_secs(1));
         assert!(a.list.is_empty());
+    }
+
+    fn with_actions(status: ResultStatus, actions: &[daily_core::ActionStatus]) -> AgentResult {
+        let mut r = result("r1", status);
+        r.proposal = Some(daily_core::Proposal {
+            summary: "Follow up".into(),
+            actions: actions
+                .iter()
+                .enumerate()
+                .map(|(i, s)| daily_core::ProposalAction {
+                    action_id: format!("a{i}"),
+                    kind: "mail.reply".into(),
+                    label: "Reply".into(),
+                    status: *s,
+                    ..Default::default()
+                })
+                .collect(),
+            proposed_at: None,
+        });
+        r
+    }
+
+    /// Bug: the live tray derived a row's state from a result differently
+    /// than the persisted activity list, so rows jumped between groups (and
+    /// the pill count changed) whenever the list was reloaded.
+    #[test]
+    fn live_results_land_where_a_reload_puts_them() {
+        use daily_core::ActionStatus as A;
+        let cases = [
+            (result("r1", ResultStatus::Pending), State::Running),
+            (
+                with_actions(ResultStatus::Running, &[A::Proposed]),
+                State::NeedsYou,
+            ),
+            (
+                with_actions(ResultStatus::Running, &[A::Sent, A::Done]),
+                State::Done,
+            ),
+            (
+                with_actions(ResultStatus::Done, &[A::Running]),
+                State::Running,
+            ),
+            (result("r1", ResultStatus::Error), State::Failed),
+        ];
+        for (r, want) in cases {
+            let mut a = Tray::default();
+            a.record("r1".into(), AgentKind::Fix, "Fix".into(), Opens::Inline);
+            a.on_delivery("r1", &AgentDelivery::Delivered);
+            a.on_result(&r);
+            assert_eq!(a.list[0].state, want, "{:?}", r.status);
+            // The persisted list says the same: a reload changes nothing.
+            let persisted = crate::agent::result_state(&r);
+            assert_eq!(from_activity(persisted), want);
+            a.load(
+                vec![activity("r1", AgentKind::Fix, persisted, None, 1)],
+                Instant::now(),
+            );
+            assert_eq!(a.list[0].state, want);
+        }
+        // A delivered sync runs until the agent reports, live and persisted.
+        let mut a = Tray::default();
+        a.record("s1".into(), AgentKind::Sync, "Sync".into(), Opens::Inline);
+        a.on_delivery("s1", &AgentDelivery::Delivered);
+        assert_eq!(a.list[0].state, State::Running);
+    }
+
+    /// Bug: a delivered request the agent never answered stayed "Sent" (or
+    /// "Running") for days: counted in the pill, kept the app redrawing every
+    /// frame, and could not be dismissed.
+    #[test]
+    fn unanswered_requests_read_no_answer_and_can_be_dismissed() {
+        let t0 = Instant::now();
+        let mut a = Tray::default();
+        a.record("r1".into(), AgentKind::Ask, "Asked".into(), Opens::Inline);
+        a.on_delivery("r1", &AgentDelivery::Delivered);
+        let e = &a.list[0];
+        let soon = t0 + NO_ANSWER - Duration::from_secs(60);
+        assert!(e.in_flight(soon) && !e.dismissable(soon) && a.animating(soon));
+        assert_eq!(e.label(soon), "Sent");
+        let late = t0 + NO_ANSWER + Duration::from_secs(1);
+        assert!(e.no_answer(late) && !e.in_flight(late) && e.dismissable(late));
+        assert!(!a.animating(late));
+        assert_eq!(e.label(late), "No answer");
+        // An answer after all moves it on as usual.
+        a.on_result(&result("r1", ResultStatus::Running));
+        assert!(a.list[0].in_flight(t0 + Duration::from_secs(5)));
+        assert_eq!(a.list[0].label(Instant::now()), "Running");
+        // Hours in the outbox (no agent connected) do not count: the clock
+        // starts at delivery.
+        let mut b = Tray::default();
+        b.record("q1".into(), AgentKind::Ask, "Asked".into(), Opens::Inline);
+        b.list[0].changed = t0.checked_sub(3 * NO_ANSWER).unwrap_or(t0);
+        b.list[0].since = b.list[0].changed;
+        b.on_delivery("q1", &AgentDelivery::Delivered);
+        assert!(b.list[0].in_flight(Instant::now()));
+        // Queued rows (delivery retrying) are never "No answer".
+        let mut c = Tray::default();
+        c.record("q2".into(), AgentKind::Ask, "Asked".into(), Opens::Inline);
+        assert!(c.list[0].in_flight(t0 + 3 * NO_ANSWER));
     }
 
     /// An activity row as dd-link's list gives it (fabricated ids).
@@ -1077,7 +1205,7 @@ pub(crate) mod tests {
         );
         let e = t.list.iter().find(|e| e.request_id == "act-1").unwrap();
         assert_eq!(e.shown(), State::Done);
-        assert_eq!(e.label(), "Answered later");
+        assert_eq!(e.label(Instant::now()), "Answered later");
         assert_eq!(t.count(State::NeedsYou), 1);
         assert_eq!(t.badge(), 1);
         let order: Vec<&str> = t
@@ -1113,7 +1241,7 @@ pub(crate) mod tests {
         t.load(list(), Instant::now());
         assert_eq!(t.badge(), 1);
         let n = t.list.iter().position(|e| e.request_id == "n").unwrap();
-        assert!(t.list[n].dismissable());
+        assert!(t.list[n].dismissable(Instant::now()));
         t.dismiss(n);
         assert_eq!(t.badge(), 0);
         // The next reload (the store still lists it) keeps it hidden.
