@@ -1022,6 +1022,9 @@ struct MatterV1 {
     /// Agent-defined actions, upserted by id over the stored ones (absent = keep them).
     #[serde(default)]
     actions: Option<Vec<Value>>,
+    /// v0.8.0: reopen a matter the user closed (else Nod keeps it closed).
+    #[serde(default)]
+    reopen: bool,
 }
 
 /// A validated matters payload.
@@ -1036,6 +1039,17 @@ pub struct MattersBatch {
     /// Matter id -> action updates (`items[].actions`), merged over the stored actions by id
     /// (the matters in `items` carry `actions: []`).
     pub actions: std::collections::BTreeMap<String, Vec<ActionUpdate>>,
+    /// Matter ids pushed with `"reopen": true` (v0.8.0; see [`reopens`]).
+    pub reopen: std::collections::BTreeSet<String>,
+}
+
+/// Prefix of a matter status that reopens a matter the user closed.
+pub const REOPENED_PREFIX: &str = "Reopened:";
+
+/// Does this pushed matter reopen one the user closed? Only `"reopen": true` or a status
+/// starting with "Reopened:" (v0.8.0 "closed stays closed").
+pub fn reopens(b: &MattersBatch, m: &Matter) -> bool {
+    b.reopen.contains(&m.id) || m.status.trim_start().starts_with(REOPENED_PREFIX)
 }
 
 /// One-line text: entities decoded, whitespace collapsed; error when longer than `max` chars
@@ -1104,6 +1118,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
     let mut items = Vec::with_capacity(env.items.len().min(MAX_MATTERS));
     let mut warnings = Vec::new();
     let mut actions = std::collections::BTreeMap::new();
+    let mut reopen = std::collections::BTreeSet::new();
     for (i, raw) in env.items.into_iter().enumerate().take(MAX_MATTERS) {
         let m: MatterV1 = match serde_json::from_value(raw) {
             Ok(m) => m,
@@ -1219,6 +1234,9 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
                 parse_actions(&p("actions"), raw, &mut warnings),
             );
         }
+        if m.reopen {
+            reopen.insert(m.id.clone());
+        }
         items.push(Matter {
             actions: Vec::new(),
             title,
@@ -1250,6 +1268,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
         deleted,
         warnings,
         actions,
+        reopen,
     })
 }
 
@@ -1526,6 +1545,17 @@ pub struct AgentUpdate {
 pub struct AgentBatch {
     pub items: Vec<AgentUpdate>,
     pub warnings: Vec<String>,
+    /// Answers to connection tests (`kind: "ping"`): no tray row, no notification; they only
+    /// count as "last answered".
+    pub pings: Vec<PingAnswer>,
+}
+
+/// The agent answered a `ping`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PingAnswer {
+    pub request_id: String,
+    pub status: ResultStatus,
+    pub error: Option<String>,
 }
 
 fn check_link(e: &mut Errs, path: &str, link: &Option<String>) {
@@ -1614,7 +1644,35 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     }
     let mut ids = HashSet::new();
     let mut items = Vec::new();
+    let mut pings = Vec::new();
     for (i, raw) in env.items.into_iter().enumerate() {
+        if raw.get("kind").and_then(Value::as_str) == Some("ping") {
+            let p = |f: &str| format!("items[{i}].{f}");
+            let id = raw
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            check_id(&mut e, &p("request_id"), id, &mut ids);
+            match raw
+                .get("status")
+                .cloned()
+                .map(serde_json::from_value::<ResultStatus>)
+            {
+                Some(Ok(status)) => pings.push(PingAnswer {
+                    request_id: id.to_owned(),
+                    status,
+                    error: short(
+                        raw.get("error").and_then(Value::as_str).map(str::to_owned),
+                        MAX_TEXT_CHARS,
+                    ),
+                }),
+                _ => e.push(
+                    p("status"),
+                    "a ping answer needs status \"ok\" (or done/failed)",
+                ),
+            }
+            continue;
+        }
         let mut item_warnings = Vec::new();
         let raw_actions: Vec<Value> = raw
             .pointer("/proposal/actions")
@@ -1698,6 +1756,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     Ok(AgentBatch {
         items,
         warnings: Vec::new(),
+        pings,
     })
 }
 

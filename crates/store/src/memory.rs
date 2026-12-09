@@ -109,8 +109,20 @@ impl MemoryDb {
         let conn = Connection::open(path).map_err(st)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(st)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(st)?;
+        // Switching a fresh file to WAL ignores the busy timeout when another opener holds
+        // it: retry briefly (app + CLI may open a new file at the same moment).
+        let mut tries = 0;
+        while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
+            let busy = matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            );
+            tries += 1;
+            if !busy || tries >= 250 {
+                return Err(st(e));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let mut db = Self { conn };
         db.migrate()?;
         for suffix in ["", "-wal", "-shm"] {
@@ -122,18 +134,23 @@ impl MemoryDb {
         Ok(db)
     }
 
+    /// Bring the schema up to date. The version is read inside a write-locked (IMMEDIATE)
+    /// transaction: two processes (app + `nod` CLI) opening a fresh file at once must not
+    /// both run the same migration ("table turns already exists").
     fn migrate(&mut self) -> Result<()> {
-        let v: i64 = self
+        let tx = self
             .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(st)?;
+        let v: i64 = tx
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(st)?;
         for (i, m) in MIGRATIONS.iter().enumerate().skip(v.max(0) as usize) {
-            let tx = self.conn.transaction().map_err(st)?;
             tx.execute_batch(m).map_err(st)?;
             tx.pragma_update(None, "user_version", (i + 1) as i64)
                 .map_err(st)?;
-            tx.commit().map_err(st)?;
         }
+        tx.commit().map_err(st)?;
         Ok(())
     }
 
@@ -495,5 +512,31 @@ impl MemoryDb {
             self.bump()?;
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod race_tests {
+    use super::*;
+
+    /// Two openers of a fresh file at once (app + CLI) both succeed.
+    #[test]
+    fn concurrent_first_open_migrates_once() {
+        for round in 0..20 {
+            let dir = std::env::temp_dir()
+                .join(format!("nod-memory-race-{}-{round}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let path = dir.join("memory.sqlite");
+            let hs: Vec<_> = (0..4)
+                .map(|_| {
+                    let p = path.clone();
+                    std::thread::spawn(move || MemoryDb::open(&p).map(|_| ()))
+                })
+                .collect();
+            for h in hs {
+                h.join().unwrap().unwrap();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

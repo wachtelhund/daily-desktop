@@ -375,6 +375,9 @@ pub struct RequestBody {
     /// newest last); omitted when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_dismissed: Option<Vec<PreviousDismissed>>,
+    /// Settings > Behavior (v0.8.0), on every request Nod sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferences: Option<daily_core::preferences::Preferences>,
     /// do_it: `{"step_ids": [...]}`; omitted when there are no steps to name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<RequestParams>,
@@ -404,6 +407,7 @@ impl RequestBody {
             thread: None,
             memory: None,
             previous_dismissed: None,
+            preferences: None,
             params: None,
         }
     }

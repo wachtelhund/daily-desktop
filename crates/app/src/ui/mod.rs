@@ -1224,7 +1224,10 @@ impl App {
         let now = Instant::now();
         let gate = self.sync_gate(now);
         let running = gate == sync_now::Gate::Running;
-        if self.sync_now.was_running && !running && gate != sync_now::Gate::Failed {
+        if self.sync_now.was_running
+            && !running
+            && !matches!(gate, sync_now::Gate::Failed | sync_now::Gate::TimedOut)
+        {
             self.sync_now.finished = Some(now);
             self.clock.keep_until(now + motion::dur::DONE_HOLD);
         }
@@ -2062,27 +2065,16 @@ impl App {
         }
     }
 
-    /// "Sync now" gate: running while a source syncs or its tray row is
-    /// live; then a cooldown from the last start.
+    /// "Sync now" gate: running from the press until the agent's result for
+    /// that request id (or [`sync_now::TIMEOUT`]); then a cooldown. Only the
+    /// in-flight request decides: source status (background syncs) does not.
     fn sync_gate(&self, now: Instant) -> sync_now::Gate {
-        let syncing = self
-            .snap
-            .sources
-            .iter()
-            .any(|s| s.state == daily_core::SourceState::Syncing);
         let row = self
             .sync_now
             .request_id
             .as_deref()
             .and_then(|id| self.tray.list.iter().find(|e| e.request_id == id));
-        // Running from the press until a done/failed result for it.
-        if row.is_some_and(|e| e.state.live()) || syncing {
-            return sync_now::Gate::Running;
-        }
-        if row.is_some_and(|e| e.state == tray::State::Failed) {
-            return sync_now::Gate::Failed;
-        }
-        self.sync_now.gate(now, false)
+        self.sync_now.gate(now, row.map(|e| e.state))
     }
 
     /// Sync every source now (and, through dd-link, ask the agent for
@@ -2098,8 +2090,8 @@ impl App {
                 self.notice = Some("Synced moments ago; try again shortly");
                 return Task::none();
             }
-            // A failed sync can be retried at once.
-            sync_now::Gate::Ready | sync_now::Gate::Failed => {}
+            // A failed or unanswered sync can be retried at once.
+            sync_now::Gate::Ready | sync_now::Gate::Failed | sync_now::Gate::TimedOut => {}
         }
         if !self.agent_live {
             // Demo/tests: a local row stands in for dd-link's request.
@@ -3675,6 +3667,75 @@ mod tests {
         ));
         a.sync_now.started = Some(Instant::now() - sync_now::COOLDOWN);
         assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Ready);
+    }
+
+    /// v0.8.0 (0.7.0 bug): background source syncs flip `SourceState::Syncing` on and
+    /// off; the button used to follow them ("Sync now" <-> "Syncing…" in a loop). Now only
+    /// the pressed request decides, and nothing is sent without a press.
+    #[test]
+    fn sync_button_ignores_background_syncs_and_sends_once_per_press() {
+        use daily_core::SourceState;
+        let mut a = app();
+        assert!(!a.snap.sources.is_empty());
+        let flip = |a: &mut App, on: bool| {
+            for s in &mut a.snap.sources {
+                s.state = if on {
+                    SourceState::Syncing
+                } else {
+                    SourceState::Ok
+                };
+            }
+            let _ = a.update(Message::Tick);
+        };
+        let syncs = |a: &App| {
+            a.tray
+                .list
+                .iter()
+                .filter(|e| e.kind == daily_core::AgentKind::Sync)
+                .count()
+        };
+        // No press: background syncs never show "Syncing…" and never send a request.
+        for i in 0..50 {
+            flip(&mut a, i % 2 == 0);
+            assert_eq!(
+                a.sync_gate(Instant::now()),
+                sync_now::Gate::Ready,
+                "tick {i}"
+            );
+        }
+        assert_eq!(syncs(&a), 0);
+        // One press (double-clicked): one request, steady "Syncing…" across many polls.
+        let _ = a.update(Message::SyncNow);
+        let _ = a.update(Message::SyncNow);
+        assert_eq!(syncs(&a), 1);
+        for i in 0..50 {
+            flip(&mut a, i % 2 == 0);
+            assert_eq!(
+                a.sync_gate(Instant::now()),
+                sync_now::Gate::Running,
+                "tick {i}"
+            );
+        }
+        // The result for that request ends it.
+        let id = a.sync_now.request_id.clone().unwrap();
+        a.tray.set_state(&id, tray::State::Done);
+        flip(&mut a, true);
+        assert!(matches!(
+            a.sync_gate(Instant::now()),
+            sync_now::Gate::Cooling(_)
+        ));
+        // Unanswered: "No answer · Retry" after the timeout, and a retry sends a new one.
+        let _ = a.update(Message::SyncNow);
+        assert_eq!(syncs(&a), 1, "cooling down: the press is ignored");
+        a.sync_now.started = Some(Instant::now() - sync_now::COOLDOWN);
+        let _ = a.update(Message::SyncNow);
+        assert_eq!(syncs(&a), 2);
+        a.sync_now.started = Some(Instant::now() - sync_now::TIMEOUT);
+        flip(&mut a, false);
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::TimedOut);
+        let _ = a.update(Message::SyncNow);
+        assert_eq!(syncs(&a), 3);
+        assert_eq!(a.sync_gate(Instant::now()), sync_now::Gate::Running);
     }
 
     #[test]

@@ -187,7 +187,7 @@ export function verify(secret: string, header: string, rawBody: Buffer, toleranc
 
 An optional ping result (Nod >= 0.8.0):
 
-<!-- check: pending-agent -->
+<!-- check: agent -->
 ```json
 {"schema":"v1","source":"agent","items":[{"request_id":"r-ping-1","kind":"ping","status":"ok"}]}
 ```
@@ -653,7 +653,7 @@ Lists hold at most 100 entries of at most 200 chars each. Defaults: empty instru
   so the user sees what happened. When in doubt, propose. Sync runs never act on their own.
 - Nod itself never approves anything automatically.
 
-<!-- check: pending-request -->
+<!-- check: request -->
 ```json
 {"schema":"v1","request_id":"4f5a6b7c-8d9e-4a0b-9c1d-2e3f4a5b6c7d","kind":"do_it","title":"Do it for me: Example depot grid connection",
  "matter":{"id":"m-depot-grid"},
