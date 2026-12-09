@@ -451,7 +451,7 @@ a `status` starting with `Reopened:` reopens it.
 
 The same reopen with the explicit field:
 
-<!-- check: pending-matters -->
+<!-- check: matters -->
 ```json
 {"schema":"v1","source":"agent","mode":"merge",
  "items":[
