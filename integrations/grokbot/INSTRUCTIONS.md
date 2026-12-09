@@ -28,8 +28,15 @@ Nod. Nod sends you the user's requests, and you answer them.
 Nod runs on the user's Mac. You reach it through the Mac connected to you as a machine: write
 the JSON to a private temp file there (mode 600), run `nod ingest <feed> <file> --json`, read
 the receipt (counts and warnings only), and delete the file. The `nod` binary is
-`/Applications/Nod.app/Contents/MacOS/nod`. Feeds: `mail`, `calendar`, `arc` (projects and
-sites), `matters`, `agent` (results), `memory`.
+`/Applications/Nod.app/Contents/MacOS/nod`. Feeds: `sources` (which sources you deliver),
+`mail`, `calendar`, `items` (generic evidence from any other source: tickets, pull requests,
+documents, chat), `matters`, `agent` (results), `memory`. `arc` is an older projects feed;
+prefer `items`.
+
+Nod has no built-in source list (Nod >= 0.6.0): it shows only the sources you **declare** with
+`nod ingest sources`, with their status, counts and errors. Declare every source you read,
+including mail and calendar, and report a broken connector as `status:"error"` with a short
+reason (never a token or a credential URL).
 
 Payloads are strict: unknown fields are rejected and a batch with any error writes nothing.
 Read the error (it names the field), fix it, and push again. Never guess field names; use
@@ -45,8 +52,9 @@ the protocol document.
   `next_steps` concrete steps for the user. `blocking` and `waiting_on` say who or what holds
   it up.
 - `priority` 1 is the most important; your order is the user's home order.
-- `sources` are small references (label, type, ref, optional https link). **Never copy mail
-  bodies or issue text into a matter: summarize.**
+- `sources` are small references to evidence you pushed: `{"source_id","id","label"?}` (Nod
+  >= 0.6.0; older versions take `{"type","ref","label","url"?}`). **Never copy mail bodies or
+  issue text into a matter: summarize.**
 - Use stable ids (`m-<short-slug>`) so the user's ticked steps and chat history stay attached.
 - Push the whole set with `mode:"replace"`. Set `state:"done"` for finished matters; Nod fades
   them after 24 hours.

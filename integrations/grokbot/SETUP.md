@@ -26,7 +26,9 @@ The bot reaches Nod by running `nod` on your Mac.
 3. On the Mac, make mail and calendar come from the agent:
    `nod sources enable mail --provider agent-bridge` and
    `nod sources enable calendar --provider agent-bridge`.
-4. If you use the projects feed: `nod sources configure arc --base-url https://<your project tool host>/`.
+4. Nothing to configure per source: the bot declares its sources itself (Nod >= 0.6.0), and
+   Settings > Sources shows them with status and counts. Until it has, Nod says "Your agent
+   hasn't declared any sources yet".
 5. Tell Nod your own address so it never offers a reply you already sent:
    `nod sources configure mail --me {{USER_EMAIL}}`.
 6. Run `nod setup` once: it writes `~/.nod/SETUP.md`, the protocol for your installed Nod

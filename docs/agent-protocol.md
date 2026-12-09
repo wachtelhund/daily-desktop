@@ -32,7 +32,8 @@ Contents:
 
 | Concept | What it is | Direction |
 |---|---|---|
-| **Source** | Raw evidence the agent fetched: mail, calendar events, projects. Shown only in Nod's secondary "Sources" views. | agent → Nod (`nod ingest mail\|calendar\|arc`) |
+| **Source** | A place the agent reads (mail, calendar, a ticket system, a chat). The agent **declares** its sources; Nod has no built-in list (Nod >= 0.6.0). | agent → Nod (`nod ingest sources`) |
+| **Evidence item** | One thing from a source (a mail, an event, a pull request, a ticket), shown only in Nod's secondary "Sources" views and behind matter chips. | agent → Nod (`nod ingest items`, or `mail\|calendar\|arc`) |
 | **Matter** | The agent's abstraction of something ongoing ("Depot grid connection: waiting on the grid operator"), with status, next steps and an optional "Do it for me". Matters are Nod's home screen. | agent → Nod (`nod ingest matters`) |
 | **Request** | Something the user asked for in Nod: a draft, a fix, an instruction on a matter, an approval. Every request has a `request_id`, a `kind` and a human `title`. | Nod → agent (signed webhook POST) |
 | **Result** | The agent's answer to a request: status, summary, draft, or a proposal with actions. A result can be pushed several times to move its status forward. | agent → Nod (`nod ingest agent`) |
@@ -43,9 +44,11 @@ Contents:
 Nod stores everything locally in `~/.nod/` (directory mode 700, files 600). It never acts on
 mail, calendars, repositories or project tools itself. Everything goes through the agent.
 
-GitHub pull requests and issues are read locally by Nod (with the `gh` CLI), so there is no
-GitHub ingest feed. Agents refer to them as `{"type":"pr","id":"owner/repo#12"}` or
-`{"type":"issue","id":"owner/repo#34"}`, and they may appear as matter sources.
+Any code host or ticket system (GitHub, Azure DevOps, Jira, ...) is just a declared source
+with generic evidence items (section 3.4). Nod can also read GitHub locally with the `gh` CLI:
+that is an optional "local source" (id `github`), off by default on new installs. Its pull
+requests and issues are referred to as `{"type":"pr","id":"owner/repo#12"}` or
+`{"type":"issue","id":"owner/repo#34"}`.
 
 ---
 
@@ -178,6 +181,46 @@ All feeds share these rules:
 - Nod marks a source stale after 6 hours without a push, so push at least every 1 to 2 hours
   (mail ideally every 10 to 15 minutes).
 
+### 3.0 Declare sources: `nod ingest sources` (Nod >= 0.6.0)
+
+Nod shows only the sources the agent declares: in Settings > Sources, and as matter chips.
+Declare every source you deliver, including mail and calendar, so the status and counts in Nod
+are yours.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | Required, stable, `[a-z0-9._-]{1,40}`. Items and matter refs use it. |
+| `label` | string | Required, up to 40 chars ("Azure DevOps"). |
+| `kind` | string | Free text up to 40 chars. Nod special-cases only `mail` and `calendar` (their richer views); everything else gets the generic evidence view. |
+| `icon` | string? | One of `mail`, `calendar`, `code`, `ticket`, `folder`, `doc`, `chat`, `people`, `bolt`, `dot` (unknown shows `dot`). |
+| `status` | string | `ok`, `error` or `stale`. |
+| `item_count` | int | |
+| `synced_at` | RFC 3339 | When you last read the source. |
+| `error` | string? | Up to 300 chars, with `status:"error"`. Never put tokens or URLs with credentials here. |
+| `url` | string? | `https://` link to the source itself. |
+
+`mode:"replace"` sends the full list: sources not listed disappear from Settings. `mode:"merge"`
+upserts by `id`, with `deleted:[ids]`. Pushing items (3.4) also updates the source's
+`item_count` and `synced_at`; you can still push a status yourself (for example an error).
+
+<!-- check: pending-json -->
+```json
+{"schema":"v1","source":"agent","mode":"replace","sources":[
+  {"id":"mail","label":"Mail","kind":"mail","icon":"mail","status":"ok","item_count":72,
+   "synced_at":"2026-12-09T08:00:00Z"},
+  {"id":"calendar","label":"Calendar","kind":"calendar","icon":"calendar","status":"ok","item_count":37,
+   "synced_at":"2026-12-09T08:00:00Z"},
+  {"id":"tickets","label":"Example Tracker","kind":"tickets","icon":"ticket","status":"error",
+   "item_count":0,"synced_at":"2026-12-09T07:00:00Z","error":"Access token expired",
+   "url":"https://tracker.example.invalid/org"}],
+ "deleted":[]}
+```
+
+The older feeds keep working as adapters: `nod ingest mail`, `calendar` and `arc` write into
+sources `mail`, `calendar` and `arc` (kinds `mail`, `calendar`, `projects`) and declare that
+source if it is not declared yet. An existing install keeps showing its current sources until
+the agent declares its own list; from then on the agent's declaration wins.
+
 ### 3.1 Mail: `nod ingest mail`
 
 | Field | Type | Notes |
@@ -274,7 +317,36 @@ URLs are dropped with a warning.
    "url":"https://projects.example.invalid/sites/s-7"}]}
 ```
 
-### 3.4 Matters: `nod ingest matters`
+### 3.4 Evidence items: `nod ingest items` (Nod >= 0.6.0)
+
+Generic evidence for any declared source: tickets, pull requests, documents, chat threads.
+Nod shows the title, subtitle, a fields table, the optional body and an "Open" link.
+
+| Field | Type | Notes |
+|---|---|---|
+| `source_id` | string | Top level. Required, a declared source id. |
+| `id` | string | Required, up to 200 chars, unique within the source. |
+| `title` | string | Required, up to 300 chars. |
+| `subtitle` | string? | Up to 300 chars. |
+| `url` | string? | `https://` only. |
+| `timestamp` | RFC 3339? | When the item last changed. |
+| `fields` | object? | Flat string-to-string map: up to 20 entries, values up to 500 chars. |
+| `body` | string? | Plain text, up to 20000 chars. Keep it short; never secrets. |
+
+`mode:"merge"` upserts by `id`, with `deleted:[ids]`. `mode:"replace"` replaces all items of
+that source.
+
+<!-- check: pending-json -->
+```json
+{"schema":"v1","source_id":"tickets","mode":"merge","items":[
+  {"id":"PR-123","title":"Fix meter rounding","subtitle":"repo example-app · Active",
+   "url":"https://tracker.example.invalid/pr/123","timestamp":"2026-12-09T07:40:00Z",
+   "fields":{"State":"Active","Author":"Example Person"},
+   "body":"Rounds meter readings to whole kWh before export."}],
+ "deleted":[]}
+```
+
+### 3.5 Matters: `nod ingest matters`
 
 Matters are Nod's home ("Ongoing"). Include only things where the user has something to decide
 or do, or where the agent offers "Do it for me". Put pure FYI nowhere. **Summarize: never copy
@@ -296,12 +368,27 @@ home brief or matter-level priorities.
 | `do_it` | object? | `{"label" (up to 60), "preview" (up to 1000)}`. Absent means no "Do it for me" button. |
 | `due` | time? | RFC 3339 or `YYYY-MM-DD`. |
 | `updated_at` | RFC 3339 | Required. |
-| `sources` | source[] | Up to 30: `{"type","ref","label","url"?}`. `type` is one of `mail`, `thread`, `pr`, `issue`, `arc`, `event`, `discord`, `doc`, `other`. Shown as small chips only. |
+| `sources` | ref[] | Up to 30 evidence references, shown as small chips. Nod >= 0.6.0: `{"source_id","id","label"?}`, pointing at an evidence item; the chip opens it. Legacy: `{"type","ref","label","url"?}` with `type` one of `mail`, `thread`, `pr`, `issue`, `arc`, `event`, `discord`, `doc`, `other`. |
 | `tags` | string[] | Up to 20, each up to 40 chars. |
 | `actions` | action[] | Up to 10 agent-defined actions on the card (section 6.2). Absent keeps the stored ones. |
 
 At most 200 matters. `mode:"replace"` replaces the whole set. `merge` with `deleted` also works.
 `generated_at` (RFC 3339) is optional.
+
+Legacy refs are mapped to source ids: `mail` and `thread` to `mail`, `event` to `calendar`, `pr`
+and `issue` to `github`, `arc` to `arc`; other types become a link-only chip. New agents should
+use `{"source_id","id"}` refs to items they pushed:
+
+<!-- check: pending-matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[
+  {"id":"m-meter-export","title":"Meter export rounding bug","status":"Fix is in review",
+   "state":"waiting","priority":3,"waiting_on":"Example Person (review)",
+   "updated_at":"2026-12-09T08:00:00Z",
+   "sources":[{"source_id":"tickets","id":"PR-123","label":"PR 123"},
+              {"source_id":"mail","id":"msg-1001"}]}]}
+```
 
 <!-- check: matters -->
 ```json
@@ -330,11 +417,11 @@ At most 200 matters. `mode:"replace"` replaces the whole set. `merge` with `dele
    "state":"active","priority":2,"updated_at":"2026-12-08T14:00:00Z"}]}
 ```
 
-### 3.5 Agent results: `nod ingest agent`
+### 3.6 Agent results: `nod ingest agent`
 
 See [section 5](#5-results).
 
-### 3.6 Memory: `nod ingest memory`
+### 3.7 Memory: `nod ingest memory`
 
 Bulk seeding of per-matter decisions and facts. See [section 7](#7-matter-memory-and-the-act-thread)
 for the rules. This feed uses `"schema": 1` (a number; `"1"` and `"v1"` are also accepted) and
@@ -370,14 +457,31 @@ agent pushed (mail message id, calendar event id, `owner/repo#n`, project item i
 | `draft_reply` | `mail_id`, `thread_id`?, `instruction`?, `item`? | Read the thread and write a reply **in the thread's language**. Result `draft`. Never send. |
 | `ask` | `prompt`, `item`? | Answer the question. Result `summary` (plus optional hint `actions`). |
 | `fix` | `item`, `prompt`? | Gather context and propose 1 to 3 actions (result `proposal`). Push `running` first. |
-| `act` | `item`, `prompt` | Like `fix`, steered by what the user typed. Answer with `summary` and/or `proposal`. On a matter also `thread`. |
-| `do_it` | `matter:{"id","step_id"?}`, `prompt`? | "Do it for me" on a matter or one step. Push `running`, then a `proposal` or `done` with `link`. Use `needs_you` with a question in `summary` when the user must decide. |
+| `act` | `item`, `prompt` | Like `fix`, steered by what the user typed. Answer with `summary` and/or `proposal`. On a matter also `thread` and `previous_dismissed`?. |
+| `do_it` | `matter:{"id","step_id"?}`, `prompt`?, `previous_dismissed`? | "Do it for me" on a matter or one step. Push `running`, then a `proposal` or `done` with `link`. Use `needs_you` with a question in `summary` when the user must decide. |
 | `step_done` / `step_undone` | `matter:{"id","step_id"}` | Bookkeeping: reflect it in the next matters push. No result needed. |
 | `approve` | `approve:{…}` | Execute exactly the approved action (section 6). |
-| `dismiss` | `dismiss:{…}` | Mark the proposal or action dismissed. Do nothing else. |
+| `dismiss` | `dismiss:{…}` (optional `comment`) | Mark the proposal or action dismissed. Do nothing else. Read the `comment` for why. |
 
 Requests about a matter (`act`, `ask` or `fix` on an item of type `matter`, and every `do_it`)
 also carry `matter_id` and `memory`. A matter `act` also carries `thread` (section 7).
+
+**`previous_dismissed`** (Nod >= 0.5.3, on `do_it` and matter `act`): the actions the user
+dismissed on this matter in the last 7 days, at most 20, newest last. The field is omitted when
+there are none. Each entry is `{"proposal_id","action_id","comment"?}`: `proposal_id` is the
+request that proposed the action, and `comment` is the user's optional reason. Make a **new** proposal that takes the reasons into account. Never re-propose a
+dismissed action unchanged.
+
+<!-- check: request -->
+```json
+{"schema":"v1","request_id":"1f2a3b4c-5d6e-4f7a-8b9c-0d1e2f3a4b5c","kind":"do_it","title":"Do it for me: Example depot grid connection",
+ "matter":{"id":"m-depot-grid"},
+ "matter_id":"m-depot-grid",
+ "memory":{"decisions":[],"facts":[]},
+ "previous_dismissed":[
+   {"proposal_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","action_id":"a2"},
+   {"proposal_id":"3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a","action_id":"a1","comment":"Already called them"}]}
+```
 
 <!-- check: request -->
 ```json
@@ -449,6 +553,21 @@ Push results with `nod ingest agent --json <file|->`:
 
 Results upsert by `request_id`: push again to move the status forward (`running` → `done`).
 Fields you leave out keep their earlier value. Unknown `request_id`s are ignored with a warning.
+
+**`needs_you` is resolved by later answers.** A `needs_you` result stops counting (Nod shows it
+as "Answered later") when either of these arrives:
+
+- a later result for the **same `request_id`** with another final status, or
+- a later `act`, `ask`, `do_it` or `fix` result on the **same matter** (`matter_id`) with
+  `done`, `ok` or `needs_you`.
+
+So when the user answers your question in the matter chat, you do not need to go back and close
+the old request. Nod applies this on ingest and on startup.
+
+**Nod's Activity tray** lists every request. Dismissing a finished, failed or stale row there,
+or "Clear finished", is **local bookkeeping**: it hides the row and updates the badge, and sends
+the agent nothing. The one exception is a row that still has proposed actions: dismissing it
+also sends the normal `dismiss` request for those actions (section 6.3).
 
 ---
 
@@ -555,6 +674,20 @@ A matter action's approve has `"request_id": null`:
 Dismiss carries `dismiss:{"request_id"}` for a whole proposal, `{"request_id","action_id"}` for
 one of its actions, or `{"matter_id","action_id"}` for a matter action. Mark it dismissed and do
 nothing else.
+
+The user may add a short reason (Nod >= 0.5.3): `comment`, up to 500 characters, omitted when
+empty. On a matter, Nod also adds a user turn to the matter's thread:
+`Dismissed "<action label>": <comment>` (or `Dismissed "<action label>"` without a comment).
+Dismissed actions come back in `previous_dismissed` on the next `do_it` or matter `act`
+(section 4). A dismiss never blocks the matter: the user can press Do it for me or write in the
+chat right after it.
+
+<!-- check: request -->
+```json
+{"schema":"v1","request_id":"2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d","kind":"dismiss","title":"Dismissed: Reply to Robin with the meter number",
+ "dismiss":{"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","action_id":"a1","matter_id":"m-depot-grid",
+   "comment":"Already called him"}}
+```
 
 <!-- check: request -->
 ```json
@@ -678,6 +811,8 @@ a stateless agent run can continue it:
   `request_id` (a user turn and the agent's answer share it).
 - An agent turn's text is the result's `summary` (or `error`), plus one line per proposal action:
   `[<action id> <kind>: <status>] <label>`. `do_it` runs on the matter appear as turns too.
+- A dismiss on the matter appears as a user turn `Dismissed "<action label>": <comment>`
+  (section 6.3). Treat it as the user's answer: do not propose that action again.
 - Answer like any `act`: `running` first, then `summary` and/or `proposal`. Never re-propose an
   action the thread shows as sent or done.
 
@@ -692,6 +827,7 @@ socket, or work on the local store directly when the app is closed.
 | Command | Purpose |
 |---|---|
 | `nod ingest mail\|calendar\|arc\|agent\|matters\|memory <file\|->` | Push a payload (stdin by default). Prints a receipt with counts, never content. |
+| `nod ingest sources\|items <file\|->` | Nod >= 0.6.0: declare sources, push generic evidence items. |
 | `nod status --json` | Version, setup state, each source's state and last ingest, permissions, `ready`, `next_steps`, agent connection. |
 | `nod sources [list]` | Sources with enabled flag, provider, state and counts. |
 | `nod sources enable\|disable <source>` | Turn a source on or off. Mail and calendar default to the `agent-bridge` provider (the agent pushes). |
