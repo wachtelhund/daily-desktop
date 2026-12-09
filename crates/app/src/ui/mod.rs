@@ -203,6 +203,28 @@ enum Modal {
     Connect,
 }
 
+/// Where a matter's latest "Do it for me" run is (see [`App::matter_run`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunPhase {
+    /// Sent, queued, running, or approved actions being carried out.
+    Working,
+    /// Proposed actions wait for the user.
+    NeedsYou,
+    Done,
+    Failed,
+}
+
+/// A matter's latest run, for its Ongoing card.
+#[derive(Debug, Clone)]
+pub(crate) struct MatterRun {
+    /// Its card in `App::fixes` (what "Open" shows).
+    pub fi: usize,
+    pub phase: RunPhase,
+    pub since: Instant,
+    /// The agent's summary, or the error.
+    pub detail: Option<String>,
+}
+
 /// Where an Ongoing card comes from while the cards rearrange.
 #[derive(Debug, Clone, Copy)]
 enum CardFrom {
@@ -392,6 +414,9 @@ pub enum Message {
     ActFor(FixSubject),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
     DoIt(u32, Option<u32>),
+    /// "Open" on an Ongoing card whose run is in flight: its card (index
+    /// into `App::fixes`) in the AI panel.
+    OpenRun(usize),
     /// The activity tray (pill, rows).
     Tray(tray::Msg),
 
@@ -1451,6 +1476,58 @@ impl App {
             .keep_until(Instant::now() + Duration::from_millis(600));
     }
 
+    /// The latest "Do it for me" run on matter `matter_id`, as its Ongoing
+    /// card shows it (v0.8.0): in flight, waiting on the user, or finished
+    /// (done / failed) while its Activity row is still listed.
+    pub(crate) fn matter_run(&self, matter_id: &str) -> Option<MatterRun> {
+        use daily_core::ActionStatus as S;
+        let fi = self
+            .fixes
+            .list
+            .iter()
+            .rposition(|f| f.label == "DO IT FOR ME" && f.target.id == matter_id)?;
+        let f = &self.fixes.list[fi];
+        let row = self.tray.list.iter().find(|e| e.request_id == f.request_id);
+        let phase = match &f.state {
+            fix::State::Pending => match row.map(|e| e.shown()) {
+                Some(tray::State::Failed) => RunPhase::Failed,
+                Some(tray::State::Done) => RunPhase::Done,
+                _ => RunPhase::Working,
+            },
+            fix::State::Failed { .. } => RunPhase::Failed,
+            fix::State::Dismissed => return None,
+            fix::State::Proposal { actions, .. } => {
+                let st = |s: &[S]| actions.iter().any(|a| s.contains(&a.status));
+                if st(&[S::Approved, S::Running, S::Sending]) {
+                    RunPhase::Working
+                } else if st(&[S::Proposed]) {
+                    RunPhase::NeedsYou
+                } else if st(&[S::Failed]) {
+                    RunPhase::Failed
+                } else {
+                    RunPhase::Done
+                }
+            }
+        };
+        // A finished run shows on the card while its row is listed.
+        if matches!(phase, RunPhase::Done | RunPhase::Failed) && row.is_none() {
+            return None;
+        }
+        let detail = match &f.state {
+            fix::State::Failed { error } => Some(error.clone()),
+            fix::State::Proposal { summary, .. } if !summary.trim().is_empty() => {
+                Some(summary.clone())
+            }
+            _ => row.and_then(|e| e.summary.clone()),
+        };
+        Some(MatterRun {
+            fi,
+            phase,
+            since: f.since,
+            detail,
+        })
+    }
+
     /// Card `fi` in the AI panel.
     fn open_card(&mut self, fi: usize) {
         self.close_modal();
@@ -2361,6 +2438,11 @@ impl App {
             Message::OpenLink(u) => jobs::open_url(&u),
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
+            Message::OpenRun(fi) => {
+                if fi < self.fixes.list.len() {
+                    self.open_card(fi);
+                }
+            }
             Message::Tray(m) => return self.tray_msg(m),
             Message::Fix(fix::Msg::Retry(fi)) => {
                 self.rerun_card(fi);
@@ -3123,6 +3205,66 @@ mod tests {
 
     fn push(a: &mut App, r: daily_core::AgentResult) {
         let _ = a.update(Message::Bus(Bus::Sync(SyncEvent::AgentResult(r))));
+    }
+
+    /// What the Ongoing page shows: true when `label` is on screen.
+    fn on_home(a: &App, label: &str) -> bool {
+        let mut sim = iced_test::Simulator::with_size(snap::settings(), snap::SIZE, view(a));
+        sim.find(label).is_ok()
+    }
+
+    /// v0.8.0 (B): after "Do it for me" with the panel closed, the Ongoing
+    /// card says "Open" (showing that run) and works until the run is done
+    /// or failed; then "Do it for me" is back with the outcome.
+    #[test]
+    fn ongoing_card_shows_its_run_until_done_or_failed() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let fresh = || {
+            let mut a = app();
+            a.snap.matters = vec![snap_ui3::matter()];
+            a.rebuild();
+            // Settled: the card is in place, no entrance running.
+            a.note_cards(Instant::now() - Duration::from_secs(10));
+            a.page = Page::Ongoing;
+            let _ = a.update(Message::DoIt(0, None));
+            a.close_modal();
+            a
+        };
+        let mut a = fresh();
+        let mid = a.snap.matters[0].id.clone();
+        let rid = a.fixes.list[0].request_id.clone();
+        let run = a.matter_run(&mid).expect("a run");
+        assert_eq!((run.phase, run.fi), (RunPhase::Working, 0));
+        assert!(on_home(&a, "Open"));
+        assert!(on_home(&a, "Working on it"));
+        assert!(!on_home(&a, "Do it for me"));
+        // "Open" shows that run's card.
+        let _ = a.update(Message::OpenRun(run.fi));
+        let Some(Modal::Ai(sheet)) = &a.modal else {
+            panic!("no panel")
+        };
+        assert_eq!(sheet.fix, Some(0));
+        a.close_modal();
+        // Done: the buttons are back, the card says how it went.
+        let mut r = result(&rid, K::DoIt, R::Done, None);
+        r.summary = Some("Sent the diagram to the grid operator".into());
+        push(&mut a, r);
+        assert_eq!(a.matter_run(&mid).map(|r| r.phase), Some(RunPhase::Done));
+        assert!(on_home(&a, "Do it for me"));
+        assert!(!on_home(&a, "Open"));
+        assert!(!on_home(&a, "Working on it"));
+        // Failed: the same, with the error.
+        let mut a = fresh();
+        let rid = a.fixes.list[0].request_id.clone();
+        let mut r = result(&rid, K::DoIt, R::Failed, None);
+        r.error = Some("The webhook answered HTTP 502".into());
+        push(&mut a, r);
+        let run = a.matter_run(&mid).expect("a run");
+        assert_eq!(run.phase, RunPhase::Failed);
+        assert_eq!(run.detail.as_deref(), Some("The webhook answered HTTP 502"));
+        assert!(on_home(&a, "Failed"));
+        assert!(on_home(&a, "Do it for me"));
+        assert!(!on_home(&a, "Open"));
     }
 
     /// The real case (v0.5.0 bugs): Do it for me -> 3 actions; approve two,
