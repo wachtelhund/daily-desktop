@@ -203,7 +203,7 @@ are yours.
 upserts by `id`, with `deleted:[ids]`. Pushing items (3.4) also updates the source's
 `item_count` and `synced_at`; you can still push a status yourself (for example an error).
 
-<!-- check: pending-json -->
+<!-- check: sources -->
 ```json
 {"schema":"v1","source":"agent","mode":"replace","sources":[
   {"id":"mail","label":"Mail","kind":"mail","icon":"mail","status":"ok","item_count":72,
@@ -336,7 +336,7 @@ Nod shows the title, subtitle, a fields table, the optional body and an "Open" l
 `mode:"merge"` upserts by `id`, with `deleted:[ids]`. `mode:"replace"` replaces all items of
 that source.
 
-<!-- check: pending-json -->
+<!-- check: items -->
 ```json
 {"schema":"v1","source_id":"tickets","mode":"merge","items":[
   {"id":"PR-123","title":"Fix meter rounding","subtitle":"repo example-app · Active",

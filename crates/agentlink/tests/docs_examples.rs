@@ -117,6 +117,20 @@ fn check(ex: &Example) -> Result<(), String> {
                 false => Err(format!("warnings: {:?}", b.warnings)),
             }
         }
+        "sources" => {
+            let b = ingest::sources::parse_sources(&v).map_err(err)?;
+            match b.warnings.is_empty() {
+                true => Ok(()),
+                false => Err(format!("warnings: {:?}", b.warnings)),
+            }
+        }
+        "items" => {
+            let b = ingest::sources::parse_items(&v).map_err(err)?;
+            match b.warnings.is_empty() {
+                true => Ok(()),
+                false => Err(format!("warnings: {:?}", b.warnings)),
+            }
+        }
         "agent" => agent(&v),
         "request" => request(&v),
         "pending-request" => match request(&v) {
