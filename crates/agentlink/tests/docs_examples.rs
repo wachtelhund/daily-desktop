@@ -1,4 +1,5 @@
-//! Every JSON example in `docs/agent-protocol.md` is checked against the real parsers.
+//! Every JSON example in `docs/agent-protocol.md` and the agent integration guides is checked
+//! against the real parsers.
 //!
 //! Each ```json block must be directly preceded by a marker line `<!-- check: <what> -->`:
 //! `mail`, `calendar`, `projects`, `matters`, `memory`, `agent` (results), `request` (a webhook
@@ -11,16 +12,41 @@ use daily_agentlink::webhook::{RequestBody, hmac_sha256};
 use serde_json::Value;
 
 const DOC: &str = include_str!("../../../docs/agent-protocol.md");
+/// Every agent-facing document (name, text).
+const DOCS: &[(&str, &str)] = &[
+    ("docs/agent-protocol.md", DOC),
+    (
+        "integrations/grokbot/INSTRUCTIONS.md",
+        include_str!("../../../integrations/grokbot/INSTRUCTIONS.md"),
+    ),
+    (
+        "integrations/grokbot/SETUP.md",
+        include_str!("../../../integrations/grokbot/SETUP.md"),
+    ),
+    (
+        "integrations/grokbot/routines/realtime-mail.md",
+        include_str!("../../../integrations/grokbot/routines/realtime-mail.md"),
+    ),
+    (
+        "integrations/grokbot/routines/hourly-sync.md",
+        include_str!("../../../integrations/grokbot/routines/hourly-sync.md"),
+    ),
+    (
+        "integrations/grokbot/routines/app-requests.md",
+        include_str!("../../../integrations/grokbot/routines/app-requests.md"),
+    ),
+];
 const PROJECTS_BASE: &str = "https://projects.example.invalid/";
 
 struct Example {
+    file: &'static str,
     check: String,
     line: usize,
     json: String,
 }
 
-fn examples() -> Vec<Example> {
-    let lines: Vec<&str> = DOC.lines().collect();
+fn examples(file: &'static str, text: &str) -> Vec<Example> {
+    let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -29,12 +55,15 @@ fn examples() -> Vec<Example> {
                 .checked_sub(1)
                 .and_then(|j| lines[j].trim().strip_prefix("<!-- check: "))
                 .and_then(|m| m.strip_suffix(" -->"))
-                .unwrap_or_else(|| panic!("line {}: ```json block without a check marker", i + 1));
+                .unwrap_or_else(|| {
+                    panic!("{file}:{}: ```json block without a check marker", i + 1)
+                });
             let start = i + 1;
             let end = (start..lines.len())
                 .find(|&j| lines[j].trim() == "```")
-                .unwrap_or_else(|| panic!("line {}: unclosed ```json block", i + 1));
+                .unwrap_or_else(|| panic!("{file}:{}: unclosed ```json block", i + 1));
             out.push(Example {
+                file,
                 check: marker.to_owned(),
                 line: i + 1,
                 json: lines[start..end].join("\n"),
@@ -97,14 +126,14 @@ fn check(ex: &Example) -> Result<(), String> {
 
 #[test]
 fn every_doc_example_matches_the_parser() {
-    let all = examples();
+    let all: Vec<Example> = DOCS.iter().flat_map(|(f, t)| examples(f, t)).collect();
     assert!(all.len() >= 20, "found only {} examples", all.len());
     let failures: Vec<String> = all
         .iter()
         .filter_map(|ex| {
             check(ex)
                 .err()
-                .map(|e| format!("line {} ({}): {e}", ex.line, ex.check))
+                .map(|e| format!("{}:{} ({}): {e}", ex.file, ex.line, ex.check))
         })
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
@@ -112,7 +141,8 @@ fn every_doc_example_matches_the_parser() {
         "mail", "calendar", "projects", "matters", "memory", "agent", "request",
     ] {
         assert!(
-            all.iter().any(|e| e.check == kind),
+            all.iter()
+                .any(|e| e.file == "docs/agent-protocol.md" && e.check == kind),
             "no {kind} example in the doc"
         );
     }
@@ -133,20 +163,39 @@ fn signature_test_vector_matches() {
     );
 }
 
-/// Docs use only example.invalid hosts (plus no real webhook or internal URLs).
+/// Docs use only example.invalid hosts or `<placeholders>`: no real webhook or internal URLs.
 #[test]
 fn doc_urls_are_examples_only() {
-    for (n, line) in DOC.lines().enumerate() {
-        for (i, _) in line.match_indices("https://") {
-            let host: String = line[i + 8..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || ".-<>".contains(*c))
-                .collect();
-            assert!(
-                host.is_empty() || host == "<host>" || host.ends_with("example.invalid"),
-                "line {}: {host}",
-                n + 1
-            );
+    for (file, text) in DOCS {
+        for (n, line) in text.lines().enumerate() {
+            for (i, _) in line.match_indices("https://") {
+                let host: String = line[i + 8..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || ".-<>".contains(*c))
+                    .collect();
+                assert!(
+                    host.is_empty() || host.starts_with('<') || host.ends_with("example.invalid"),
+                    "{file}:{}: {host}",
+                    n + 1
+                );
+            }
+        }
+    }
+}
+
+/// The guides stay generic: placeholders, no personal names or ids.
+#[test]
+fn grokbot_guides_use_placeholders() {
+    for (file, text) in DOCS.iter().filter(|(f, _)| f.starts_with("integrations/")) {
+        assert!(
+            text.contains("{{AGENT_NAME}}"),
+            "{file}: use {{{{AGENT_NAME}}}}"
+        );
+        for (n, line) in text.lines().enumerate() {
+            let real_address = line.contains('@')
+                && !line.contains("{{USER_EMAIL}}")
+                && !line.contains("example.invalid");
+            assert!(!real_address, "{file}:{}: use {{{{USER_EMAIL}}}}", n + 1);
         }
     }
 }
