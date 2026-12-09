@@ -442,12 +442,15 @@ pub fn apply_matters(
             src.label = e.title.chars().take(ingest::MAX_MATTER_TITLE).collect();
         }
     }
+    // Closed stays closed (v0.8.0): matters the user closed keep their closed state.
+    let (kept_closed, reopened) = crate::agent::keep_closed(store, &mut b)?;
     let existing: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
+    // Never "new" (no notification) for a matter kept closed.
     let new: Vec<String> = b
         .items
         .iter()
-        .filter(|m| !existing.contains(&m.id))
+        .filter(|m| !existing.contains(&m.id) && !kept_closed.contains(&m.id))
         .map(|m| m.id.clone())
         .collect();
     let mut removed: Vec<String> = match b.mode {
@@ -507,6 +510,8 @@ pub fn apply_matters(
         "new": new.len(),
         "updated": b.items.len() - new.len(),
         "deleted": removed.len(),
+        "kept_closed": kept_closed,
+        "reopened": reopened,
         "total": total,
         "warnings": b.warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
         "more_warnings": b.warnings.len().saturating_sub(MAX_WARNINGS),

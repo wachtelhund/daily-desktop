@@ -1022,6 +1022,9 @@ struct MatterV1 {
     /// Agent-defined actions, upserted by id over the stored ones (absent = keep them).
     #[serde(default)]
     actions: Option<Vec<Value>>,
+    /// v0.8.0: reopen a matter the user closed (else Nod keeps it closed).
+    #[serde(default)]
+    reopen: bool,
 }
 
 /// A validated matters payload.
@@ -1036,6 +1039,17 @@ pub struct MattersBatch {
     /// Matter id -> action updates (`items[].actions`), merged over the stored actions by id
     /// (the matters in `items` carry `actions: []`).
     pub actions: std::collections::BTreeMap<String, Vec<ActionUpdate>>,
+    /// Matter ids pushed with `"reopen": true` (v0.8.0; see [`reopens`]).
+    pub reopen: std::collections::BTreeSet<String>,
+}
+
+/// Prefix of a matter status that reopens a matter the user closed.
+pub const REOPENED_PREFIX: &str = "Reopened:";
+
+/// Does this pushed matter reopen one the user closed? Only `"reopen": true` or a status
+/// starting with "Reopened:" (v0.8.0 "closed stays closed").
+pub fn reopens(b: &MattersBatch, m: &Matter) -> bool {
+    b.reopen.contains(&m.id) || m.status.trim_start().starts_with(REOPENED_PREFIX)
 }
 
 /// One-line text: entities decoded, whitespace collapsed; error when longer than `max` chars
@@ -1104,6 +1118,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
     let mut items = Vec::with_capacity(env.items.len().min(MAX_MATTERS));
     let mut warnings = Vec::new();
     let mut actions = std::collections::BTreeMap::new();
+    let mut reopen = std::collections::BTreeSet::new();
     for (i, raw) in env.items.into_iter().enumerate().take(MAX_MATTERS) {
         let m: MatterV1 = match serde_json::from_value(raw) {
             Ok(m) => m,
@@ -1219,6 +1234,9 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
                 parse_actions(&p("actions"), raw, &mut warnings),
             );
         }
+        if m.reopen {
+            reopen.insert(m.id.clone());
+        }
         items.push(Matter {
             actions: Vec::new(),
             title,
@@ -1250,6 +1268,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
         deleted,
         warnings,
         actions,
+        reopen,
     })
 }
 
