@@ -10,11 +10,37 @@ use crate::theme::{self, color, layout, size, space};
 use iced::widget::{Column, Space, column, container, row, text};
 use iced::{Alignment, Element, Length};
 
-pub fn header(_: &App) -> Option<Header<'_>> {
+/// Settings has two tabs: the agent and its sources, and how the agent
+/// should behave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    General,
+    Behavior,
+}
+
+pub fn header(app: &App) -> Option<Header<'_>> {
+    let tab = |name: &'static str, t: Tab| {
+        iced::widget::button(text(name).size(size::SMALL))
+            .padding([space::XS, space::MD])
+            .style(theme::chip(app.settings_tab == t))
+            .on_press(Message::SettingsTab(t))
+    };
     Some(Header {
         title: "Settings",
-        subtitle: "Sources and your agent".into(),
-        actions: None,
+        subtitle: match app.settings_tab {
+            Tab::General => "Sources and your agent".into(),
+            Tab::Behavior => "How your agent works for you".into(),
+        },
+        actions: Some(
+            row![
+                (app.settings_tab == Tab::Behavior).then(|| super::behavior::save_hint(app)),
+                tab("General", Tab::General),
+                tab("Behavior", Tab::Behavior),
+            ]
+            .spacing(space::MD)
+            .align_y(Alignment::Center)
+            .into(),
+        ),
     })
 }
 
@@ -184,5 +210,8 @@ fn agent(app: &App) -> Element<'_, Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    column![agent(app), sources(app)].spacing(space::LG).into()
+    match app.settings_tab {
+        Tab::General => column![agent(app), sources(app)].spacing(space::LG).into(),
+        Tab::Behavior => super::behavior::view(app),
+    }
 }
