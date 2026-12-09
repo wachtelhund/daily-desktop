@@ -126,7 +126,7 @@ fn input(_: &Theme, _: text_editor::Status) -> text_editor::Style {
         value: color::TEXT,
         selection: iced::Color {
             a: 0.35,
-            ..color::VIOLET
+            ..color::ACCENT
         },
     }
 }
@@ -198,7 +198,7 @@ fn answer<'a>(app: &'a App, fi: usize) -> Element<'a, Message> {
         State::Failed { error } => column![
             text(format!("{name} could not finish this. {error}"))
                 .size(size::BODY)
-                .color(color::ORANGE)
+                .color(color::URGENT)
                 .wrapping(text::Wrapping::WordOrGlyph),
             row![super::widgets::ghost(
                 "Try again",
@@ -299,7 +299,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
     let head = row![
         column![
             text(c.title.as_str())
-                .size(size::TITLE)
+                .size(size::BODY)
                 .font(crate::theme::SANS_SEMIBOLD)
                 .wrapping(text::Wrapping::WordOrGlyph),
             muted(format!("Conversation with {name}")).size(size::SMALL),

@@ -76,8 +76,6 @@ pub mod dur {
 
 /// Distance tokens (logical px).
 pub mod dist {
-    /// Card entrance rise.
-    pub const RISE: f32 = 12.0;
     /// Height of one Ongoing card row plus its gap, used only when a card
     /// was never drawn (cards are measured where they are drawn).
     pub const CARD_ROW: f32 = 212.0;

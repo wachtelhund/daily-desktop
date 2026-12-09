@@ -62,16 +62,17 @@ fn state_color(s: MatterState) -> Color {
     }
 }
 
-fn source_glyph(t: MatterSourceType) -> &'static str {
+/// Small monochrome text label for a source kind (no glyphs).
+fn source_label(t: MatterSourceType) -> &'static str {
     match t {
-        MatterSourceType::Mail | MatterSourceType::Thread => "✉",
-        MatterSourceType::Pr => "⑂",
-        MatterSourceType::Issue => "◎",
-        MatterSourceType::Arc => "◭",
-        MatterSourceType::Event => "▦",
-        MatterSourceType::Discord => "#",
-        MatterSourceType::Doc => "▤",
-        MatterSourceType::Other => "•",
+        MatterSourceType::Mail | MatterSourceType::Thread => "Mail",
+        MatterSourceType::Pr => "PR",
+        MatterSourceType::Issue => "Issue",
+        MatterSourceType::Arc => "Arc",
+        MatterSourceType::Event => "Event",
+        MatterSourceType::Discord => "Chat",
+        MatterSourceType::Doc => "Doc",
+        MatterSourceType::Other => "Source",
     }
 }
 
@@ -288,29 +289,24 @@ fn step_row<'a>(
 }
 
 /// The primary "Do it for me" and Act.
-fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
+fn actions<'a>(mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(d) = &m.do_it {
-        let flow = motion::cycle(app.clock.boot, motion::dur::FLOW, app.clock.now);
         let label_text = if d.label.trim().is_empty() {
             "Do it for me"
         } else {
             d.label.as_str()
         };
         r = r.push(
-            container(
-                button(
-                    text(label_text)
-                        .size(size::SMALL)
-                        .font(theme::SANS_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([space::SM, space::LG])
-                .style(theme::button_primary)
-                .on_press(Message::DoIt(mi, None)),
+            button(
+                text(label_text)
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
             )
-            .padding(1.5)
-            .style(theme::edge_flow(flow, radius::MD + 1.5)),
+            .padding([space::SM, space::LG])
+            .style(theme::button_primary)
+            .on_press(Message::DoIt(mi, None)),
         );
     }
     r = r.push(super::fix::act_button(Message::ActFor(
@@ -391,7 +387,7 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     if !done {
         c = c.push(
             row![
-                actions(app, mi, m),
+                actions(mi, m),
                 Space::new().width(Length::Fill),
                 button(text("Details →").size(size::SMALL).color(color::ACCENT))
                     .padding(0)
@@ -712,9 +708,9 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
 /// A source chip: opens the item as read-only evidence (ui2's drill-down).
 fn source_chip<'a>(mi: u32, si: usize, s: &'a MatterSource) -> Element<'a, Message> {
     let r = row![
-        text(source_glyph(s.kind))
+        text(source_label(s.kind))
             .size(size::SMALL)
-            .color(color::ACCENT),
+            .color(color::TEXT_MUTED),
         text(s.label.as_str())
             .size(size::SMALL)
             .wrapping(text::Wrapping::None),
@@ -748,7 +744,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(b) = blocker(m) {
         top = top.push(b);
     }
-    top = top.push(actions(app, mi, m));
+    top = top.push(actions(mi, m));
 
     let mut col = column![
         container(top)

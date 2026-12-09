@@ -21,14 +21,15 @@ use std::time::Instant;
 /// What a fix is about: `item` on the wire (`type` + id).
 pub use daily_core::{AgentItem as Target, AgentItemType as Kind};
 
-fn glyph(k: Kind) -> &'static str {
+/// Small monochrome text label for an item kind (no glyphs).
+fn kind_label(k: Kind) -> &'static str {
     match k {
-        Kind::Mail => "✉",
-        Kind::Event => "▦",
-        Kind::Pr => "⑂",
-        Kind::Issue => "◎",
-        Kind::Arc => "◭",
-        Kind::Matter => "◆",
+        Kind::Mail => "Mail",
+        Kind::Event => "Event",
+        Kind::Pr => "PR",
+        Kind::Issue => "Issue",
+        Kind::Arc => "Arc",
+        Kind::Matter => "Matter",
     }
 }
 
@@ -905,14 +906,10 @@ fn chip<'a>(s: &'a str, c: Color) -> Element<'a, Message> {
 
 fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
     row![
-        container(
-            mono(glyph(f.target.kind))
-                .size(size::SMALL)
-                .color(color::ACCENT)
-        )
-        .center_x(Length::Fixed(space::XL + space::SM))
-        .center_y(Length::Fixed(space::XL + space::SM))
-        .style(theme::empty_ring(color::ACCENT)),
+        text(kind_label(f.target.kind))
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::TEXT_MUTED),
         {
             let mut c = column![
                 text(f.label)
@@ -1233,14 +1230,10 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
         container(
             column![
                 row![
-                    container(
-                        mono(glyph(c.target.kind))
-                            .size(size::SMALL)
-                            .color(color::ACCENT)
-                    )
-                    .center_x(Length::Fixed(space::XL + space::SM))
-                    .center_y(Length::Fixed(space::XL + space::SM))
-                    .style(theme::empty_ring(color::ACCENT)),
+                    text(kind_label(c.target.kind))
+                        .size(size::SMALL)
+                        .font(theme::SANS_SEMIBOLD)
+                        .color(color::TEXT_MUTED),
                     column![
                         text("ACT")
                             .size(size::SMALL)

@@ -328,11 +328,11 @@ pub fn view<'a>(
     .style(theme::button_primary)
     .on_press(Message::ConnectAgent);
     let mut col = column![
-        anim::rise(logo, reveal(0)),
+        anim::enter(logo, reveal(0), color::BG),
         Space::new().height(Length::Fixed(space::XL)),
-        anim::rise(title, reveal(1)),
+        anim::enter(title, reveal(1), color::BG),
         Space::new().height(Length::Fixed(space::XXL)),
-        anim::rise(cta, reveal(2)),
+        anim::enter(cta, reveal(2), color::BG),
     ]
     .align_x(Alignment::Center);
 
