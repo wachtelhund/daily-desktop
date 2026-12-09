@@ -1,0 +1,152 @@
+//! Every JSON example in `docs/agent-protocol.md` is checked against the real parsers.
+//!
+//! Each ```json block must be directly preceded by a marker line `<!-- check: <what> -->`:
+//! `mail`, `calendar`, `projects`, `matters`, `memory`, `agent` (results), `request` (a webhook
+//! body), or `pending-request` / `pending-agent` for shapes of a Nod version that has not
+//! shipped yet. Pending examples must be valid JSON, and today's parser must still reject them.
+//! When the code lands, that check fails: switch the marker to `request` / `agent`.
+
+use daily_agentlink::ingest;
+use daily_agentlink::webhook::{RequestBody, hmac_sha256};
+use serde_json::Value;
+
+const DOC: &str = include_str!("../../../docs/agent-protocol.md");
+const PROJECTS_BASE: &str = "https://projects.example.invalid/";
+
+struct Example {
+    check: String,
+    line: usize,
+    json: String,
+}
+
+fn examples() -> Vec<Example> {
+    let lines: Vec<&str> = DOC.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == "```json" {
+            let marker = i
+                .checked_sub(1)
+                .and_then(|j| lines[j].trim().strip_prefix("<!-- check: "))
+                .and_then(|m| m.strip_suffix(" -->"))
+                .unwrap_or_else(|| panic!("line {}: ```json block without a check marker", i + 1));
+            let start = i + 1;
+            let end = (start..lines.len())
+                .find(|&j| lines[j].trim() == "```")
+                .unwrap_or_else(|| panic!("line {}: unclosed ```json block", i + 1));
+            out.push(Example {
+                check: marker.to_owned(),
+                line: i + 1,
+                json: lines[start..end].join("\n"),
+            });
+            i = end;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn request(v: &Value) -> Result<(), String> {
+    let body: RequestBody = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+    body.validate().map_err(|e| e.to_string())
+}
+
+fn agent(v: &Value) -> Result<(), String> {
+    let b = ingest::parse_agent(v).map_err(|e| format!("{e:?}"))?;
+    let warnings: Vec<_> = b.items.iter().flat_map(|i| &i.memory_warnings).collect();
+    match warnings.is_empty() && b.warnings.is_empty() {
+        true => Ok(()),
+        false => Err(format!("warnings: {warnings:?} {:?}", b.warnings)),
+    }
+}
+
+fn check(ex: &Example) -> Result<(), String> {
+    let v: Value = serde_json::from_str(&ex.json).map_err(|e| format!("not JSON: {e}"))?;
+    let err = |e: ingest::IngestError| format!("{e:?}");
+    match ex.check.as_str() {
+        "mail" => ingest::parse_mail(&v).map(drop).map_err(err),
+        "calendar" => ingest::parse_events(&v).map(drop).map_err(err),
+        "projects" => {
+            let b = ingest::parse_arc(&v, Some(PROJECTS_BASE)).map_err(err)?;
+            match b.warnings.is_empty() {
+                true => Ok(()),
+                false => Err(format!("warnings: {:?}", b.warnings)),
+            }
+        }
+        "matters" => ingest::parse_matters(&v).map(drop).map_err(err),
+        "memory" => {
+            let b = ingest::parse_memory(&v).map_err(err)?;
+            match b.warnings.is_empty() {
+                true => Ok(()),
+                false => Err(format!("warnings: {:?}", b.warnings)),
+            }
+        }
+        "agent" => agent(&v),
+        "request" => request(&v),
+        "pending-request" => match request(&v) {
+            Ok(()) => Err("this Nod now accepts it: change the marker to `request`".into()),
+            Err(_) => Ok(()),
+        },
+        "pending-agent" => match agent(&v) {
+            Ok(()) => Err("this Nod now accepts it: change the marker to `agent`".into()),
+            Err(_) => Ok(()),
+        },
+        other => Err(format!("unknown check marker {other:?}")),
+    }
+}
+
+#[test]
+fn every_doc_example_matches_the_parser() {
+    let all = examples();
+    assert!(all.len() >= 20, "found only {} examples", all.len());
+    let failures: Vec<String> = all
+        .iter()
+        .filter_map(|ex| {
+            check(ex)
+                .err()
+                .map(|e| format!("line {} ({}): {e}", ex.line, ex.check))
+        })
+        .collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    for kind in [
+        "mail", "calendar", "projects", "matters", "memory", "agent", "request",
+    ] {
+        assert!(
+            all.iter().any(|e| e.check == kind),
+            "no {kind} example in the doc"
+        );
+    }
+}
+
+/// The signature test vector in the doc matches Nod's own HMAC.
+#[test]
+fn signature_test_vector_matches() {
+    let body = r#"{"schema":"v1","request_id":"r-ping-1","kind":"ping","title":"Connection test"}"#;
+    let mac = hmac_sha256(
+        b"example-secret-not-real",
+        format!("1765180800.{body}").as_bytes(),
+    );
+    let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(
+        DOC.contains(&format!("`{body}` gives\n`v1={hex}`")),
+        "v1={hex}"
+    );
+}
+
+/// Docs use only example.invalid hosts (plus no real webhook or internal URLs).
+#[test]
+fn doc_urls_are_examples_only() {
+    for (n, line) in DOC.lines().enumerate() {
+        for (i, _) in line.match_indices("https://") {
+            let host: String = line[i + 8..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || ".-<>".contains(*c))
+                .collect();
+            assert!(
+                host.is_empty() || host == "<host>" || host.ends_with("example.invalid"),
+                "line {}: {host}",
+                n + 1
+            );
+        }
+    }
+}
