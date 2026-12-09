@@ -621,6 +621,7 @@ pub fn apply_agent(
                         now,
                     )?;
                 }
+                crate::agent::note_thread(&o);
                 ids.push(o.request_id.clone());
                 events.push(SyncEvent::AgentResult(o));
             }
@@ -631,6 +632,7 @@ pub fn apply_agent(
                 new: Vec::new(),
             });
         }
+        crate::agent::note_thread(&r);
         events.push(SyncEvent::AgentResult(r));
         if fin {
             events.push(SyncEvent::AgentRequest {

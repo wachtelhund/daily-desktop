@@ -130,6 +130,33 @@ pub fn sort_matters(v: &mut [Matter]) {
     });
 }
 
+/// Who wrote a turn of a matter's Act chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnRole {
+    /// The user.
+    User,
+    /// The user's agent.
+    Agent,
+}
+
+/// One turn of a matter's Act chat (stored in `~/.nod/threads/`, sent as `thread` on matter
+/// `act` requests). A user turn and the agent's answer share `request_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub role: TurnRole,
+    pub text: String,
+    /// RFC 3339 UTC.
+    pub ts: DateTime<Utc>,
+    pub request_id: String,
+}
+
+/// Most turns sent in a request's `thread`.
+pub const THREAD_SEND_MAX: usize = 20;
+/// Longest turn text sent (longer is cut with "…").
+pub const TURN_TEXT_MAX: usize = 4000;
+
 /// `{"id": "m-..", "step_id"?: "s1"}` in `do_it` / `step_done` / `step_undone` requests.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

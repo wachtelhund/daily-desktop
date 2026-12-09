@@ -386,6 +386,34 @@ Example answer to a `fix` request (fabricated):
 {result}
 ```
 
+### Act chat thread (Nod >= 0.5.2)
+
+The Act panel on a matter is a per-matter chat. Every `act` request on a matter carries the conversation so far, so an
+isolated routine run can continue the context without its own memory:
+
+```text
+{{"schema":"v1","request_id":"r-...","kind":"act","title":"...",
+ "item":{{"type":"matter","id":"m-example-depot"}},
+ "matter_id":"m-example-depot",
+ "prompt":"the NEW message the user just typed",
+ "thread":[
+   {{"role":"user","text":"Ask Sam for the meter number","ts":"2026-12-09T06:51:02Z","request_id":"r-1"}},
+   {{"role":"agent","text":"Drafted a mail to Sam.\n[a1 send_mail: sent] Ask for the meter number","ts":"2026-12-09T06:52:40Z","request_id":"r-1"}}
+ ]}}
+```
+
+- `thread`: array, oldest first, the last <= 20 turns BEFORE this message (the new message is only in `prompt`, never
+  duplicated in `thread`). Empty array `[]` on the first message. Always present on matter `act` requests.
+- Turn: `role` = `"user"` (the user) | `"agent"` (you); `text` string <= 4000 chars (longer is cut with "…");
+  `ts` RFC 3339 UTC; `request_id` = the act request the turn belongs to (a user turn and its agent answer share it).
+- Agent turn text = the result's `summary` (or `error`), plus one line per proposal action
+  `[<action_id> <type>: <status>] <title>` with its latest status. Do_it runs on the same matter also appear as turns.
+- `matter_id` (top-level) = `item.id`; present only when the act targets a matter.
+- Answer exactly like any act: `status:"running"` first, then `summary` and/or a `proposal`; the summary is shown as the
+  agent's chat message, proposals render inline with Approve/Dismiss and live statuses. Use the thread for context
+  (what was already asked, decided, sent); never re-propose an action the thread shows as sent/done.
+- History is stored locally per matter in `~/.nod/threads/` (dir 700, files 600), survives reopen and restart.
+
 ## Arc (optional)
 
 Only if the user works with Arc. Nod shows Arc projects and sites read-only;
@@ -807,6 +835,8 @@ mod tests {
             "nod ingest matters --json",
             "sources configure mail --me",
             "`needs_you`",
+            "### Act chat thread (Nod >= 0.5.2)",
+            "\"matter_id\":\"m-example-depot\"",
             "A `fix` request only proposes",
         ] {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");
