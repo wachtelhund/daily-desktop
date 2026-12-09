@@ -91,6 +91,11 @@ never invent one. Source ids are stable, `[a-z0-9._-]{1,40}`.
    id>"}`, `{"source_id":"calendar","id":"<event id>"}`, `{"source_id":"tracker","id":"T-123"}`.
    Summarize; never copy mail bodies into matters. Pure FYI is not a matter. Keep ids stable
    across runs. Steps the user ticked in Nod (listed in the sync prompt) stay ticked.
+   **Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
+   and the same `id`, or leave it out. Never push it as active again, and never recreate it under
+   a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
+   pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
+   `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
 6. **Source status.** Item pushes update each source's count and sync time. When a source
    could not be read (expired login, missing permission), push it again with
    `nod ingest sources`, `mode: "merge"`, `status:"error"` and a short `error`; a source

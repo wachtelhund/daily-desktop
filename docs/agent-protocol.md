@@ -419,10 +419,46 @@ home brief or matter-level priorities.
 | `updated_at` | RFC 3339 | Required. |
 | `sources` | ref[] | Up to 30 evidence references, shown as small chips. Nod >= 0.6.0: `{"source_id","id","label"?}`, pointing at an evidence item; the chip opens it. Legacy: `{"type","ref","label","url"?}` with `type` one of `mail`, `thread`, `pr`, `issue`, `arc`, `event`, `discord`, `doc`, `other`. |
 | `tags` | string[] | Up to 20, each up to 40 chars. |
+| `reopen` | bool? | Nod >= 0.8.0: `true` reopens a matter the user closed (see "Closed stays closed" below). Send it only with new evidence. |
 | `actions` | action[] | Up to 10 agent-defined actions on the card (section 6.2). Absent keeps the stored ones. |
 
 At most 200 matters. `mode:"replace"` replaces the whole set. `merge` with `deleted` also works.
 `generated_at` (RFC 3339) is optional.
+
+**Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
+and the same `id`, or leave it out. Never push it as active again, and never recreate it under
+a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
+pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
+`status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
+
+A matter counts as closed by the user when they closed or resolved it in Nod, marked all its
+steps done (you get a `step_done` for each), or approved an action that completed it. Nod
+enforces this (Nod >= 0.8.0): a closed matter pushed again as active, in `replace` or `merge`
+mode, stays closed. Its content may still update in the background. Only `"reopen": true` or
+a `status` starting with `Reopened:` reopens it.
+
+<!-- check: matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[
+  {"id":"m-quote-acme","title":"Quote for Acme Example","status":"Closed by you on 9 Dec",
+   "state":"done","priority":9,"updated_at":"2026-12-09T12:00:00Z"},
+  {"id":"m-depot-grid","title":"Example depot: grid connection",
+   "status":"Reopened: new mail from the grid operator on 10 Dec asks for a revised diagram",
+   "state":"active","priority":1,"updated_at":"2026-12-10T08:15:00Z",
+   "next_steps":[{"id":"s4","text":"Send the revised single-line diagram","done":false,"do_it":true}]}]}
+```
+
+The same reopen with the explicit field:
+
+<!-- check: pending-matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[
+  {"id":"m-depot-grid","title":"Example depot: grid connection",
+   "status":"The grid operator asks for a revised diagram (mail of 10 Dec)",
+   "state":"active","priority":1,"updated_at":"2026-12-10T08:15:00Z","reopen":true}]}
+```
 
 Legacy refs are mapped to source ids: `mail` and `thread` to `mail`, `event` to `calendar`, `pr`
 and `issue` to `github`, `arc` to `arc`; other types become a link-only chip. New agents should
@@ -521,9 +557,10 @@ or presses "Do all for me" with none ticked, which sends every step that is not 
 the user marked done (the right-hand "Mark done" control, which sends `step_done`) are never
 included. Do only those steps; leave the others alone. The field is backward compatible: an
 agent that ignores it does the whole matter, as before. A single step's own "Do it" button
-still sends `matter.step_id`.
+still sends `matter.step_id`. `step_ids` holds 1 to 100 ids; `params` is left out when there
+are no steps to name.
 
-<!-- check: pending-request -->
+<!-- check: request -->
 ```json
 {"schema":"v1","request_id":"6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e","kind":"do_it","title":"Do it for me: 2 steps of Example depot grid connection",
  "matter":{"id":"m-depot-grid"},
@@ -1013,7 +1050,8 @@ remote-execution tool).
 2. **Execute exactly what was approved**: the described action with the user's edited inputs,
    nothing more.
 3. **Dedupe**: on `request_id` (retries deliver twice), and on already-sent replies (read sent
-   mail before proposing a reply).
+   mail before proposing a reply). **Closed stays closed**: never push a matter the user
+   closed as active again, or under a new id, without new evidence (section 3.5).
 4. **Verify every request** (signature or header, 300 s window) before acting. Reject
    unsigned or stale ones without side effects.
 5. **`ping` takes no action.**

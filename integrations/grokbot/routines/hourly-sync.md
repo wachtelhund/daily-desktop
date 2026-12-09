@@ -124,6 +124,13 @@ issues and pull requests, project tools, chat):
   carries `"request_id": null` and the `matter_id` (see `app-requests.md`). Leaving `actions`
   out keeps the ones Nod has.
 - Matters that are finished get `state:"done"` once; drop them from the set on a later run.
+- **Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
+  and the same `id`, or leave it out. Never push it as active again, and never recreate it under
+  a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
+  pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
+  `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
+  A matter is closed when the user closed it in Nod, marked all its steps done, or approved an
+  action that completed it.
 - Push the whole set: `nod ingest matters <file> --json` with `mode:"replace"`.
 
 <!-- check: matters -->

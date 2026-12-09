@@ -138,6 +138,12 @@ The output (`--json`) looks like this (generated secret shown as `<secret>`):
    "sources":[{"source_id":"mail","id":"msg-2001","label":"Mail: quote request"}]}]}
 ```
 
+**Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
+and the same `id`, or leave it out. Never push it as active again, and never recreate it under
+a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
+pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
+`status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
+
 Write each payload to a private temp file on the Mac (mode 600), run `nod ingest <feed> <file>
 --json`, read the receipt (counts and warnings; an error names the field and writes nothing),
 then delete the file.
