@@ -6,6 +6,7 @@
 mod agent;
 mod agent_req;
 mod cli;
+mod connect;
 mod ingest;
 mod jobs;
 mod link;
