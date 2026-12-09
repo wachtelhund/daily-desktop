@@ -18,6 +18,7 @@ fn tool_name(method: &str) -> String {
 fn method_for_tool(tool: &str) -> Option<&'static str> {
     METHODS
         .iter()
+        .filter(|m| crate::protocol::agent_facing(m))
         .find(|m| tool_name(m.name) == tool)
         .map(|m| m.name)
 }
@@ -26,6 +27,7 @@ fn method_for_tool(tool: &str) -> Option<&'static str> {
 pub fn tools() -> Value {
     let tools: Vec<Value> = METHODS
         .iter()
+        .filter(|m| crate::protocol::agent_facing(m))
         .map(|m| {
             json!({
                 "name": tool_name(m.name),
@@ -193,7 +195,19 @@ mod tests {
         assert_eq!(out[0]["result"]["serverInfo"]["name"], "daily");
 
         let tools = out[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), METHODS.len());
+        assert_eq!(
+            tools.len(),
+            METHODS
+                .iter()
+                .filter(|m| crate::protocol::agent_facing(m))
+                .count()
+        );
+        assert!(
+            !tools
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .any(|n| n.starts_with("pair_"))
+        );
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for n in [
             "status",

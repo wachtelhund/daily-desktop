@@ -471,6 +471,29 @@ local `claude -p` path only keeps priority/insight badges.
   data dir keeps delivering while the Keychain is locked, migrates on the next start and delivers
   with the migrated secret; ping, header mode and disconnect.
 
+### Connection link pairing (v0.7.0)
+
+"Copy connection link" puts `<setup url>#nod-pair=NODP-XXXX-XXXX-XXXX-XXXX` on the clipboard
+(`daily_connection::pair::SETUP_URL`, overridable by `NOD_SETUP_URL`). The code is 16 Crockford base32
+characters (80 bits from `/dev/urandom`); the link holds no webhook URL, secret or name of this Mac.
+
+- **Store** `~/.nod/pairing.json` (0600): SHA-256(per-code salt ‖ code), expiry (15 min), wrong attempts
+  (5 burn the code), and after use who paired (agent name, URL host). One code at a time: a new link
+  replaces the old. Every change happens under an exclusive lock on `pairing.lock`.
+- **Exchange** (by the agent, on the Mac): `nod agent pair <CODE|link> --url U [--auth hmac|header
+  --header-name N] [--name A] [--secret-stdin]`. Argument errors cost no attempt. hmac without stdin: Nod
+  generates the secret and prints it once (`secret` in the JSON). The connection is saved (Keychain +
+  agent.json) inside the locked redeem; the code is consumed only if that worked. Then one signed `ping`;
+  the output carries `{ok, http, latency_ms}`. Exit 1 when the code is refused (the JSON says why).
+- **UI / RPC**: `pair.start` → `{link, expires_at, valid_secs}`, `pair.status` → `{state: none | waiting
+  (expires_at) | connected (agent_name, host, at) | expired (burned)}` (`crate::connect::{pair_start,
+  pair_status}` in process). Both are socket methods but not MCP tools or SETUP.md methods
+  (`protocol::agent_facing`): the link is the user's act. `nod agent link` prints a new link;
+  `nod agent status` includes `pairing`.
+- **e2e**: `scripts/pair-e2e.sh` (temp HOME, stub Keychain, recording receiver): happy path with the
+  ping verified against the printed secret, 5 wrong codes, expiry, replacement, reuse, header mode via
+  stdin, no code or secret in argv/agent.json/pairing.json.
+
 ## Matters and activity (v0.4.0)
 
 Daily is an abstraction layer over the user's agent, not a mirror of mail, GitHub or Arc. Its home

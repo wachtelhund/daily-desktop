@@ -214,6 +214,8 @@ impl Control {
                 v["app_running"] = json!(true);
                 Ok(v)
             }
+            Request::PairStart => crate::connect::pair_start(),
+            Request::PairStatus => crate::connect::pair_status(),
             Request::TestSource { .. }
             | Request::Permissions
             | Request::RequestPermission { .. } => {
