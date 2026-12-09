@@ -507,13 +507,30 @@ agent pushed (mail message id, calendar event id, `owner/repo#n`, project item i
 | `ask` | `prompt`, `item`? | Answer the question. Result `summary` (plus optional hint `actions`). |
 | `fix` | `item`, `prompt`? | Gather context and propose 1 to 3 actions (result `proposal`). Push `running` first. |
 | `act` | `item`, `prompt` | Like `fix`, steered by what the user typed. Answer with `summary` and/or `proposal`. On a matter also `thread` and `previous_dismissed`?. |
-| `do_it` | `matter:{"id","step_id"?}`, `prompt`?, `previous_dismissed`? | "Do it for me" on a matter or one step. Push `running`, then a `proposal` or `done` with `link`. Use `needs_you` with a question in `summary` when the user must decide. |
+| `do_it` | `matter:{"id","step_id"?}`, `params:{"step_ids"}`?, `prompt`?, `previous_dismissed`? | "Do it for me" on a matter, one step, or the selected steps (`params.step_ids`). Push `running`, then a `proposal` or `done` with `link`. Use `needs_you` with a question in `summary` when the user must decide. |
 | `step_done` / `step_undone` | `matter:{"id","step_id"}` | Bookkeeping: reflect it in the next matters push. No result needed. |
 | `approve` | `approve:{…}` | Execute exactly the approved action (section 6). |
 | `dismiss` | `dismiss:{…}` (optional `comment`) | Mark the proposal or action dismissed. Do nothing else. Read the `comment` for why. |
 
 Requests about a matter (`act`, `ask` or `fix` on an item of type `matter`, and every `do_it`)
 also carry `matter_id` and `memory`. A matter `act` also carries `thread` (section 7).
+
+**`params.step_ids`** (Nod >= 0.8.0, on `do_it`): the matter's `next_steps` ids the agent
+should do. In the matter view the user ticks steps on the left and presses "Do selected (N)",
+or presses "Do all for me" with none ticked, which sends every step that is not done. Steps
+the user marked done (the right-hand "Mark done" control, which sends `step_done`) are never
+included. Do only those steps; leave the others alone. The field is backward compatible: an
+agent that ignores it does the whole matter, as before. A single step's own "Do it" button
+still sends `matter.step_id`.
+
+<!-- check: pending-request -->
+```json
+{"schema":"v1","request_id":"6b7c8d9e-0f1a-4b2c-8d3e-4f5a6b7c8d9e","kind":"do_it","title":"Do it for me: 2 steps of Example depot grid connection",
+ "matter":{"id":"m-depot-grid"},
+ "params":{"step_ids":["s1","s3"]},
+ "matter_id":"m-depot-grid",
+ "memory":{"decisions":[],"facts":[]}}
+```
 
 **`previous_dismissed`** (Nod >= 0.5.3, on `do_it` and matter `act`): the actions the user
 dismissed on this matter in the last 7 days, at most 20, newest last. The field is omitted when

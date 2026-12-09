@@ -149,7 +149,9 @@ then delete the file.
   (`realtime-mail.md`).
 - **Request handler**: your webhook from step 4, handling `ping`, `sync`, `ask`, `act`, `fix`,
   `do_it`, `draft_reply`, `approve`, `dismiss`, `mark_read`/`mark_unread` and
-  `step_done`/`step_undone` (`app-requests.md`).
+  `step_done`/`step_undone` (`app-requests.md`). A `do_it` may carry
+  `params.step_ids` (Nod >= 0.8.0): do only those steps of the matter, never the ones the user
+  marked done.
 
 Keep these rules: Approve is the only trigger for anything externally visible (unless the
 user's `preferences.confirm` allows a kind); execute exactly what was approved; dedupe on
