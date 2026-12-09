@@ -8,6 +8,7 @@
 //! shows [`view`] (and nothing else) while [`State::is_first_run`].
 
 use super::Message;
+use super::quest_frame;
 use super::sources::{Declared, Status};
 use super::widgets::{mono, muted};
 use crate::theme::{self, color, layout, size, space};
@@ -192,34 +193,40 @@ pub fn checklist_mark(s: &SourceState) -> Mark {
 /// to click.
 fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Message> {
     let green = declared.iter().filter(|d| d.status == Status::Ok).count();
-    let mut col = column![
-        row![
-            text("Your agent is setting up Nod")
-                .size(size::BODY)
-                .font(theme::SANS_SEMIBOLD)
-                .width(Length::Fill),
-            // No counter until there is something to count.
-            (!declared.is_empty()).then(|| {
-                container(
-                    mono(format!("{green}/{}", declared.len()))
-                        .size(size::BODY)
-                        .font(theme::MONO_BOLD),
-                )
-                .padding([space::XXS, space::MD])
-                .style(theme::counter)
-            }),
-        ]
-        .spacing(space::MD)
-        .align_y(Alignment::Center)
+    let quest = theme::quest();
+    let header = row![
+        // Quest: the title sits in the window's banner instead.
+        text(if quest { "" } else { CHECKLIST_TITLE })
+            .size(size::BODY)
+            .font(theme::SANS_SEMIBOLD)
+            .width(Length::Fill),
+        // No counter until there is something to count.
+        (!declared.is_empty()).then(|| {
+            container(
+                mono(format!("{green}/{}", declared.len()))
+                    .size(size::BODY)
+                    .font(theme::MONO_BOLD),
+            )
+            .padding([space::XXS, space::MD])
+            .style(theme::counter)
+        }),
     ]
-    .spacing(space::MD);
+    .spacing(space::MD)
+    .align_y(Alignment::Center);
+    let mut col = column![].spacing(space::MD);
+    // Quest with nothing to count: the header would be an empty row.
+    if !(quest && declared.is_empty()) {
+        col = col.push(header);
+    }
     if declared.is_empty() {
         col = col.push(
             column![
-                text(super::settings::NO_SOURCES).size(size::BODY),
-                text("It declares the sources it reads for you; each one shows up here.")
-                    .size(size::SMALL)
-                    .color(color::TEXT_FAINT),
+                quest_frame::body(super::settings::NO_SOURCES).size(size::BODY),
+                quest_frame::body(
+                    "It declares the sources it reads for you; each one shows up here."
+                )
+                .size(size::SMALL)
+                .color(color::TEXT_FAINT),
             ]
             .spacing(space::XS),
         );
@@ -244,7 +251,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
                     .width(Length::Fixed(layout::DOT))
                     .height(Length::Fixed(layout::DOT))
                     .style(theme::status_dot(c, true)),
-                text(d.label.clone())
+                quest_frame::body(d.label.clone())
                     .size(size::BODY)
                     .width(Length::Fixed(space::CHECKLIST_LABEL)),
                 super::widgets::fit_owned(detail, size::SMALL, detail_color),
@@ -274,7 +281,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
                 .width(Length::Fixed(layout::DOT))
                 .height(Length::Fixed(layout::DOT))
                 .style(theme::status_dot(m.color, m.filled)),
-            text("Agent")
+            quest_frame::body("Agent")
                 .size(size::BODY)
                 .width(Length::Fixed(space::CHECKLIST_LABEL)),
             super::widgets::fit_owned(detail, size::SMALL, detail_color),
@@ -284,13 +291,16 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
     );
     if !webhook {
         col = col.push(
-            text(
+            quest_frame::body(
                 "Drafts and \"Let AI fix it\" go to your agent. Ask it to save its webhook in \
                  ~/.nod/agent.json; Nod signs every request.",
             )
             .size(size::SMALL)
             .color(color::TEXT_FAINT),
         );
+    }
+    if quest {
+        return quest_frame::window(CHECKLIST_TITLE, col, space::CHECKLIST);
     }
     container(col)
         .padding(space::XL)
@@ -299,12 +309,19 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
         .into()
 }
 
+/// The setup checklist's title (Quest: its window banner).
+const CHECKLIST_TITLE: &str = "Your agent is setting up Nod";
+/// The app name on the first-run hero (Quest: its window banner).
+const HERO_NAME: &str = "nod";
+/// Width of the Quest first-run window.
+const HERO_WINDOW_W: f32 = 640.0;
+
 /// Centre `el` on the plain window background (v0.5.2: no backdrop art).
 fn centred<'a>(el: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(el)
         .center(Length::Fill)
         .padding(space::LG)
-        .style(theme::app_bg)
+        .style(quest_frame::backdrop)
         .into()
 }
 
@@ -324,9 +341,11 @@ pub fn view<'a>(
     let logo = container(text("◆").size(size::BODY).color(color::TEXT_ON_ACCENT))
         .center(Length::Fixed(layout::HERO_LOGO))
         .style(theme::logo_hero);
+    let quest = theme::quest();
     let title = column![
-        text("nod").size(size::PAGE).font(theme::SANS_BOLD),
-        text("Mail, calendar and code, triaged by your own local AI.")
+        // Quest: the name sits in the window's banner instead.
+        (!quest).then(|| text(HERO_NAME).size(size::PAGE).font(theme::SANS_BOLD)),
+        quest_frame::body("Mail, calendar and code, triaged by your own local AI.")
             .size(size::BODY)
             .color(color::TEXT_MUTED),
     ]
@@ -370,7 +389,7 @@ pub fn view<'a>(
     match &state.note {
         Some(Ok(line)) => {
             col = col.push(Space::new().height(Length::Fixed(space::MD)));
-            col = col.push(muted(line.as_str()));
+            col = col.push(muted(line.as_str()).font(theme::SANS));
         }
         Some(Err(e)) => {
             col = col.push(Space::new().height(Length::Fixed(space::MD)));
@@ -382,13 +401,20 @@ pub fn view<'a>(
     if !state.webhook && matches!(state.phase, SetupPhase::PromptReady { .. }) {
         col = col.push(Space::new().height(Length::Fixed(space::MD)));
         col = col.push(
-            text(
+            quest_frame::body(
                 "Your agent also saves its webhook in ~/.nod/agent.json, \
                  so drafts and Fix go to it.",
             )
             .size(size::SMALL)
             .color(color::TEXT_FAINT),
         );
+    }
+    if quest {
+        return centred(quest_frame::window(
+            HERO_NAME,
+            container(col).center_x(Length::Fill),
+            HERO_WINDOW_W,
+        ));
     }
     centred(col)
 }
