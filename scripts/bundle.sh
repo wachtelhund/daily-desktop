@@ -96,8 +96,20 @@ sed -e "s/@NAME@/Nod/g" \
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -lint -s "$app/Contents/Info.plist"
 
-# Ad-hoc signature: no identity, no keys.
-codesign --force --sign - --timestamp=none --identifier "$bundle_id" "$app" >&2
+# Signature. Default: ad-hoc (no identity, no keys). NOD_SIGN_IDENTITY=<a
+# "Developer ID Application: ..." identity in the login keychain> signs with
+# the hardened runtime and packaging/Nod.entitlements (needed for
+# notarization; scripts/release.sh picks the identity). The extra `daily`
+# executable is nested code and is signed first.
+identity="${NOD_SIGN_IDENTITY:--}"
+if [[ "$identity" == "-" ]]; then
+  codesign --force --sign - --timestamp=none --identifier "$bundle_id" "$app" >&2
+else
+  sign=(codesign --force --sign "$identity" --options runtime --timestamp
+        --entitlements packaging/Nod.entitlements)
+  "${sign[@]}" --identifier "$bundle_id.daily" "$app/Contents/MacOS/daily" >&2
+  "${sign[@]}" --identifier "$bundle_id" "$app" >&2
+fi
 codesign --verify --strict --deep "$app" >&2
 
 echo "bundled Nod $version ($bundle_id)" >&2

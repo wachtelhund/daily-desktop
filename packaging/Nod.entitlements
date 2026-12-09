@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened-runtime entitlements, used only for Developer ID signing
+     (scripts/bundle.sh with NOD_SIGN_IDENTITY). Ad-hoc builds use none. -->
+<plist version="1.0">
+<dict>
+  <!-- EventKit (calendar source, macos-local provider). -->
+  <key>com.apple.security.personal-information.calendars</key>
+  <true/>
+  <!-- osascript Mail fallback and opening other apps. -->
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
+</dict>
+</plist>
