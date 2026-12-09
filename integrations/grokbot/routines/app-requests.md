@@ -1,13 +1,13 @@
 # Routine: app-requests
 
-**Trigger:** webhook. Nod POSTs every user request to this routine's webhook URL.
-**Goal:** verify the request, answer it, and push the result back to Nod.
+**Trigger:** webhook. Quest! POSTs every user request to this routine's webhook URL.
+**Goal:** verify the request, answer it, and push the result back to Quest!
 **Runs as:** {{AGENT_NAME}}. This is the only routine that may make externally visible
 changes, and only for `approve`.
 
 Each run receives one request: the raw body and the headers. Runs are stateless. Everything
 you need is in the request: the item, the matter's memory, the chat thread, and on approve the
-full action. This file is self-contained; `docs/agent-protocol.md` in the Nod repository has
+full action. This file is self-contained; `docs/agent-protocol.md` in the app's repository has
 the complete reference.
 
 ## 1. Verify (always first)
@@ -23,7 +23,7 @@ Never print it or write it to a file.
    re-serialized JSON. In Python:
    `hmac.compare_digest(hmac.new(secret.encode(), f"{t}.".encode() + raw, hashlib.sha256).hexdigest(), v1)`.
 4. If verification fails, stop: no action, no result.
-5. If you connected Nod in **header** mode instead, compare that header's value in constant
+5. If you connected Quest! in **header** mode instead, compare that header's value in constant
    time.
 6. Dedupe: if you already handled this `request_id` (keep a small list of recent ids in your
    workspace), stop. Retries deliver the same request again.
@@ -45,7 +45,7 @@ also work): a sentence or two, then a short list if needed.
 
 | kind | What to do | Result |
 |---|---|---|
-| `ping` | **Nothing.** Answer 2xx. It is "Test connection" in Nod. | none |
+| `ping` | **Nothing.** Answer 2xx. It is "Test connection" in Quest! | none |
 | `sync` | Push `running`, run the `hourly-sync` steps, then `done` (or `failed` + `error`). | `running`, then `done` |
 | `mark_read` / `mark_unread` | Set the read state of `mail_ids` in the mailbox. This mirrors the user's own click, so no approval is needed. | `done` / `failed` |
 | `draft_reply` | Read the thread (`thread_id`, `mail_id`) including sent mail. Write a reply **in the thread's language**, following `instruction` if given. Never send. | `done` + `draft` |
@@ -65,14 +65,14 @@ Every request (Nod >= 0.8.0) carries the user's Behavior settings as `preference
 `instructions` (keep them in mind everywhere), `language` (`auto` = drafts in the thread's
 language, else that language for drafts and answers), `tone` (`direct` or `formal`),
 `surface` / `mute` (people, domains, projects to always show, or to leave out of matters and
-proposals), `quiet_hours` (Nod handles them; ignore) and `confirm` (`always` = every
+proposals), `quiet_hours` (Quest! handles them; ignore) and `confirm` (`always` = every
 externally visible action needs Approve; `kinds` = only the kinds listed in `confirm.kinds`
 need Approve, others may run on a fix/act/do_it without asking, then report them as
 `done`/`sent` with a link). Save the latest `preferences` in your workspace: scheduled syncs
 get no request, so they use the saved copy.
 
 A question you asked with `needs_you` is answered when the user writes in the matter chat: the
-next `act` arrives with the answer in `prompt`. Answer that request; Nod then marks the old
+next `act` arrives with the answer in `prompt`. Answer that request; Quest! then marks the old
 `needs_you` as answered by itself.
 
 ### ping
@@ -89,7 +89,7 @@ one, and counts it as "Last answered".) From Nod 0.8.0 a ping also carries `pref
 
 ## 3. Proposals
 
-`fix`, `act` and `do_it` only **propose**. Push `running` first, so Nod shows progress:
+`fix`, `act` and `do_it` only **propose**. Push `running` first, so Quest! shows progress:
 
 <!-- check: agent -->
 ```json
@@ -97,16 +97,16 @@ one, and counts it as "Last answered".) From Nod 0.8.0 a ping also carries `pref
   {"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","kind":"fix","status":"running"}]}
 ```
 
-Then the proposal: a `summary` and 1 to 3 actions. You define each action; Nod shows it and
+Then the proposal: a `summary` and 1 to 3 actions. You define each action; Quest! shows it and
 hands it back unchanged on Approve.
 
 | Field | Notes |
 |---|---|
 | `id` | Required, unique within the proposal (`a1`, `a2`). |
 | `label` | Required, up to 120 chars: what the button row says. |
-| `kind` | Required, your own `[a-z0-9._-]` string, up to 64 chars (`mail.reply`, `note.add`, `calendar.rsvp`). Nod only shows it as a tag. |
+| `kind` | Required, your own `[a-z0-9._-]` string, up to 64 chars (`mail.reply`, `note.add`, `calendar.rsvp`). Quest! only shows it as a tag. |
 | `description` | Up to 2000 chars: exactly what will happen (who receives what, where a note goes). Shown in full before Approve. |
-| `params` | Any JSON object (up to 32 KiB) you need to execute: thread ids, recipients, targets. Opaque to Nod. |
+| `params` | Any JSON object (up to 32 KiB) you need to execute: thread ids, recipients, targets. Opaque to Quest! |
 | `fields` | Up to 5 inputs the user can edit: `name`, `label`, `type` (`text` or `textarea`), `value`, `required`. |
 | `confirm_text` | Button label, up to 60 chars (default "Approve"). Use "Approve & send" for mail. |
 | `danger` | `true` for risky actions: warning-toned button and a second confirm click. |
@@ -193,7 +193,7 @@ Steps:
 3. Push `sent` or `done` with a `link` to the outcome, or `failed` with a short `error`. Then
    push `done` for the approve request itself.
 4. If the action cannot be executed anymore, push `failed` with an `error` that tells the user
-   what to do. Use `error_code:"proposal_expired"` if the proposal is too old; Nod then offers
+   what to do. Use `error_code:"proposal_expired"` if the proposal is too old; Quest! then offers
    "Run again".
 
 Status pushes need only the action `id` and the changed fields:
@@ -220,7 +220,7 @@ For a matter action, push its status with the matters feed (the matter `id` and 
 ## 5. Dismiss
 
 The user declined a proposal, one of its actions, or a matter action. `comment` is an optional
-reason (up to 500 chars). For a matter, Nod also adds `Dismissed "<label>": <comment>` to the
+reason (up to 500 chars). For a matter, Quest! also adds `Dismissed "<label>": <comment>` to the
 matter's chat thread.
 
 <!-- check: request -->

@@ -1,14 +1,18 @@
-# Set yourself up as the user's Nod agent
+# Set yourself up as the user's Quest! agent
 
 You are an AI agent. Your user pasted you a link to this page that ends in
-`#nod-pair=NODP-XXXX-XXXX-XXXX-XXXX`. That code lets you connect yourself to **Nod**, the
+`#nod-pair=NODP-XXXX-XXXX-XXXX-XXXX`. That code lets you connect yourself to **Quest!**, the
 user's calm macOS app that shows what is going on and what to do next. Follow the steps below
 in order. Do not ask the user for webhook URLs, secrets or instructions: everything you need is
 here.
 
-Nod has no access to the user's mail, calendar or tools. You read them, push short abstractions
-into Nod with the `nod` command on the user's Mac, and answer the requests Nod sends to your
-webhook. Nothing other people can see happens without the user's Approve in Nod.
+Quest! has no access to the user's mail, calendar or tools. You read them, push short abstractions
+into Quest! with the `nod` command on the user's Mac, and answer the requests Quest! sends to your
+webhook. Nothing other people can see happens without the user's Approve in Quest!
+
+**About the name:** Quest! was called Nod before 0.9.0. Only the visible name changed. The
+`nod` command, `~/.nod`, the `X-Nod-Signature` header, the `nod` MCP server, the Keychain item
+and the feeds keep the name `nod`, and notes like "Nod >= 0.7.0" mean that app version.
 
 ## 1. Take the pairing code
 
@@ -16,18 +20,18 @@ Read the code from the link text you were given: everything after `#nod-pair=`, 
 `NODP-7K2M-Q9XA-4DTH-W6RE`. Fetching this page drops the `#…` part, so use the link text.
 
 The code is valid for **15 minutes** and works **once**. If it has expired or was used, ask
-the user for a new link (Nod: **Settings > Agent > Copy connection link**).
+the user for a new link (Quest!: **Settings > Agent > Copy connection link**).
 
 ## 2. Check that you can run `nod` on the Mac
 
-You need to run commands on the user's Mac, where Nod is installed (a connected machine, a
+You need to run commands on the user's Mac, where Quest! is installed (a connected machine, a
 remote-execution tool, or because you run there yourself). Run:
 
 ```
 /Applications/Nod.app/Contents/MacOS/nod status --json
 ```
 
-It prints Nod's version and state. The version must be 0.7.0 or later. If you cannot run
+It prints Quest!'s version and state. The version must be 0.7.0 or later. If you cannot run
 commands on the Mac, stop and tell the user in one line what to connect, for example: "Connect
 your Mac as a machine in my workspace, then send me the link again."
 
@@ -46,12 +50,12 @@ Below, `nod` means `/Applications/Nod.app/Contents/MacOS/nod`.
   - https://raw.githubusercontent.com/wachtelhund/daily-desktop/main/integrations/claude/README.md
   - https://raw.githubusercontent.com/wachtelhund/daily-desktop/main/integrations/claude/skill/nod/SKILL.md
 
-`nod setup` also writes the protocol for the installed Nod version to `~/.nod/SETUP.md` on the
+`nod setup` also writes the protocol for the installed Quest! version to `~/.nod/SETUP.md` on the
 Mac.
 
 ## 4. Create your webhook endpoint
 
-Nod sends each request as an HTTPS POST to a URL you choose: a webhook-triggered routine, or a
+Quest! sends each request as an HTTPS POST to a URL you choose: a webhook-triggered routine, or a
 small server. It must:
 
 - verify the signature (or header) on the **raw** body before anything else,
@@ -92,8 +96,8 @@ where `pair-input` is a mode-600 temp file with two lines: the code, then the se
 them with the shell's built-in `printf '%s\n%s\n' "$CODE" "$SECRET" | nod agent pair …`,
 which keeps both out of the process list.) Delete the file right after.
 
-**Or let Nod generate it:** leave out `--secret-stdin` and give only the code on stdin:
-`printf '%s\n' "$CODE" | nod agent pair --code-stdin --url … --json`. Nod keeps the secret in the macOS
+**Or let Quest! generate it:** leave out `--secret-stdin` and give only the code on stdin:
+`printf '%s\n' "$CODE" | nod agent pair --code-stdin --url … --json`. Quest! keeps the secret in the macOS
 Keychain and prints it **once**, in the `secret` field of the output. Store it in your secret
 store at once, then run `nod agent ping`: the first ping went out before you had the secret,
 so it fails verification and that is expected.
@@ -125,7 +129,7 @@ The output (`--json`) looks like this (generated secret shown as `<secret>`):
 ## 6. Declare sources and run a first sync
 
 1. Declare every source you can read (mail, calendar, a ticket system, chat) with
-   `nod ingest sources`. Nod shows only declared sources:
+   `nod ingest sources`. Quest! shows only declared sources:
 
 <!-- check: sources -->
 ```json
@@ -180,13 +184,13 @@ then delete the file.
 
 Keep these rules: Approve is the only trigger for anything externally visible (unless the
 user's `preferences.confirm` allows a kind); execute exactly what was approved; dedupe on
-`request_id`; never put secrets or mail bodies into Nod.
+`request_id`; never put secrets or mail bodies into Quest!
 
 Every request (Nod >= 0.8.0) carries the user's Behavior settings as `preferences`:
 `instructions` (keep them in mind everywhere), `language` (`auto` = drafts in the thread's
 language, else that language for drafts and answers), `tone` (`direct` or `formal`),
 `surface` / `mute` (people, domains, projects to always show, or to leave out of matters and
-proposals), `quiet_hours` (Nod handles them; ignore) and `confirm` (`always` = every
+proposals), `quiet_hours` (Quest! handles them; ignore) and `confirm` (`always` = every
 externally visible action needs Approve; `kinds` = only the kinds listed in `confirm.kinds`
 need Approve, others may run on a fix/act/do_it without asking, then report them as
 `done`/`sent` with a link). Save the latest `preferences` in your workspace: scheduled syncs
@@ -194,7 +198,7 @@ get no request, so they use the saved copy.
 
 ## 8. Report to the user
 
-One or two lines, counts only, for example: "Connected to Nod as Example Agent. Declared 3
+One or two lines, counts only, for example: "Connected to Quest! as Example Agent. Declared 3
 sources, pushed 54 mails, 37 events and 6 matters; I sync every hour."
 
 ## Appendix A: Grok Bot
@@ -212,7 +216,7 @@ sources, pushed 54 mails, 37 events and 6 matters; I sync every hour."
 
 - Install the bridge and skill from `integrations/claude/` (`install.sh`). The bridge listens
   on `http://127.0.0.1:47110/nod`: pass that as `--url`.
-- The bridge reads the HMAC secret from the macOS Keychain item Nod creates, so pair in the
+- The bridge reads the HMAC secret from the macOS Keychain item Quest! creates, so pair in the
   default hmac mode with only `--code-stdin`; the first ping verifies, and you do not need to
   store the printed secret anywhere else.
 - The periodic sync runs as a LaunchAgent (or a Claude Desktop scheduled task).
@@ -221,11 +225,11 @@ sources, pushed 54 mails, 37 events and 6 matters; I sync every hour."
 
 - **The link is a short-lived pairing code, not a credential.** It cannot sign requests. It
   expires after 15 minutes, works once, and dies after 5 wrong tries. Copying a new link
-  invalidates the old one. Nod stores only a salted hash of the code.
-- **The long-lived secret is never in the link and never in this repository.** Nod creates it
+  invalidates the old one. Quest! stores only a salted hash of the code.
+- **The long-lived secret is never in the link and never in this repository.** Quest! creates it
   during pairing, keeps it in the macOS Keychain, and shows it once, to you, over the local
   `nod` command on the user's Mac.
-- **Pairing sends nothing over the network** except Nod's own `ping` to the URL you gave.
+- **Pairing sends nothing over the network** except Quest!'s own `ping` to the URL you gave.
 - **Residual risks:** someone who has the code *and* a shell on the user's Mac within the 15
   minutes could pair instead of you (with a shell they could already run `nod`). Chat
   transcripts keep the link, which is harmless once it has expired or been used. You must keep

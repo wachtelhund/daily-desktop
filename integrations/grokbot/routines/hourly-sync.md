@@ -1,11 +1,11 @@
 # Routine: hourly-sync
 
 **Trigger:** every hour (and whenever an `app-requests` run receives `kind:"sync"`).
-**Goal:** every Nod feed is fresh, and the matter set reflects everything you know, with
+**Goal:** every Quest! feed is fresh, and the matter set reflects everything you know, with
 proactive proposals.
 **Runs as:** {{AGENT_NAME}}, read-only against all sources.
 
-Nod marks a source stale after 6 hours without a push, so never skip more than a few runs.
+Quest! marks a source stale after 6 hours without a push, so never skip more than a few runs.
 
 Apply the user's saved `preferences` (the latest copy from any request, see `app-requests.md`):
 `instructions`, `surface` (always show those people, domains and projects in matters) and
@@ -13,15 +13,15 @@ Apply the user's saved `preferences` (the latest copy from any request, see `app
 
 ## 0. Declare sources (Nod >= 0.6.0)
 
-Nod shows only the sources you declare. Push the list with `nod ingest sources <file> --json`
+Quest! shows only the sources you declare. Push the list with `nod ingest sources <file> --json`
 and `mode:"replace"`, one entry per connector you read. Push it again at the end of the run
-with the final counts and statuses. A source you stop listing disappears from Nod.
+with the final counts and statuses. A source you stop listing disappears from Quest!
 
 | Field | Notes |
 |---|---|
 | `id` | Required, stable, `[a-z0-9._-]{1,40}`. Items and matter refs use it. |
 | `label` | Required, up to 40 chars. |
-| `kind` | Free text up to 40 chars. `mail` and `calendar` get Nod's richer views; anything else the generic one. |
+| `kind` | Free text up to 40 chars. `mail` and `calendar` get Quest!'s richer views; anything else the generic one. |
 | `icon` | `mail`, `calendar`, `code`, `ticket`, `folder`, `doc`, `chat`, `people`, `bolt` or `dot`. |
 | `status` | `ok`, `error` or `stale`. |
 | `item_count`, `synced_at` | How many items you delivered, and when you last read the source (RFC 3339). |
@@ -47,9 +47,9 @@ with the final counts and statuses. A source you stop listing disappears from No
   subject, date, labels, snippet.
 - Read plain-text bodies only for messages you have not pushed before.
 - Compute `needs_reply` as in `realtime-mail.md`, and send it only with `body_text`. Known
-  messages are pushed with flags only (`unread`, `starred`, `labels`); Nod keeps fields you
+  messages are pushed with flags only (`unread`, `starred`, `labels`); Quest! keeps fields you
   leave out.
-- Messages that were in Nod but left the inbox (archived, deleted) go in `deleted`.
+- Messages that were in Quest! but left the inbox (archived, deleted) go in `deleted`.
 - Push: `nod ingest mail <file> --json` with `mode:"merge"`.
 
 ## 2. Calendar
@@ -98,7 +98,7 @@ the items that matter for the user's matters as generic evidence with `nod inges
 ```
 
 (Nod < 0.6.0 has no `items` feed; there, a project tool can use the older `arc` feed with the
-base URL the user configured in Nod.)
+base URL the user configured in Quest!.)
 
 ## 4. Matters (the important part)
 
@@ -106,7 +106,7 @@ Rebuild the user's picture of what is going on from all evidence (mail threads, 
 issues and pull requests, project tools, chat):
 
 - One matter per real-world thing. Merge evidence; never one matter per mail.
-- Keep ids stable across runs (`m-<slug>`), so Nod keeps the user's ticked steps and chat.
+- Keep ids stable across runs (`m-<slug>`), so Quest! keeps the user's ticked steps and chat.
 - For each matter: `status` (one line, now), `state` (`active`, `waiting`, `blocked`, `done`),
   `priority` (your order), `phase` and `progress` if meaningful, `blocking` / `waiting_on`,
   `next_steps` for the user (mark the ones you can do with `do_it:true`), `due`, `sources`
@@ -120,20 +120,20 @@ issues and pull requests, project tools, chat):
   sent until the user presses Do it for me and then approves your proposal.
 - Use each matter's memory (decisions and facts, sent with every request, and shown with
   `nod memory show <matter_id> --json`) as ground truth.
-- `sources` are references to evidence you pushed: `{"source_id","id","label"?}`. Nod shows
+- `sources` are references to evidence you pushed: `{"source_id","id","label"?}`. Quest! shows
   them as small chips that open the item. Never copy mail bodies or ticket text into a matter.
 - **Matter actions** (`actions`, up to 10): concrete one-click actions on the card, in the same
   shape as proposal actions (`id`, `label`, `kind`, `description`, `params`, `fields`,
   `confirm_text`, `danger`). They run only when the user approves; the approve request then
   carries `"request_id": null` and the `matter_id` (see `app-requests.md`). Leaving `actions`
-  out keeps the ones Nod has.
+  out keeps the ones Quest! has.
 - Matters that are finished get `state:"done"` once; drop them from the set on a later run.
 - **Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
   and the same `id`, or leave it out. Never push it as active again, and never recreate it under
   a new id from the same evidence (the old mail thread, an open todo in a project tool, a merged
   pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
   `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
-  A matter is closed when the user closed it in Nod, marked all its steps done, or approved an
+  A matter is closed when the user closed it in Quest!, marked all its steps done, or approved an
   action that completed it.
 - Push the whole set: `nod ingest matters <file> --json` with `mode:"replace"`.
 
