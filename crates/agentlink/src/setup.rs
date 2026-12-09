@@ -164,33 +164,46 @@ header keeps its name, `X-Daily-Signature`.
 ## Steps
 
 1. `{cli} status`: see what is configured. `next_steps` lists what is left.
-2. **GitHub**: check `gh auth status` succeeds (exit code only; never print
-   tokens). If it fails, ask the user to run `gh auth login` themselves. Then
-   `{cli} sources enable github` and `{cli} sources test github`.
-3. **AI**: check the `claude` CLI is installed and signed in
-   (`claude -p "ping" --output-format json` returns JSON). Then
-   `{cli} sources enable ai` and `{cli} sources test ai`.
-4. **Mail** (provider `agent-bridge`, the default): `{cli} sources enable mail`,
+2. Optional local sources (GitHub via `gh`, AI badges via `claude`): only if
+   the user wants them, see "Optional local sources" below.
+3. **Mail** (provider `agent-bridge`, the default): `{cli} sources enable mail`,
    then `{cli} sources configure mail --me <the user's address>` (repeat
    `--me` for each address they send from; it stays on this Mac), then push
    the inbox as described in "Feeding mail" below. Also push the user's own
    sent replies in threads you push: Nod uses them to never offer a reply
    the user already sent.
-5. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
+4. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
    push events as described in "Feeding the calendar" below.
-6. **Your webhook** (recommended): Nod's AI features (reply drafts, "Fix",
+5. **Your webhook** (recommended): Nod's AI features (reply drafts, "Fix",
    questions) and read/unread sync come to **you**. Write `~/.nod/agent.json`
    and answer requests as described in "Requests from Nod" below; check with
    `{cli} agent test`.
-7. **What is going on** (recommended): Nod's home shows *matters* you
+6. **What is going on** (recommended): Nod's home shows *matters* you
    abstract from your own research, not raw mails or issues. Push them as
    described in "What is going on (matters)" below.
-8. **Arc** (optional, only if the user works with Arc): see "Arc" below.
-9. Repeat `{cli} status` until every source is `ok` (`ready: true`).
+7. **Arc** (optional, only if the user works with Arc): see "Arc" below.
+8. Repeat `{cli} status` until every source is `ok` (`ready: true`).
    Fix what `next_steps` says.
-10. `{cli} setup --complete`: Nod leaves the first-run screen.
-11. Tell the user which sources are connected and how mail and calendar will
+9. `{cli} setup --complete`: Nod leaves the first-run screen.
+10. Tell the user which sources are connected and how mail and calendar will
    stay fresh (see "Keeping it fresh").
+
+## Optional local sources
+
+Nod can also read two things on this Mac by itself. Both are off on a new
+install and are never setup steps; enable them only if the user asks.
+
+- **GitHub** (`github`): Nod runs the user's signed-in `gh` CLI for open pull
+  requests and assigned issues. Check `gh auth status` succeeds (exit code
+  only; never print tokens); if it fails, ask the user to run `gh auth login`
+  themselves. Then `{cli} sources enable github` and
+  `{cli} sources test github`. If you deliver code reviews/issues yourself
+  (GitHub, Azure DevOps, ...), push them as your own source instead.
+- **AI** (`ai`): local priority badges through the `claude` CLI. Check
+  `claude -p "ping" --output-format json` returns JSON, then
+  `{cli} sources enable ai` and `{cli} sources test ai`.
+
+`{cli} sources disable github|ai` turns them off again.
 
 ## Feeding mail
 
@@ -684,8 +697,6 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
         "protocol": "json-rpc 2.0 or {\"cmd\":…} lines over a unix socket; `nod mcp` for MCP over stdio",
         "steps": [
             format!("{cli} status"),
-            format!("{cli} sources enable github"),
-            format!("{cli} sources enable ai"),
             format!("{cli} sources enable mail"),
             format!("{cli} ingest mail --json <file>"),
             format!("{cli} sources enable calendar"),
