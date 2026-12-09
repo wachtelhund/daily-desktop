@@ -294,6 +294,26 @@ pub struct Dismiss {
     pub request_id: Option<String>,
     #[serde(default)]
     pub matter_id: Option<String>,
+    /// The user's short "why not" (<= 500 chars); omitted when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Longest dismiss comment.
+pub const MAX_DISMISS_COMMENT: usize = 500;
+/// Most `previous_dismissed` entries on a request.
+pub const MAX_PREVIOUS_DISMISSED: usize = 20;
+
+/// One action the user dismissed on the matter (`previous_dismissed[]` on do_it / matter act),
+/// so the agent proposes something new instead of the same thing again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousDismissed {
+    /// The request that proposed it.
+    pub proposal_id: String,
+    pub action_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// The JSON body POSTed to the webhook.
@@ -338,6 +358,10 @@ pub struct RequestBody {
     /// act/ask/do_it/fix on a matter: its decisions and facts (newest 50 each, newest last).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<daily_core::matters::Memory>,
+    /// do_it / act on a matter: actions dismissed on that matter in the last 7 days (max 20,
+    /// newest last); omitted when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_dismissed: Option<Vec<PreviousDismissed>>,
 }
 
 /// Longest request title.
@@ -363,6 +387,7 @@ impl RequestBody {
             matter_id: None,
             thread: None,
             memory: None,
+            previous_dismissed: None,
         }
     }
 
@@ -445,6 +470,16 @@ impl RequestBody {
             }
         } else if self.thread.is_some() {
             return bad("thread is only for act on a matter");
+        }
+        if let Some(p) = &self.previous_dismissed {
+            let ok_kind =
+                self.kind == AgentKind::DoIt || (self.kind == AgentKind::Act && concerns.is_some());
+            if !ok_kind {
+                return bad("previous_dismissed is only for do_it and act on a matter");
+            }
+            if p.is_empty() || p.len() > MAX_PREVIOUS_DISMISSED {
+                return bad("previous_dismissed: 1 to 20 entries (omit it when none)");
+            }
         }
         match self.kind {
             AgentKind::Sync => {
@@ -569,6 +604,12 @@ impl RequestBody {
                 let matter = d.matter_id.as_deref().is_some_and(|m| !m.is_empty());
                 if !req && !(matter && d.action_id.is_some()) {
                     return bad("dismiss needs request_id, or matter_id and action_id");
+                }
+                if d.comment
+                    .as_ref()
+                    .is_some_and(|c| c.trim().is_empty() || c.chars().count() > MAX_DISMISS_COMMENT)
+                {
+                    return bad("dismiss.comment: 1 to 500 characters (omit it when empty)");
                 }
                 if marks || draft || approve || self.item.is_some() || self.prompt.is_some() {
                     return bad("only dismiss");
@@ -751,6 +792,7 @@ mod tests {
             action_id: None,
             request_id: Some("fix-1".into()),
             matter_id: None,
+            comment: None,
         });
         d.validate().unwrap();
         let mut r = RequestBody::new(id(), AgentKind::DraftReply);
