@@ -76,6 +76,25 @@ impl Control {
         })
     }
 
+    /// `nod update install` with the app running: check now, answer with what will happen
+    /// (`installing` = the version, or null when there is nothing newer or the check must
+    /// wait), and only then queue the install. Before v0.8.1 the answer was the state from
+    /// before the install ran (often "up_to_date"), which read as "nothing happened".
+    fn install_now(&self) -> serde_json::Value {
+        let updater = daily_updater::Updater::from_env(daily_store::data_dir());
+        // Built before queueing: the install ends this process shortly after.
+        let details = updater.status();
+        let result = super::update::check_update(&updater);
+        let v = install_reply(result, details);
+        if !v["installing"].is_null() {
+            let _ = self
+                .handles
+                .update
+                .send(daily_agentlink::UpdateAction::Install);
+        }
+        v
+    }
+
     fn emit(&self, e: SyncEvent) {
         if let Ok(b) = self.bus.lock() {
             let _ = b.send(Bus::Sync(e));
@@ -95,6 +114,9 @@ impl Control {
             Request::Update {
                 action: daily_agentlink::UpdateAction::Check,
             } => return Ok(self.check_now()),
+            Request::Update {
+                action: daily_agentlink::UpdateAction::Install,
+            } => return Ok(self.install_now()),
             Request::TestSource { source } => {
                 let sources = self.sources()?;
                 {
@@ -239,5 +261,42 @@ impl ControlHandler for Control {
             Ok(v) => Response::ok(v),
             Err(e) => Response::err(e.to_string()),
         }
+    }
+}
+/// The reply to `update install` for a fresh check `result` (see `Control::install_now`).
+pub(crate) fn install_reply(
+    result: serde_json::Value,
+    details: serde_json::Value,
+) -> serde_json::Value {
+    let installing = if result["state"] == "available" {
+        result["version"].clone()
+    } else {
+        serde_json::Value::Null
+    };
+    json!({
+        "app_running": true,
+        "action": "install",
+        "installing": installing,
+        "update": result,
+        "details": details,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_reply_says_what_happens() {
+        let r = install_reply(json!({"state": "available", "version": "0.8.2"}), json!({}));
+        assert_eq!(r["installing"], "0.8.2");
+        let r = install_reply(json!({"state": "up_to_date", "checked": "x"}), json!({}));
+        assert!(r["installing"].is_null());
+        assert_eq!(r["update"]["state"], "up_to_date");
+        let r = install_reply(
+            json!({"state": "deferred", "reason": "next check in 30 s"}),
+            json!({}),
+        );
+        assert!(r["installing"].is_null());
     }
 }

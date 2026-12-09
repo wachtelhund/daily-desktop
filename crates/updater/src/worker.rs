@@ -307,10 +307,11 @@ impl Updater {
                             message: "this build is not an installed Daily.app".into(),
                         });
                     } else {
-                        if staged.is_none() {
-                            let before = shown.borrow().clone();
-                            self.refresh(true, &mut staged, &before, &emit);
-                        }
+                        // Always re-check first: what was staged (or "up to date") may be
+                        // stale; a newer release replaces an older staged one. Staging the
+                        // same version again is skipped inside `refresh`.
+                        let before = shown.borrow().clone();
+                        self.refresh(true, &mut staged, &before, &emit);
                         if let Some(s) = staged.take() {
                             emit(UpdateState::Installing {
                                 version: s.version.clone(),
@@ -627,6 +628,78 @@ mod tests {
         assert!(
             seen.into_inner().unwrap().is_empty(),
             "launch check must be skipped"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// `latest()` answers from `before` once, then from `after` (a release published while
+    /// the app ran). Downloads come from `after`, which holds every release.
+    struct Publishing {
+        before: LocalDirSource,
+        after: LocalDirSource,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl UpdateSource for Publishing {
+        fn latest(&self) -> Result<Option<Release>, UpdateError> {
+            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                self.before.latest()
+            } else {
+                self.after.latest()
+            }
+        }
+        fn download(
+            &self,
+            release: &Release,
+            dest: &std::path::Path,
+        ) -> Result<crate::Downloaded, UpdateError> {
+            self.after.download(release, dest)
+        }
+    }
+
+    /// Bug (bughunt-1): "Install" applied what had been staged earlier without checking
+    /// again, so after a newer release the older staged version went in first and a second
+    /// install was needed.
+    #[test]
+    fn install_rechecks_and_replaces_an_older_staged_version() {
+        let base = tmpdir("restage");
+        make_release(&base.join("before"), "0.0.2");
+        make_release(&base.join("after"), "0.0.2");
+        make_release(&base.join("after"), "0.0.3");
+        let mut u = Updater {
+            cfg: config(&base),
+            source: Box::new(Publishing {
+                before: LocalDirSource::new(base.join("before")),
+                after: LocalDirSource::new(base.join("after")),
+                calls: Default::default(),
+            }),
+            current: v("0.0.1"),
+        };
+        make_bundle(&u.cfg.install_path, "0.0.1", BUNDLE_ID);
+        let seen = Mutex::new(Vec::new());
+        let (tx, rx) = channel();
+        tx.send(Action::Install).unwrap();
+        let exited = std::cell::Cell::new(false);
+        u.run(&rx, &|s| seen.lock().unwrap().push(s), &|| false, &|| {
+            exited.set(true)
+        });
+        assert!(exited.get(), "installed and handed over");
+        let seen = seen.into_inner().unwrap();
+        assert!(
+            seen.contains(&UpdateState::Ready {
+                version: v("0.0.2")
+            }),
+            "{seen:?}"
+        );
+        assert!(
+            seen.contains(&UpdateState::Installing {
+                version: v("0.0.3")
+            }),
+            "{seen:?}"
+        );
+        assert_eq!(
+            install::bundle_version(&u.cfg.install_path).unwrap(),
+            v("0.0.3")
         );
         let _ = std::fs::remove_dir_all(base);
     }
