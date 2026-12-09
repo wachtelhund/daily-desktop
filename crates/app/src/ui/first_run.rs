@@ -294,7 +294,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
         col = col.push(
             quest_frame::body(
                 "Drafts and \"Let AI fix it\" go to your agent. Ask it to save its webhook in \
-                 ~/.nod/agent.json; Nod signs every request.",
+                 ~/.nod/agent.json; Quest! signs every request.",
             )
             .size(size::SMALL)
             .color(color::TEXT_FAINT),
@@ -313,7 +313,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
 /// The setup checklist's title (Quest: its window banner).
 const CHECKLIST_TITLE: &str = "Your agent is setting up Quest!";
 /// The app name on the first-run hero (Quest: its window banner).
-const HERO_NAME: &str = "nod";
+const HERO_NAME: &str = daily_core::APP_NAME;
 /// Width of the Quest first-run window.
 const HERO_WINDOW_W: f32 = 640.0;
 

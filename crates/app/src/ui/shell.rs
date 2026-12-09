@@ -80,7 +80,9 @@ fn logo<'a>() -> Element<'a, Message> {
             .center_x(Length::Fixed(26.0))
             .center_y(Length::Fixed(26.0))
             .style(theme::logo_mark),
-        text("nod").size(size::BODY).font(theme::SANS_BOLD),
+        text(daily_core::APP_NAME)
+            .size(size::BODY)
+            .font(theme::SANS_BOLD),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center)
@@ -171,10 +173,12 @@ fn sidebar_body(app: &App) -> Element<'_, Message> {
     col = col.push(
         container(
             row![
-                faint("nod").width(Length::Fill),
-                mono(format!("v{}", daily_updater::CURRENT_VERSION))
-                    .size(size::SMALL)
-                    .color(color::TEXT_FAINT),
+                faint(format!(
+                    "{} v{}",
+                    daily_core::APP_NAME,
+                    daily_updater::CURRENT_VERSION
+                ))
+                .width(Length::Fill),
             ]
             .align_y(Alignment::Center),
         )
