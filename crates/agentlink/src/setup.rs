@@ -179,9 +179,9 @@ header keeps its name, `X-Daily-Signature`.
 5. **Calendar** (provider `agent-bridge`): `{cli} sources enable calendar`, then
    push events as described in "Feeding the calendar" below.
 6. **Your webhook** (recommended): Nod's AI features (reply drafts, "Fix",
-   questions) and read/unread sync come to **you**. Write `~/.nod/agent.json`
-   and answer requests as described in "Requests from Nod" below; check with
-   `{cli} agent test`.
+   questions) and read/unread sync come to **you**. Connect with
+   `{cli} agent connect` (or Settings > Agent in the app) and answer requests
+   as described in "Requests from Nod" below; check with `{cli} agent ping`.
 7. **What is going on** (recommended): Nod's home shows *matters* you
    abstract from your own research, not raw mails or issues. Push them as
    described in "What is going on (matters)" below.
@@ -277,27 +277,33 @@ Never install a schedule without asking.
 Nod does not run its own AI for drafts or fixes: it asks you. Configure where:
 
 ```sh
-mkdir -p ~/.nod && chmod 700 ~/.nod
-printf '%s' '{{"webhook_url": "https://example.invalid/hook", "agent_name": "Your name for yourself"}}' > ~/.nod/agent.json
-{cli} agent test        # sends one signed test request now
-{cli} agent status      # config, secret present?, outbox counts
+{cli} agent connect --url https://example.invalid/hook --name "Your name for yourself" --auth hmac --generate-secret
+{cli} agent ping        # one connection test (kind "ping") now: ok, HTTP status, latency
+{cli} agent test        # one signed `ask` round trip (answer it with `{cli} ingest agent`)
+{cli} agent status      # connection, auth mode, "secret in Keychain", outbox counts
 ```
 
-`webhook_url` must be https (plain http only to 127.0.0.1/localhost).
-`agent_name` is shown in Nod ("<name> is drafting..."). Nod creates
-`~/.nod/agent-webhook-secret` (64 hex characters, mode 600) on the first
-delivery; your receiver reads it from there. Never print it.
+The URL must be https (plain http only to 127.0.0.1/localhost). The name is
+shown in Nod ("<name> is drafting..."). The secret lives only in the macOS
+Keychain (service `dev.wachtelhund.nod`, account `agent-webhook`), never in a
+file: `--generate-secret` prints a new HMAC secret once for your receiver, or
+pass your own with `--secret-stdin`. Never print it again.
 
-Every request is an HTTPS POST with `Content-Type: application/json` and
-`X-Daily-Signature: t=<unix seconds>,v1=<hex>`, where `<hex>` is
-HMAC-SHA256 with the secret file's text (trimmed) as key over
-`"<t>.<raw body>"`. Verify it and reject old timestamps (e.g. > 5 minutes).
+Auth `hmac` (default): every request is an HTTPS POST with
+`Content-Type: application/json`, `X-Daily-Signature: t=<unix seconds>,v1=<hex>`
+and `X-Nod-Signature` with the same value, where `<hex>` is HMAC-SHA256 with
+the secret's text as key over `"<t>.<raw body>"`. Verify it and reject old
+timestamps (e.g. > 5 minutes). Auth `header` (`--auth header --header-name
+Authorization --secret-stdin`, for receivers that check a token): the request
+carries `<header name>: <secret>` instead of the signatures.
 Answer 2xx quickly (do the work afterwards); anything else is retried with
 backoff (5 s doubling to 5 min), also across restarts, so handle a
 `request_id` you have seen before idempotently.
 
 Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
 
+- `ping`: `title` ("Connection test"). Sent only when the user tests the
+  connection. Answer 2xx and do nothing else: no action, no answer needed.
 - `mark_read` / `mark_unread`: `mail_ids` (batched, up to 500). Mark them in
   Gmail. No answer needed.
 - `draft_reply`: `mail_id`, `thread_id`, optional `instruction` (what the user
@@ -638,8 +644,11 @@ pub fn setup_json(cli: &str, setup_dir_display: &str, socket_display: &str) -> V
         "agent": {
             "config": format!("{setup_dir_display}/{}", crate::webhook::AGENT_JSON),
             "config_example": { "webhook_url": "https://example.invalid/hook", "agent_name": "..." },
-            "secret_file": format!("{setup_dir_display}/{}", crate::webhook::SECRET_FILE),
-            "signature": "X-Daily-Signature: t=<unix>,v1=hex(HMAC-SHA256(secret file text, \"<t>.<raw body>\"))",
+            "connect": format!("{cli} agent connect --url <https url> --auth hmac|header [--header-name N] --secret-stdin|--generate-secret"),
+            "secret": "macOS Keychain only (service dev.wachtelhund.nod, account agent-webhook)",
+            "signature": "X-Daily-Signature and X-Nod-Signature: t=<unix>,v1=hex(HMAC-SHA256(secret, \"<t>.<raw body>\"))",
+            "header_mode": "<header name>: <secret> instead of the signatures",
+            "ping": format!("{cli} agent ping"),
             "kinds": daily_core::AgentKind::ALL.map(daily_core::AgentKind::as_str),
             "answer": format!("{cli} ingest agent --json <file|->"),
             "test": format!("{cli} agent test"),
@@ -884,6 +893,8 @@ mod tests {
         for needle in [
             "X-Daily-Signature: t=<unix seconds>,v1=<hex>",
             "nod agent test",
+            "nod agent ping",
+            "X-Nod-Signature",
             "nod ingest agent --json",
             "nod sources configure arc --base-url",
             "nod ingest matters --json",
