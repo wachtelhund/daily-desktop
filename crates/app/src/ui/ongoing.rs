@@ -36,10 +36,11 @@ pub fn order(snap: &Snapshot, now: DateTime<Utc>) -> Vec<u32> {
         .collect();
     v.sort_by(|&a, &b| {
         let (a, b) = (&snap.matters[a as usize], &snap.matters[b as usize]);
+        // v0.8.1: the agent's priority, ties by id. Not `updated_at` or the
+        // status: a background push must not shuffle the cards.
         (a.state == MatterState::Done)
             .cmp(&(b.state == MatterState::Done))
             .then(a.priority.cmp(&b.priority))
-            .then(b.updated_at.cmp(&a.updated_at))
             .then(a.id.cmp(&b.id))
     });
     v
@@ -140,6 +141,23 @@ pub fn action_cards(app: &App, mi: u32) -> Option<Element<'_, Message>> {
 
 /// Home split: (actionable, the rest), both in display order.
 pub fn split(app: &App) -> (Vec<u32>, Vec<u32>) {
+    let (mut list, quiet) = split_fresh(app);
+    // The order shown is the settled one (App::settle_order): cards it does
+    // not know yet go last, in priority order.
+    let at = |i: &u32| {
+        let id = &app.snap.matters[*i as usize].id;
+        app.card_order
+            .iter()
+            .position(|x| x == id)
+            .unwrap_or(usize::MAX)
+    };
+    list.sort_by_key(at);
+    (list, quiet)
+}
+
+/// The cards in the agent's priority order (ties by id), and the quiet
+/// matters, as of this snapshot.
+pub fn split_fresh(app: &App) -> (Vec<u32>, Vec<u32>) {
     // Indices can outlive a snapshot swap until the next rebuild: skip those.
     app.derived
         .ongoing
@@ -340,10 +358,10 @@ fn step_row<'a>(
     r.into()
 }
 
-/// The primary "Do it for me" and Act. While the matter's run is in flight
-/// (or waits on the user) the primary is "Open", which shows that run, and
-/// a working line sits above the buttons; once it is done or failed the
-/// buttons are back and the line says how it went (v0.8.0).
+/// The primary "Do it for me" and Act. While a request on the matter is in
+/// flight the primary is "Open", which shows it, and a working line sits
+/// above the buttons; once it is done, failed or needs you the buttons are
+/// back and the line says how it went (v0.8.0, v0.8.1).
 fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     run_buttons(mi, m, app.matter_run(&m.id).as_ref())
 }
@@ -387,7 +405,7 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
 fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> Element<'a, Message> {
     use super::RunPhase as P;
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
-    if let Some(run) = run.filter(|r| matches!(r.phase, P::Working | P::NeedsYou)) {
+    if let Some(run) = run.filter(|r| r.phase == P::Working) {
         r = r.push(
             button(
                 text("Open")
@@ -397,7 +415,7 @@ fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> El
             )
             .padding([space::SM, space::LG])
             .style(theme::button_primary)
-            .on_press(Message::OpenRun(run.fi)),
+            .on_press(Message::OpenRun(run.request_id.clone())),
         );
     } else if let Some(d) = &m.do_it {
         let label_text = if d.label.trim().is_empty() {
@@ -746,6 +764,10 @@ fn list_view(app: &App) -> Element<'_, Message> {
         }
     })
     .height(Length::Shrink);
+    // The pointer over the cards holds their order (v0.8.1).
+    let cards = iced::widget::mouse_area(cards)
+        .on_enter(Message::CardsHover(true))
+        .on_exit(Message::CardsHover(false));
     column![cards, footer].spacing(space::LG).into()
 }
 

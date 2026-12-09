@@ -52,7 +52,7 @@ fn plan() -> ActionPlan {
 }
 
 /// Type `t` into the open Act prompt box.
-fn type_into(a: &mut App, t: &str) {
+pub(crate) fn type_into(a: &mut App, t: &str) {
     use iced::widget::text_editor::{Action, Edit};
     // The matter chat (v0.5.2) or the item Act prompt box.
     let chat = a.chat.is_some();

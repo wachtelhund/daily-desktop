@@ -243,6 +243,14 @@ impl Tray {
         });
     }
 
+    /// The matter request `id` works on, known when Nod enqueues it (an
+    /// agent result can still fill it in later).
+    pub fn set_matter(&mut self, id: &str, matter: Option<String>) {
+        if let (Some(e), Some(m)) = (self.find(id), matter) {
+            e.matter_id = Some(m);
+        }
+    }
+
     fn find(&mut self, id: &str) -> Option<&mut Entry> {
         self.list.iter_mut().find(|e| e.request_id == id)
     }
