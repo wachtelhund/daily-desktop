@@ -569,34 +569,45 @@ directory with fixture sources. It then checks:
 - the agent flow: enable, sync, then `setup --complete`;
 - that the median first frame over 5 runs is under `M1_STARTUP_BUDGET_MS` (150).
 
-## Theme: calm dark (v0.5.1; was CYBERPUNK)
+## Theme: calm (v0.5.2; was calm dark v0.5.1 and CYBERPUNK)
 
 Every design token lives in **one module: `crates/app/src/theme.rs`**. No colour, radius, spacing, font size
-or line weight is hard-coded anywhere else.
+or line weight is hard-coded anywhere else. The goal is a premium, restrained tool feel (Linear, Things,
+Raycast): neutral greys, one accent, flat surfaces, no gimmicks.
 
 | Token group | Values |
 | --- | --- |
-| Base (dark only) | `BG #0d0221`, `BG_RAISED #150734`, `SURFACE #1f0f45`, `SURFACE_HOVER #2a1659`, `SURFACE_ACTIVE #2f1862`, `BORDER #3a2370` |
-| Text | `TEXT #f4ecff`, `TEXT_MUTED #b9a8e0`, `TEXT_ON_ACCENT #0d0221` |
-| Accents | `MAGENTA #ff2bd6` (primary/key), `CYAN #00f0ff` (numbers, ok/live, focus), `VIOLET #8a2bff` (selection), `ORANGE #ff7a1a` (warnings/urgent only) |
-| Radius | `SM 6`, `MD 10`, `LG 16`, `PILL` |
-| Spacing | `XXS 2` … `XXL 32`, `RAIL 200` |
-| Type sizes | `CAPTION 12`, `SMALL 13`, `BODY 15`, `TITLE 18`, `HEADLINE 26`, `DISPLAY 34`, `KPI 30` |
+| Base (dark only, neutral grey) | `BG #0e0e11`, `BG_RAISED #131316`, `SURFACE #18181c`, `SURFACE_2 #1e1e23`, `SURFACE_HOVER #232328`, `SURFACE_ACTIVE #28282e`, `BORDER #2a2a30`, `BORDER_HOVER #3a3a42` |
+| Text | `TEXT #ededf0`, `TEXT_MUTED #a0a0ab`, `TEXT_FAINT #8e8e99`, `TEXT_ON_ACCENT #0e0e11` |
+| The one accent | `ACCENT #9d8cff` (violet): primary button, selection, links, focus, "needs you" |
+| State tints | `OK #56c596` (ok / active / done), `URGENT #e5884a` (blocked / errors): small text and pill tints only |
+| Radius | `SM 4` (badges), `MD 6` (buttons, chips, rows), `LG 8` (cards, panels, sheets), `ROUND` (circles only) |
+| Spacing | 4 px scale: `XS 4`, `SM 8`, `MD 12`, `LG 16`, `XL 24`, `XXL 32`, `XXXL 48` (`XXS 2` for hairline gaps) |
+| Type sizes | `SMALL 12`, `BODY 14`, `PAGE 24`; hierarchy by weight (titles semibold) and colour |
 | Lines (`stroke`) | `HAIRLINE 1` (every border), `CONTROL 1.5` (checkbox outline) |
 | Accent restraint (`tone`) | `FILL 0.10` (state badge fill), `EDGE 0.28` (state badge / chip border), `EDGE_LIVE 0.45` (the card that is working) |
-| Motion | `HOVER_MS 100` |
+| Motion | `HOVER_MS 120` |
 
 Rules:
 
-- No glow (v0.5.1): no box shadows, no neon or gradient borders. Surfaces are flat with 1 px hairline borders.
-  Accent colours carry meaning only (state, urgency) and tint borders and fills at most `tone::EDGE` /
-  `tone::FILL`. The only lit accents are the selected nav item's bar and the focus ring (a thin cyan hairline).
-  Progress and "working" fills are one flat colour. A unit test checks that state styles draw no shadow.
-- Hover is a discreet colour/border change. No lift, no scale, no stagger.
+- No glow, no shadow, no gradient, for any widget in any status. Surfaces are flat with 1 px hairline borders.
+- Hover is a small lightness step (`SURFACE_HOVER`) and/or a lighter neutral border (`BORDER_HOVER`), eased over
+  `HOVER_MS`; press is a tint. Nothing moves, grows, shrinks or lifts (`ui/press.rs` only eases the border).
+- One accent. State colours appear only as small text and pill tints. The only lit accents are the selected nav
+  item's bar and the focus ring.
+- At most three type sizes per view. No decorative glyphs or icons, only functional marks (disclosure, check).
 - Fonts are bundled under the SIL Open Font License (`crates/app/assets/fonts/`). Inter is used for UI text.
   JetBrains Mono (`theme::MONO`) is used for numbers, times, timestamps, counts, versions and shortcuts.
-- Contrast: a unit test checks that every text token used on every surface reaches at least 4.5:1 (WCAG AA).
-  Violet is never used as text.
+- Contrast: a unit test checks that every text token on every surface reaches at least 4.5:1 (WCAG AA), and
+  `TEXT_ON_ACCENT` on `ACCENT`.
+
+Enforcement: `scripts/check-calm.sh` runs in `scripts/gate.sh`. It scans the Rust UI (comments ignored) and fails
+on a `Shadow { .. }` literal or `blur_radius`, any gradient, the removed hover knobs (`hover_glow`, `HOVER_LIFT`,
+`CARD_LIFT`, `PRESS_SCALE`), any transform / lift / shadow / glow in `ui/press.rs`, and any fn handling a
+Hovered / Pressed status that scales, translates or sets a shadow. If CSS ever appears, it fails on `box-shadow` or
+`transform: scale/translate` inside `:hover` / `:active` rules. `--self-test` proves each rule catches a bad sample.
+The theme tests check that every button style in every status has no shadow, a hairline border and a flat fill,
+that the base is neutral and the hover step small, and that the check script and its self-test pass.
 
 ## UI shell and page convention (v0.2.0)
 

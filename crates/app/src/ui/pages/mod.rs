@@ -4,7 +4,7 @@
 pub mod evidence;
 pub mod mail_body;
 
-use crate::theme::{self, color, size_extra};
+use crate::theme::{self, color, size};
 use crate::ui::Message;
 use iced::widget::{container, responsive, text};
 use iced::{Color, Element, Font, Length};
@@ -87,7 +87,7 @@ pub fn fit<'a>(s: &'a str, size: f32, font: Font, color: Color) -> Element<'a, M
 /// Small-caps section label ("WHY IT MATTERS").
 pub fn label<'a>(s: &'a str) -> text::Text<'a> {
     text(s)
-        .size(size_extra::LABEL)
+        .size(size::SMALL)
         .font(theme::SANS_SEMIBOLD)
         .color(color::TEXT_MUTED)
 }
@@ -110,16 +110,16 @@ pub fn initials(name: &str) -> String {
     out
 }
 
-/// Initials disc, tinted by a stable per-name accent.
+/// Initials disc (neutral).
 pub fn avatar<'a>(name: &str, d: f32) -> Element<'a, Message> {
     container(
         text(initials(name))
-            .size(d * 0.38)
+            .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD),
     )
     .center_x(Length::Fixed(d))
     .center_y(Length::Fixed(d))
-    .style(theme::avatar(theme::accent_for(name)))
+    .style(theme::avatar(color::TEXT_MUTED))
     .into()
 }
 

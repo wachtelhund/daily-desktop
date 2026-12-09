@@ -31,7 +31,7 @@ fn look(s: &UpdateState) -> Option<Look> {
     Some(match s {
         UpdateState::Idle | UpdateState::UpToDate { .. } => return None,
         UpdateState::Checking => l(
-            color::VIOLET,
+            color::ACCENT,
             false,
             "Checking for updates",
             None,
@@ -39,7 +39,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Available { version } => l(
-            color::CYAN,
+            color::ACCENT,
             false,
             "Update available",
             Some(format!("v{version}")),
@@ -47,7 +47,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Downloading { version } => l(
-            color::MAGENTA,
+            color::ACCENT,
             false,
             "Downloading",
             Some(format!("v{version}")),
@@ -55,7 +55,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Ready { version } => l(
-            color::CYAN,
+            color::ACCENT,
             true,
             "Update ready",
             Some(format!("v{version}")),
@@ -63,7 +63,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             true,
         ),
         UpdateState::Installing { version } => l(
-            color::MAGENTA,
+            color::ACCENT,
             true,
             "Restarting",
             Some(format!("v{version}")),
@@ -71,7 +71,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::RolledBack { from, to } => l(
-            color::ORANGE,
+            color::URGENT,
             false,
             "Rolled back",
             Some(format!("v{to}")),
@@ -79,7 +79,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Failed { message } => l(
-            color::ORANGE,
+            color::URGENT,
             false,
             "Update failed",
             None,
@@ -111,11 +111,11 @@ pub fn view<'a>(s: &UpdateState) -> Option<Element<'a, Message>> {
     .align_y(Alignment::Center);
     if let Some(v) = lk.version {
         head = head.push(iced::widget::space::horizontal());
-        head = head.push(mono(v).size(size::CAPTION).font(theme::MONO_BOLD));
+        head = head.push(mono(v).size(size::SMALL).font(theme::MONO_BOLD));
     }
     let mut c = column![head].spacing(space::SM);
     if let Some(d) = lk.detail {
-        c = c.push(text(d).size(size::CAPTION).color(color::TEXT_MUTED));
+        c = c.push(text(d).size(size::SMALL).color(color::TEXT_MUTED));
     }
     if lk.restart {
         c = c.push(

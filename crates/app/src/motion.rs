@@ -10,12 +10,14 @@
 //! - All durations and curves are the tokens below.
 //! - Reduce motion ([`set_reduced`], also seeded from macOS): every motion
 //!   becomes instant, except fades which shorten to [`dur::FADE_REDUCED`].
+//! - Calm (v0.5.2): plain ease-out, 150-200 ms, nothing overshoots or
+//!   bounces (no springs), nothing scales, nothing reacts to hover by moving.
 //!
-//! Building blocks: [`ease`] curves, [`Spring`] (closed-form damped spring),
+//! Building blocks: [`ease`] curves,
 //! [`Tween`] (start + duration + curve), [`Animated<T>`] (a value that moves
 //! to new targets), [`stagger`] (cascades), [`pulse`] (decaying pulse),
 //! [`Clock`] (frame clock and keep-alive deadline). Widgets that apply them
-//! (enter, veil, scanline...) are in `ui/anim.rs`.
+//! (enter, veil, strike...) are in `ui/anim.rs`.
 
 #![allow(dead_code)] // shared kit: pages adopt it progressively
 
@@ -28,24 +30,26 @@ pub mod dur {
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
-    /// Hover / focus colour changes; hover lift / glow.
+    /// Hover / focus colour and border changes.
     pub const HOVER: Duration = ms(120);
     /// Small state changes (chips, toggles).
     pub const FAST: Duration = ms(160);
     /// Card entrance (fade + rise).
-    pub const ENTER: Duration = ms(240);
+    pub const ENTER: Duration = ms(180);
     /// Gap between cascaded entrances.
     pub const STAGGER: Duration = ms(30);
     /// View transition (shared-axis slide + fade).
-    pub const VIEW: Duration = ms(260);
-    /// Next-step checkbox: fill + check pop.
-    pub const CHECK: Duration = ms(200);
+    pub const VIEW: Duration = ms(180);
+    /// Side panels (AI, Activity) and the palette in/out.
+    pub const PANEL: Duration = ms(200);
+    /// Next-step checkbox fill.
+    pub const CHECK: Duration = ms(150);
     /// Next-step strike-through drawing across the text.
-    pub const STRIKE: Duration = ms(260);
+    pub const STRIKE: Duration = ms(180);
     /// Action status change (chip colour, progress in/out).
-    pub const STATUS: Duration = ms(220);
+    pub const STATUS: Duration = ms(180);
     /// Cards moving to their new place after a push (layout animation).
-    pub const REORDER: Duration = ms(280);
+    pub const REORDER: Duration = ms(200);
     /// A finished state ("Synced", "Sent") holds its check this long.
     pub const DONE_HOLD: Duration = ms(1400);
     /// Boot scanline sweep, total (spec: <= 600 ms).
@@ -54,8 +58,8 @@ pub mod dur {
     pub const PULSE: Duration = ms(900);
     /// Count-up of stats.
     pub const COUNT: Duration = ms(700);
-    /// Palette open (scale + fade).
-    pub const PALETTE: Duration = ms(200);
+    /// Palette open (fade).
+    pub const PALETTE: Duration = ms(160);
     /// Setup dot "pop" + ring burst.
     pub const POP: Duration = ms(300);
     /// Waiting-dot breathing period.
@@ -64,10 +68,8 @@ pub mod dur {
     pub const FLOW: Duration = ms(6000);
     /// Ambient grid drift: one grid cell.
     pub const DRIFT: Duration = ms(4000);
-    /// Press squeeze (quick, so a click still feels instant).
-    pub const PRESS: Duration = ms(90);
-    /// A card leaving the list (fade + shrink in place).
-    pub const EXIT: Duration = ms(200);
+    /// A card leaving the list (fades in place).
+    pub const EXIT: Duration = ms(160);
     /// Fades under Reduce motion.
     pub const FADE_REDUCED: Duration = ms(120);
 }
@@ -79,13 +81,6 @@ pub mod dist {
     /// Height of one Ongoing card row plus its gap, used only when a card
     /// was never drawn (cards are measured where they are drawn).
     pub const CARD_ROW: f32 = 212.0;
-    /// Hover lift of a button / card.
-    pub const HOVER_LIFT: f32 = 1.0;
-    pub const CARD_LIFT: f32 = 2.0;
-    /// Scale lost at full press (97 %).
-    pub const PRESS_SQUEEZE: f32 = 0.03;
-    /// Scale a leaving card shrinks to.
-    pub const EXIT_SCALE: f32 = 0.96;
     /// Side panel (AI, Activity) slide in/out.
     pub const PANEL: f32 = 48.0;
     /// View transition slide.
@@ -120,12 +115,6 @@ pub mod ease {
             1.0 - 2f32.powf(-10.0 * t)
         }
     }
-    /// Slight overshoot (pops).
-    pub fn out_back(t: f32) -> f32 {
-        const C1: f32 = 1.70158;
-        const C3: f32 = C1 + 1.0;
-        1.0 + C3 * (t - 1.0).powi(3) + C1 * (t - 1.0).powi(2)
-    }
 }
 
 static REDUCED: AtomicBool = AtomicBool::new(false);
@@ -148,56 +137,6 @@ pub fn system_reduce_motion() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
 }
 
-/// A damped spring from 0 to 1 with zero initial velocity, in closed form.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Spring {
-    /// Natural frequency (rad/s).
-    pub omega: f32,
-    /// Damping ratio (<1 overshoots).
-    pub zeta: f32,
-}
-
-impl Spring {
-    /// View transitions and the matter detail: ease-out, no overshoot,
-    /// settles in ~260 ms.
-    pub const VIEW: Spring = Spring {
-        omega: 30.0,
-        zeta: 0.9,
-    };
-    /// Palette, panels and modals: snappy, a hair of overshoot, ~250 ms.
-    pub const SNAPPY: Spring = Spring {
-        omega: 36.0,
-        zeta: 0.78,
-    };
-    /// Pops (setup dots): bouncy.
-    pub const BOUNCY: Spring = Spring {
-        omega: 26.0,
-        zeta: 0.5,
-    };
-
-    /// Position at `t` seconds (0 -> 1).
-    pub fn at(self, t: f32) -> f32 {
-        if t <= 0.0 {
-            return 0.0;
-        }
-        let (w, z) = (self.omega, self.zeta);
-        if z < 1.0 {
-            let wd = w * (1.0 - z * z).sqrt();
-            1.0 - (-z * w * t).exp() * ((wd * t).cos() + z * w / wd * (wd * t).sin())
-        } else {
-            // Critically damped (over-damped treated as critical).
-            1.0 - (-w * t).exp() * (1.0 + w * t)
-        }
-    }
-
-    /// Time until it stays within 0.1 % of the target.
-    pub fn settle(self) -> Duration {
-        // Envelope e^{-zeta*omega*t} < 1e-3.
-        let z = self.zeta.min(1.0);
-        Duration::from_secs_f32(6.9 / (z * self.omega))
-    }
-}
-
 /// How a motion behaves under Reduce motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -211,7 +150,6 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy)]
 pub enum Curve {
     Ease(ease::Curve),
-    Spring(Spring),
 }
 
 /// A one-shot animation: progress 0..=1 from `start`.
@@ -231,16 +169,6 @@ impl Tween {
             delay: Duration::ZERO,
             dur,
             curve: Curve::Ease(curve),
-            kind: Kind::Move,
-        }
-    }
-
-    pub fn spring(start: Instant, s: Spring) -> Self {
-        Self {
-            start,
-            delay: Duration::ZERO,
-            dur: s.settle(),
-            curve: Curve::Spring(s),
             kind: Kind::Move,
         }
     }
@@ -265,7 +193,7 @@ impl Tween {
         }
     }
 
-    /// Progress at `now` (may overshoot 1 for springs / out_back).
+    /// Progress at `now` (0..=1).
     pub fn at(&self, now: Instant) -> f32 {
         let (total, curve) = self.effective();
         let Some(curve) = curve else { return 1.0 };
@@ -284,13 +212,6 @@ impl Tween {
                     1.0
                 } else {
                     f(t.as_secs_f32() / dur.as_secs_f32())
-                }
-            }
-            Curve::Spring(s) => {
-                if t >= dur {
-                    1.0
-                } else {
-                    s.at(t.as_secs_f32())
                 }
             }
         }
@@ -482,24 +403,24 @@ mod tests {
             ease::out_cubic,
             ease::in_out_cubic,
             ease::out_expo,
-            ease::out_back,
         ] {
             assert!(f(0.0).abs() < 1e-4);
             assert!((f(1.0) - 1.0).abs() < 1e-4);
         }
     }
 
+    /// v0.5.2 calm: no curve overshoots its end (no bounce anywhere).
     #[test]
-    fn springs_settle_and_bouncy_overshoots() {
-        for s in [Spring::VIEW, Spring::SNAPPY, Spring::BOUNCY] {
-            let end = s.settle().as_secs_f32();
-            assert!((s.at(end) - 1.0).abs() < 2e-3, "{s:?}");
-            assert!(end < 1.0, "settles within a second");
+    fn no_curve_overshoots() {
+        for f in [
+            ease::linear,
+            ease::out_cubic,
+            ease::in_out_cubic,
+            ease::out_expo,
+        ] {
+            let peak = (0..=100).map(|i| f(i as f32 / 100.0)).fold(0.0, f32::max);
+            assert!(peak <= 1.0 + 1e-4);
         }
-        let peak = (1..100)
-            .map(|i| Spring::BOUNCY.at(i as f32 / 100.0))
-            .fold(0.0, f32::max);
-        assert!(peak > 1.05);
     }
 
     #[test]

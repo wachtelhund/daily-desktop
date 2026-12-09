@@ -27,7 +27,13 @@ Read-only against the user's data by default; no writes to Mail/Calendar/GitHub 
 - UI screenshots only if the screen is unlocked; otherwise skip and say so.
 - End with a concise summary: what changed, gate result, open issues.
 
-## Theme: calm dark (v0.5.1, Hampus 16:17) – SUPERSEDES every glow / neon / gradient-border rule below (CYBERPUNK, v0.2.0 REDESIGN, MOTION items 3, 4, 7)
+## Theme: calm (v0.5.2, Hampus 2026-12-09) – SUPERSEDES every theme, glow and motion-effect rule below
+- Premium, restrained tool feel (Linear, Things, Raycast). Neutral greys + ONE accent (violet `color::ACCENT`); state colours (`OK`, `URGENT`) only as small text/pill tints. Tokens in `crates/app/src/theme.rs` only.
+- No shadows, glows or gradients anywhere, for any status. Nothing grows, shrinks, lifts or moves on hover or press: hover = a small lightness step and/or a lighter neutral border (120 ms ease, instant under Reduce motion); press = a tint. Plain ease-out, no overshoot.
+- One radius scale 4/6/8 (`ROUND` for circles only), three type sizes (12/14/24; hierarchy by weight and colour), 4 px spacing scale, no decorative glyphs or icons. Primary button: solid accent.
+- Enforced by `scripts/check-calm.sh` (run by `scripts/gate.sh`; `--self-test` too) and the theme unit tests: it fails on any shadow literal, gradient, removed hover knob, transform/lift/glow in `ui/press.rs`, scale/translate/shadow in Hovered/Pressed style code, and box-shadow/transform in CSS :hover/:active rules. Details: ARCHITECTURE.md, "Theme: calm".
+
+## Theme: calm dark (v0.5.1, Hampus 16:17) – superseded by v0.5.2 above
 - No glow: no box shadows, no neon or gradient borders on cards, badges, pills, chips or buttons. Flat surfaces, 1 px hairline borders, restrained accents (state colours tint borders/fills at low alpha only; tokens `theme::tone`, `theme::stroke`). The only lit accents: the selected nav item's bar and the focus ring.
 - Motion stays (owner daily-ui3, v0.5.1): 150-300 ms ease-out springs, shared motion tokens, reduce motion honoured.
 

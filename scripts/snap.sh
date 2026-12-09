@@ -11,6 +11,8 @@
 #                                      contact sheets anim-<name>-sheet.png, ANIM.md
 #                                      (SNAP_FRAMES_MS=0,40,80 overrides timestamps)
 #   scripts/snap.sh --video            --frames plus an mp4 per animation (needs ffmpeg; skipped otherwise)
+#   scripts/snap.sh --hover            a real cursor: hover-card, hover-button, hover-row,
+#                                      press-button -> snap/<name>.png
 #   scripts/snap.sh --bench-anim       real window: frame time p50/p99 while animating
 # Uses iced_test's simulator with the tiny-skia renderer: no window, no GPU,
 # works while the screen is locked. Frames are 2880x1800 (1440x900 @2x).
@@ -28,7 +30,11 @@ case "${1:-}" in
     run ui::snap::snap_all
     # GitHub / AI panel / update pill with long text at 900x600 .. 1920x1080.
     run ui::snap_ui3::snap_ui3_sizes
+    run ui::snap_ui3::snap_hover
     echo "index: $SNAP_DIR/INDEX.md"
+    ;;
+  --hover)
+    run ui::snap_ui3::snap_hover
     ;;
   --long)
     SNAP_SETS=long run ui::snap::snap_all
@@ -62,7 +68,7 @@ case "${1:-}" in
     rm -rf "$home"
     ;;
   *)
-    echo "usage: scripts/snap.sh [--long|--sizes [LIST]|--frames|--video|--bench-anim]" >&2
+    echo "usage: scripts/snap.sh [--long|--sizes [LIST]|--frames|--video|--hover|--bench-anim]" >&2
     exit 2
     ;;
 esac
