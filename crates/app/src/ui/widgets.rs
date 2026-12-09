@@ -46,7 +46,7 @@ pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 
 /// Average glyph advance as a share of the font size (conservative, so an
 /// estimate errs toward an earlier ellipsis, never toward overflow).
-const ADVANCE_SANS: f32 = 0.56;
+pub const ADVANCE_SANS: f32 = 0.56;
 const ADVANCE_MONO: f32 = 0.62;
 /// Line height as a share of the font size.
 pub const LINE: f32 = 1.35;
