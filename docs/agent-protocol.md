@@ -68,6 +68,40 @@ Nod >= 0.6.0 keeps the secret or header value in the macOS Keychain, never in a 
 Older versions keep the URL in `~/.nod/agent.json` and the secret in
 `~/.nod/agent-webhook-secret`.
 
+### 2.1.1 Pairing with a connection link (Nod >= 0.7.0)
+
+The easy way: the user presses **Copy connection link** in Nod (onboarding or Settings >
+Agent) and pastes the link to their agent. The link points at
+[`docs/agent-setup.md`](agent-setup.md), the step-by-step page written for agents, and ends in
+`#nod-pair=<CODE>`. `CODE` is `NODP-` plus four groups of four Crockford base32 characters, for
+example `NODP-7K2M-Q9XA-4DTH-W6RE`. The link holds no webhook URL, secret, host or user name.
+
+The agent exchanges the code on the user's Mac:
+
+```
+nod agent pair <CODE> --url <webhook url> [--auth hmac|header] [--header-name N] [--name "<agent name>"] [--secret-stdin] [--json]
+```
+
+- `hmac` (default): Nod generates the secret, stores it in the Keychain and prints it **once**
+  for the agent to keep in its own secret store. With `--secret-stdin` the agent chooses the
+  secret instead.
+- `header`: the agent gives the header's value on stdin (`--secret-stdin`), never in argv.
+- Nod then sends the signed `ping` and prints ok, HTTP status and latency. The code is consumed
+  only when the connection was saved.
+
+Security model:
+
+- The code is a short-lived bearer **pairing** code, not a credential: it cannot sign requests,
+  expires after 15 minutes, works once, and dies after 5 wrong tries. One code is active at a
+  time; a new link invalidates the old one. Nod stores only a salted SHA-256 hash of it.
+- The long-lived HMAC secret is never in the link and never in the repository. Nod creates it
+  and shows it once, to the agent, over the local `nod` command.
+- Pairing sends nothing over the network except Nod's own `ping` to the URL the agent gave.
+- Residual risks: anyone with the code **and** a shell on the Mac within the 15 minutes could
+  pair (with a shell they could already run `nod`); chat transcripts keep the link (harmless
+  after expiry or use); the agent must keep the secret in a proper secret store. Rotate by
+  copying a new link and pairing again.
+
 ### 2.2 Request format
 
 Every request is an HTTP `POST` with these headers:
@@ -138,7 +172,7 @@ export function verify(secret: string, header: string, rawBody: Buffer, toleranc
 - `ping` (Nod >= 0.6.0, sent only when the user clicks "Test connection"): answer 2xx and do
   **nothing else**. No result is needed.
 
-<!-- check: pending-request -->
+<!-- check: ping -->
 ```json
 {"schema":"v1","request_id":"r-ping-1","kind":"ping","title":"Connection test"}
 ```
@@ -842,6 +876,8 @@ socket, or work on the local store directly when the app is closed.
 | `nod agent test` | Send one signed test request now (exit code 1 if not delivered). |
 | `nod agent connect --url <u> --auth hmac\|header [--header-name N] --secret-stdin` | Nod >= 0.6.0: connect an agent. The secret goes to the Keychain. |
 | `nod agent disconnect` / `nod agent ping` | Nod >= 0.6.0: forget the connection / send a `ping` on demand. |
+| `nod agent pair <CODE> --url <u> [--auth hmac\|header] [--header-name N] [--name N] [--secret-stdin]` | Nod >= 0.7.0: connect with the code from a connection link (section 2.1.1). Prints a generated HMAC secret once. |
+| `nod agent link` | Nod >= 0.7.0: print a new connection link (invalidates the previous one). For tests and operators; the app's button does the same. |
 | `nod notifications on\|off\|status` | Desktop notifications and dock badge for finished requests. |
 | `nod mcp` | Serve the control tools over MCP (stdio). |
 
