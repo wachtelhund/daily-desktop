@@ -472,14 +472,10 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
     if crate::theme::quest() {
         // The same panel as a quest window: the title on the plate, with
         // Accept and the close X; the conversation on the parchment.
-        let banner = super::quest_window::banner(
-            &c.title,
-            super::quest_window::TITLE_PANEL,
-            Some(Message::CloseModal),
-        );
+        let banner = super::quest_window::banner(name, Some(Message::CloseModal));
         let foot = super::quest_window::footer(vec![do_it(app, c)], Vec::new());
         let rest = column![
-            super::quest_window::subtitle(format!("Conversation with {name}")),
+            super::quest_window::title_block(&c.title, Some(format!("Conversation with {name}"))),
             summary,
             super::memory::view(app, &c.memory),
             container(body).height(Length::Fill),

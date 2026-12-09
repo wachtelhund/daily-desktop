@@ -778,13 +778,16 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
         c = c.push(a);
     }
     if quest {
-        let banner = super::quest_window::banner(
-            "Let AI fix it",
-            super::quest_window::TITLE_PANEL,
-            Some(Message::CloseModal),
-        );
-        let c = column![super::quest_window::subtitle("It proposes. You decide."), c]
-            .spacing(space::LG);
+        let banner =
+            super::quest_window::banner(super::fix::agent_name(app), Some(Message::CloseModal));
+        let c = column![
+            super::quest_window::title_block(
+                "Let AI fix it",
+                Some("It proposes. You decide.".into())
+            ),
+            c
+        ]
+        .spacing(space::LG);
         let body = scrollable(c.padding(iced::Padding::ZERO.right(space::MD)))
             .style(theme::scrollbar)
             .height(Length::Fill)
