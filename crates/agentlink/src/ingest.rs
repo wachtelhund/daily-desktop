@@ -1025,6 +1025,9 @@ struct MatterV1 {
     /// v0.8.0: reopen a matter the user closed (else Nod keeps it closed).
     #[serde(default)]
     reopen: bool,
+    /// v0.8.2: common | rare | epic | legendary (missing or unknown: common).
+    #[serde(default)]
+    rarity: Option<String>,
 }
 
 /// A validated matters payload.
@@ -1237,7 +1240,18 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
         if m.reopen {
             reopen.insert(m.id.clone());
         }
+        let rarity = match m.rarity.as_deref() {
+            None => daily_core::matters::Rarity::Common,
+            Some(r) => daily_core::matters::Rarity::parse(r).unwrap_or_else(|| {
+                warnings.push(format!(
+                    "{}: rarity {r:?} unknown; read as common (common, rare, epic, legendary)",
+                    m.id
+                ));
+                daily_core::matters::Rarity::Common
+            }),
+        };
         items.push(Matter {
+            rarity,
             actions: Vec::new(),
             title,
             status,
@@ -1387,13 +1401,16 @@ pub const MAX_MATTER_ACTIONS: usize = 10;
 pub const MAX_HINTS: usize = 10;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AgentEnvelope {
     schema: Option<String>,
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
     items: Vec<Value>,
+    /// Anything else at the top level (`kind`, `request_id` beside the envelope, ...): ignored
+    /// with a note (v0.8.2; was a rejection).
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -1462,7 +1479,12 @@ struct ProposalV1 {
 struct AgentV1 {
     request_id: String,
     kind: AgentKind,
-    status: ResultStatus,
+    /// Required by the protocol; when missing, derived from the content (v0.8.2).
+    #[serde(default)]
+    status: Option<ResultStatus>,
+    /// `markdown` (default) | `text` | `html`.
+    #[serde(default)]
+    format: Option<String>,
     #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
@@ -1538,6 +1560,13 @@ pub struct AgentUpdate {
     pub memory: Option<daily_core::matters::MemoryChange>,
     /// Actions and memory entries that were skipped or cut (the rest of the result is kept).
     pub item_warnings: Vec<String>,
+    /// Tolerated slips (status derived, unknown format): reported in the ingest output only,
+    /// never as a warning on the Activity row.
+    pub notes: Vec<String>,
+    /// `status` was missing and derived from the content: it never undoes a final status.
+    pub status_derived: bool,
+    /// The result's text format, when the agent named one (absent = keep; new = markdown).
+    pub format: Option<daily_core::format::MessageFormat>,
 }
 
 /// A validated `nod ingest agent` payload.
@@ -1642,6 +1671,17 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     if env.items.len() > MAX_ITEMS {
         e.push("items", format!("at most {MAX_ITEMS} per batch"));
     }
+    let mut batch_notes = Vec::new();
+    if !env.extra.is_empty() {
+        let keys: Vec<&str> = env.extra.keys().map(String::as_str).collect();
+        batch_notes.push(format!(
+            "top-level {} ignored: request_id, kind and status belong inside each item",
+            keys.iter()
+                .map(|k| format!("`{k}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let mut ids = HashSet::new();
     let mut items = Vec::new();
     let mut pings = Vec::new();
@@ -1689,6 +1729,38 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
         let p = |f: &str| format!("items[{i}].{f}");
         check_id(&mut e, &p("request_id"), &a.request_id, &mut ids);
         check_link(&mut e, &p("link"), &a.link);
+        let mut notes = Vec::new();
+        let has_text = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let (status, status_derived) = match a.status {
+            Some(s) => (s, false),
+            None if a.proposal.is_some() || has_text(&a.draft) || a.actions.is_some() => {
+                notes.push("status missing; read as \"needs_you\" (status is required)".into());
+                (ResultStatus::NeedsYou, true)
+            }
+            None if has_text(&a.summary) => {
+                notes.push("status missing; read as \"done\" (status is required)".into());
+                (ResultStatus::Done, true)
+            }
+            None => {
+                e.push(
+                    p("status"),
+                    "missing; one of pending, running, needs_you, done, failed (or ok, error)",
+                );
+                (ResultStatus::Done, true)
+            }
+        };
+        let format = match a.format.as_deref() {
+            None => None,
+            Some(f) => match daily_core::format::MessageFormat::parse(f) {
+                Some(f) => Some(f),
+                None => {
+                    notes.push(format!(
+                        "format {f:?} unknown; read as markdown (markdown, text or html)"
+                    ));
+                    Some(daily_core::format::MessageFormat::Markdown)
+                }
+            },
+        };
         let actions = a.actions.map(|v| {
             if v.len() > MAX_HINTS {
                 e.push(p("actions"), format!("at most {MAX_HINTS}"));
@@ -1726,7 +1798,10 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
         items.push(AgentUpdate {
             request_id: a.request_id,
             kind: a.kind,
-            status: a.status,
+            status,
+            status_derived,
+            format,
+            notes,
             summary: short(a.summary, MAX_TEXT_CHARS * 4),
             draft: long_text(&mut e, &p("draft"), a.draft),
             error: short(a.error, MAX_TEXT_CHARS),
@@ -1755,7 +1830,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     e.finish()?;
     Ok(AgentBatch {
         items,
-        warnings: Vec::new(),
+        warnings: batch_notes,
         pings,
     })
 }
@@ -2433,7 +2508,9 @@ pub fn merge_result(
     u: AgentUpdate,
     now: DateTime<Utc>,
 ) -> Result<AgentResult, String> {
+    let had_prev = prev.is_some();
     let mut r = prev.unwrap_or_else(|| AgentResult {
+        format: Default::default(),
         request_id: u.request_id.clone(),
         kind: u.kind,
         status: u.status,
@@ -2456,13 +2533,21 @@ pub fn merge_result(
             r.kind.as_str()
         ));
     }
-    r.status = u.status;
+    // A derived status (the agent left it out) never undoes a final one.
+    if !(u.status_derived && had_prev && r.status.is_final()) {
+        r.status = u.status;
+    }
     r.received_at = now;
+    if let Some(f) = u.format {
+        r.format = f;
+    }
+    // HTML is stored sanitized only (the allowlist), whatever the agent sent.
+    let clean = |s: String| r.format.clean(&s);
     if u.summary.is_some() {
-        r.summary = u.summary;
+        r.summary = u.summary.map(clean);
     }
     if u.draft.is_some() {
-        r.draft = u.draft;
+        r.draft = u.draft.map(clean);
     }
     if u.error.is_some() {
         r.error = u.error;
@@ -2488,7 +2573,7 @@ pub fn merge_result(
             proposed_at: Some(now),
         });
         if let Some(s) = u.proposal_summary {
-            p.summary = s;
+            p.summary = r.format.clean(&s);
         }
         for x in u.proposal_actions.into_iter().flatten() {
             let id = x.action_id.clone();
@@ -2718,7 +2803,10 @@ mod tests {
                 .contains("only for kinds \"fix\", \"act\" and \"do_it\"")
         );
         assert!(bad(&|v| v["source"] = json!("gmail")).contains("source"));
-        assert!(bad(&|v| v["mode"] = json!("replace")).contains("$"));
+        // v0.8.2: extra top-level fields are ignored with a note, not rejected.
+        let mut v = sample_agent_legacy();
+        v["mode"] = json!("replace");
+        assert!(parse_agent(&v).unwrap().warnings[0].contains("`mode`"));
         assert!(
             bad(&|v| {
                 let a = v["items"][0]["proposal"]["actions"][0].clone();
@@ -3138,5 +3226,171 @@ mod tests {
         assert!(err(with(deep, "x")).contains("nested deeper than 8"));
         assert!(err(with(json!({"b": "x".repeat(33 * 1024)}), "x")).contains("larger than 32 KiB"));
         assert!(err(with(json!({}), "Proposal Expired")).contains("snake_case"));
+    }
+
+    // --- v0.8.2: tolerant results, format, rarity --------------------------------------
+
+    fn one(item: Value) -> AgentBatch {
+        parse_agent(&json!({"schema": "v1", "source": "agent", "items": [item]})).unwrap()
+    }
+
+    #[test]
+    fn missing_status_is_derived_with_a_note() {
+        let b = one(
+            json!({"request_id": "r1", "kind": "do_it", "summary": "Two things to approve",
+            "proposal": {"summary": "Send it", "actions": []}}),
+        );
+        let u = &b.items[0];
+        assert_eq!((u.status, u.status_derived), (ResultStatus::NeedsYou, true));
+        assert!(u.notes[0].contains("status missing"), "{:?}", u.notes);
+        assert!(u.item_warnings.is_empty(), "a note, not a row warning");
+        let b = one(json!({"request_id": "r2", "kind": "fix", "draft": "Hi Ada,"}));
+        assert_eq!(b.items[0].status, ResultStatus::NeedsYou);
+        let b = one(json!({"request_id": "r3", "kind": "approve", "summary": "Sent."}));
+        assert_eq!(b.items[0].status, ResultStatus::Done);
+        // Nothing to show: still rejected, with the valid values named.
+        let e = parse_agent(
+            &json!({"schema": "v1", "items": [{"request_id": "r4", "kind": "approve"}]}),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("items[0].status") && e.contains("needs_you"),
+            "{e}"
+        );
+        // An explicit status always wins.
+        let b = one(json!({"request_id": "r5", "kind": "fix", "status": "done", "draft": "x"}));
+        assert_eq!(
+            (b.items[0].status, b.items[0].status_derived),
+            (ResultStatus::Done, false)
+        );
+    }
+
+    #[test]
+    fn a_derived_status_never_undoes_a_final_one() {
+        let done = merge_result(
+            None,
+            one(json!({"request_id": "r1", "kind": "approve", "status": "done", "summary": "Sent."})).items.remove(0),
+            Utc::now(),
+        )
+        .unwrap();
+        let again = one(
+            json!({"request_id": "r1", "kind": "approve", "summary": "Sent, and filed.",
+            "actions": []}),
+        )
+        .items
+        .remove(0);
+        assert_eq!(again.status, ResultStatus::NeedsYou);
+        let r = merge_result(Some(done), again, Utc::now()).unwrap();
+        assert_eq!(r.status, ResultStatus::Done);
+        assert_eq!(r.summary.as_deref(), Some("Sent, and filed."));
+    }
+
+    #[test]
+    fn extra_top_level_fields_are_ignored_with_a_note() {
+        let b = parse_agent(&json!({"schema": "v1", "source": "agent", "kind": "fix",
+            "request_id": "r1", "items": [{"request_id": "r1", "kind": "fix", "status": "done"}]}))
+        .unwrap();
+        assert_eq!(b.items.len(), 1);
+        assert_eq!(b.warnings.len(), 1);
+        assert!(b.warnings[0].contains("`kind`") && b.warnings[0].contains("`request_id`"));
+        // Still a v1 envelope: schema and source are checked as before.
+        assert!(parse_agent(&json!({"schema": "v2", "items": []})).is_err());
+    }
+
+    #[test]
+    fn format_is_stored_and_html_is_sanitized() {
+        use daily_core::format::MessageFormat as F;
+        let u = one(json!({"request_id": "r1", "kind": "ask", "status": "done", "format": "html",
+            "summary": "<p onclick=\"x()\">Hi <script>alert(1)</script><a href=\"javascript:x\">a</a> <img src=\"https://tracker.example.invalid/p.gif\"><strong>ok</strong></p>"}))
+        .items
+        .remove(0);
+        assert_eq!(u.format, Some(F::Html));
+        let r = merge_result(None, u, Utc::now()).unwrap();
+        assert_eq!(r.format, F::Html);
+        assert_eq!(
+            r.summary.as_deref(),
+            Some("<p>Hi <a>a</a> <strong>ok</strong></p>")
+        );
+        // Later pushes without `format` keep html, and are sanitized too.
+        let u2 = one(json!({"request_id": "r1", "kind": "ask", "status": "done",
+            "summary": "<b>again</b><script>x</script>"}))
+        .items
+        .remove(0);
+        assert_eq!(u2.format, None);
+        let r = merge_result(Some(r), u2, Utc::now()).unwrap();
+        assert_eq!(r.summary.as_deref(), Some("<b>again</b>"));
+        // Absent = markdown (not serialized); text stays literal; unknown = markdown + note.
+        let r = merge_result(
+            None,
+            one(json!({"request_id": "r2", "kind": "ask", "status": "done",
+            "summary": "**bold** <b>x</b>"}))
+            .items
+            .remove(0),
+            Utc::now(),
+        )
+        .unwrap();
+        assert_eq!(r.format, F::Markdown);
+        assert!(serde_json::to_value(&r).unwrap().get("format").is_none());
+        let r = merge_result(
+            None,
+            one(json!({"request_id": "r3", "kind": "ask", "status": "done",
+            "format": "text", "summary": "<b>x</b> • a • b"}))
+            .items
+            .remove(0),
+            Utc::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            (r.format, r.summary.as_deref()),
+            (F::Text, Some("<b>x</b> • a • b"))
+        );
+        assert_eq!(serde_json::to_value(&r).unwrap()["format"], "text");
+        let u = one(json!({"request_id": "r4", "kind": "ask", "status": "done", "format": "rtf", "summary": "x"}))
+            .items
+            .remove(0);
+        assert_eq!(u.format, Some(F::Markdown));
+        assert!(u.notes[0].contains("rtf"));
+    }
+
+    #[test]
+    fn matter_rarity_parses_with_a_common_default() {
+        use daily_core::matters::Rarity as R;
+        let mut v = sample_matters();
+        let base = v["items"][0].clone();
+        let mut items = Vec::new();
+        for (i, r) in [
+            Some("legendary"),
+            Some("Epic"),
+            Some("rare"),
+            Some("mythic"),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut m = base.clone();
+            m["id"] = json!(format!("m{i}"));
+            if let Some(r) = r {
+                m["rarity"] = json!(r);
+            }
+            items.push(m);
+        }
+        v["items"] = json!(items);
+        let b = parse_matters(&v).unwrap();
+        let got: Vec<R> = b.items.iter().map(|m| m.rarity).collect();
+        assert_eq!(got, [R::Legendary, R::Epic, R::Rare, R::Common, R::Common]);
+        assert!(b.warnings.iter().any(|w| w.contains("mythic")));
+        // Stored matters: an unknown value read back is common; common is not written.
+        let mut m: serde_json::Value = serde_json::to_value(&b.items[0]).unwrap();
+        assert_eq!(m["rarity"], "legendary");
+        m["rarity"] = json!("mythic");
+        let back: Matter = serde_json::from_value(m).unwrap();
+        assert_eq!(back.rarity, R::Common);
+        assert!(serde_json::to_value(&back).unwrap().get("rarity").is_none());
+        assert_eq!(
+            (R::Rare.hex(), R::Epic.hex(), R::Legendary.hex()),
+            ("#0070dd", "#a335ee", "#ff8000")
+        );
     }
 }
