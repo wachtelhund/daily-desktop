@@ -333,22 +333,68 @@ impl Form {
 pub mod backend {
     use super::{Current, Hidden, Ping, Request};
 
+    /// The saved connection (agent.json), without its secret.
     #[cfg(not(test))]
     pub fn current() -> Option<Current> {
-        None
+        let c = daily_connection::load(&crate::agent::dir())
+            .ok()
+            .flatten()?;
+        Some(Current {
+            name: c.agent_name.clone().unwrap_or_default(),
+            url: c.webhook_url.clone(),
+            header: match &c.auth {
+                daily_connection::AuthMode::Header { name } => Some(name.clone()),
+                daily_connection::AuthMode::Hmac => None,
+            },
+        })
     }
 
+    /// Save to agent.json + Keychain; returns a generated secret (shown once).
+    #[cfg(not(test))]
+    pub fn save(r: Request) -> Result<Option<Hidden>, String> {
+        use crate::connect::{ConnectArgs, SecretSource};
+        let v = crate::connect::connect(ConnectArgs {
+            url: r.url,
+            name: Some(r.name),
+            auth: match r.header {
+                Some(name) => daily_connection::AuthMode::Header { name },
+                None => daily_connection::AuthMode::Hmac,
+            },
+            secret: match r.secret {
+                Some(s) => SecretSource::Stdin(s.expose().to_owned()),
+                None => SecretSource::Generate,
+            },
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(v["generated_secret"].as_str().map(Hidden::new))
+    }
+
+    /// One signed ping now (explicit "Test connection" only).
+    #[cfg(not(test))]
+    pub fn ping() -> Result<Ping, String> {
+        let v = crate::connect::ping().map_err(|e| e.to_string())?;
+        Ok(Ping {
+            ok: v["ok"].as_bool().unwrap_or(false),
+            http: v["http"].as_u64().and_then(|h| u16::try_from(h).ok()),
+            latency_ms: v["latency_ms"].as_u64().unwrap_or(0),
+            error: v["error"].as_str().map(str::to_owned),
+        })
+    }
+
+    // Tests and snapshots never touch the Keychain, ~/.nod or the network.
     #[cfg(test)]
     pub fn current() -> Option<Current> {
         None
     }
 
+    #[cfg(test)]
     pub fn save(_r: Request) -> Result<Option<Hidden>, String> {
-        Err("Connecting needs the new connection backend (not in this build yet).".into())
+        Err("not in tests".into())
     }
 
+    #[cfg(test)]
     pub fn ping() -> Result<Ping, String> {
-        Err("No agent connected.".into())
+        Err("not in tests".into())
     }
 }
 
