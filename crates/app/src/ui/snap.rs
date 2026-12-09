@@ -121,24 +121,19 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_dismiss_app(true),
         ),
         (
-            "onboarding-empty",
-            "Onboarding: connect your agent, nothing filled in",
-            onboarding_app(0),
+            "matter-steps-select",
+            "Matter steps: two picked for the agent, one marked done",
+            steps_select_app(),
         ),
         (
-            "onboarding-generated",
-            "Onboarding: HMAC secret generated (shown once), test passed",
-            onboarding_app(1),
+            "settings-agent-status",
+            "Settings > Agent: status card, everything ok",
+            agent_status_app(false),
         ),
         (
-            "onboarding-header",
-            "Onboarding: header auth, pasted value, test answered 401",
-            onboarding_app(2),
-        ),
-        (
-            "onboarding-settings",
-            "Settings > Agent: connected, test connection result",
-            onboarding_app(3),
+            "settings-agent-failed",
+            "Settings > Agent: last delivery failed, requests retrying",
+            agent_status_app(true),
         ),
         (
             "onboarding-link",
@@ -1038,63 +1033,6 @@ fn chat_dismiss_app(done: bool) -> App {
     a
 }
 
-/// Agent connection: 0 empty sheet, 1 HMAC generated + test ok, 2 header +
-/// test failed, 3 Settings > Agent connected with a test result. Fabricated.
-fn onboarding_app(stage: u8) -> App {
-    use super::connect::{Form, Hidden, Msg, Ping};
-    let mut a = demo_app(demo::snapshot());
-    if stage == 3 {
-        a.agent_missing = false;
-        a.agent_name = Some("Atlas".into());
-        a.page = Page::Settings;
-        a.page_since = a.clock.boot;
-        a.agent_ping = Some(Some(Ok(Ping {
-            ok: true,
-            http: Some(200),
-            latency_ms: 142,
-            error: None,
-        })));
-        return a;
-    }
-    let mut f = Form::new(true, None);
-    if stage > 0 {
-        f.update(Msg::Name("Atlas".into()));
-        f.update(Msg::Url("https://agent.example.invalid/nod".into()));
-    }
-    if stage == 1 {
-        f.update(Msg::Generate);
-        f.update(Msg::Saved(
-            Ok(Some(Hidden::new(
-                "demo0000demo0000demo0000demo0000demo0000demo0000",
-            ))),
-            super::connect::After::Stay,
-        ));
-        f.update(Msg::Test);
-        f.update(Msg::Tested(Ok(Ping {
-            ok: true,
-            http: Some(200),
-            latency_ms: 142,
-            error: None,
-        })));
-    }
-    if stage == 2 {
-        f.update(Msg::Header(true));
-        f.update(Msg::Secret(Hidden::new("demo-value")));
-        f.update(Msg::Test);
-        f.update(Msg::Saved(Ok(None), super::connect::After::Test));
-        f.update(Msg::Tested(Ok(Ping {
-            ok: false,
-            http: Some(401),
-            latency_ms: 88,
-            error: None,
-        })));
-    }
-    a.connect = Some(f);
-    a.modal = Some(Modal::Connect);
-    a.modal_since = a.clock.boot;
-    a
-}
-
 /// "Copy connection link": 0 onboarding, 1 copied + waiting, 2 connected
 /// (onboarding), 3 expired (Settings, no agent yet).
 fn link_app(stage: u8) -> App {
@@ -1119,7 +1057,6 @@ fn link_app(stage: u8) -> App {
         a.page_since = a.clock.boot;
         return a;
     }
-    a.connect = Some(super::connect::Form::new(true, None));
     a.modal = Some(Modal::Connect);
     a.modal_since = a.clock.boot;
     a
@@ -1140,4 +1077,72 @@ fn demo_preferences() -> super::behavior::Preferences {
     p.mute.domains = vec!["newsletter.example.invalid".into()];
     p.quiet_hours.enabled = true;
     p
+}
+
+/// Settings > Agent status card (fabricated): all well, or the last
+/// delivery failed with requests retrying (test connection failed too).
+fn agent_status_app(failed: bool) -> App {
+    use super::connect::{Delivery, Ping, Status};
+    let mut a = demo_app(demo::snapshot());
+    let now = demo::now().with_timezone(&chrono::Utc);
+    let min = |m: i64| now - chrono::Duration::minutes(m);
+    a.agent_missing = false;
+    a.agent_name = Some("Atlas".into());
+    a.agent_status = Some(Status {
+        name: "Atlas".into(),
+        host: Some("agent.example.invalid".into()),
+        last_answered: Some(min(if failed { 47 } else { 4 })),
+        last_delivery: Some(Delivery {
+            ok: !failed,
+            at: min(if failed { 3 } else { 2 }),
+            error: failed.then(|| "HTTP 502 from agent.example.invalid".into()),
+        }),
+        pending: if failed { 3 } else { 0 },
+        retrying: if failed { 2 } else { 0 },
+    });
+    a.agent_ping = Some(Some(Ok(if failed {
+        Ping {
+            ok: false,
+            http: Some(502),
+            latency_ms: 310,
+            error: None,
+        }
+    } else {
+        Ping {
+            ok: true,
+            http: Some(200),
+            latency_ms: 142,
+            error: None,
+        }
+    })));
+    a.page = Page::Settings;
+    a.page_since = a.clock.boot;
+    a
+}
+
+/// The Harbor Street matter page: steps 1 and 3 picked ("Do selected (2)"),
+/// step 2 marked done by the user.
+fn steps_select_app() -> App {
+    let mut a = demo_app(demo::snapshot());
+    let mi = a
+        .snap
+        .matters
+        .iter()
+        .position(|m| m.title.starts_with("Harbor Street"))
+        .unwrap_or(0);
+    let m = &a.snap.matters[mi];
+    let id = m.id.clone();
+    let steps: Vec<String> = m.next_steps.iter().map(|s| s.id.clone()).collect();
+    for (i, sid) in steps.iter().enumerate() {
+        // Everything open, then step 2 done by the user.
+        a.step_overrides.insert((id.clone(), sid.clone()), i == 1);
+    }
+    for i in [0usize, 2] {
+        if let Some(sid) = steps.get(i) {
+            a.step_select.insert((id.clone(), sid.clone()));
+        }
+    }
+    let _ = a.update(Message::OpenMatter(mi as u32));
+    a.page_since = a.clock.boot;
+    a
 }

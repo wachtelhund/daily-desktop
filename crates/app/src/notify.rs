@@ -8,17 +8,21 @@
 //! clicked request; the UI reports window focus ([`set_app_active`]).
 //!
 //! The setting (`daily notifications on|off`) is re-read on every look, so it
-//! applies to a running app at once. Tests, snapshots, benchmarks and fixture
+//! applies to a running app at once. So are quiet hours (Settings > Behavior,
+//! `quiet_hours` in `~/.nod/preferences.json`): inside the window no banner and
+//! no sound is posted, the badge still updates, and what finished meanwhile is
+//! not replayed when the window ends. Owner of quiet hours: dd-cal. Tests, snapshots, benchmarks and fixture
 //! mode use the quiet backend and never start the thread.
 
 use daily_core::Result;
 use daily_core::matters::{ActivityEntry, ActivityState};
-use daily_notify::{Backend, Entry, Notifier, Policy, SETTING_KEY, State};
+use daily_notify::{Backend, Clock, Entry, Notifier, Policy, QuietHours, SETTING_KEY, State};
 use daily_store::Store;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How often the thread looks at the activity list.
 pub const POLL: Duration = Duration::from_secs(1);
@@ -180,13 +184,99 @@ pub fn ui_stream() -> impl iced::futures::Stream<Item = UiEvent> {
 // The thread
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Quiet hours
+// ---------------------------------------------------------------------------
+
+/// Quiet hours from the `preferences` object (`{"quiet_hours": {"enabled",
+/// "start", "end"}}`). Missing or malformed fields give the default (off).
+pub fn quiet_hours_from(prefs: &Value) -> QuietHours {
+    let q = &prefs["quiet_hours"];
+    QuietHours::from_parts(
+        q["enabled"].as_bool().unwrap_or(false),
+        q["start"].as_str(),
+        q["end"].as_str(),
+    )
+}
+
+/// The local time of day on this Mac.
+pub fn local_clock() -> Clock {
+    use chrono::Timelike;
+    let t = chrono::Local::now().time();
+    Clock::from_minutes(t.hour() * 60 + t.minute())
+}
+
+/// `<NOD_HOME or ~/.nod>/preferences.json`.
+///
+/// Stub reader until daily-link's preferences API lands: it owns that file
+/// (format, 0600, atomic writes). Swap [`QuietSource::load`] for its loader.
+#[cfg(not(test))]
+fn preferences_path() -> PathBuf {
+    crate::agent::dir().join("preferences.json")
+}
+
+/// Tests never read the real ~/.nod.
+#[cfg(test)]
+fn preferences_path() -> PathBuf {
+    std::env::temp_dir().join("nod-test-absent/preferences.json")
+}
+
+/// Quiet hours, re-read only when preferences.json changes (one `stat` per look).
+pub struct QuietSource {
+    path: PathBuf,
+    stamp: Option<(SystemTime, u64)>,
+    hours: QuietHours,
+}
+
+impl Default for QuietSource {
+    fn default() -> Self {
+        Self::at(preferences_path())
+    }
+}
+
+impl QuietSource {
+    pub fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            stamp: None,
+            hours: QuietHours::default(),
+        }
+    }
+
+    pub fn current(&mut self) -> QuietHours {
+        let path = &self.path;
+        let stamp = std::fs::metadata(path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        if stamp != self.stamp {
+            self.stamp = stamp;
+            self.hours = if stamp.is_some() {
+                Self::load(path)
+            } else {
+                QuietHours::default()
+            };
+        }
+        self.hours
+    }
+
+    fn load(path: &std::path::Path) -> QuietHours {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .map(|v| quiet_hours_from(v.get("preferences").unwrap_or(&v)))
+            .unwrap_or_default()
+    }
+}
+
 /// One look: decide and post. Returns the banners posted and the badge count.
+/// `quiet`: inside quiet hours (no banners; the badge is unaffected).
 pub fn look(
     store: &Store,
     feed: &dyn ActivityFeed,
     notifier: &mut Notifier,
     backend: &dyn Backend,
     app_active: bool,
+    quiet: bool,
     agent: &str,
 ) -> Result<(Vec<daily_notify::Note>, u32)> {
     let enabled = daily_notify::enabled_from(store.get_kv(SETTING_KEY)?.as_deref());
@@ -196,6 +286,7 @@ pub fn look(
         Policy {
             enabled,
             app_active,
+            quiet,
         },
         agent,
     );
@@ -214,6 +305,7 @@ pub fn look(
 pub fn run(store: Store) {
     let mut notifier = Notifier::new();
     let backend = backend();
+    let mut quiet = QuietSource::default();
     loop {
         let agent = crate::agent::agent_name();
         if let Ok((_, count)) = look(
@@ -222,6 +314,7 @@ pub fn run(store: Store) {
             &mut notifier,
             backend.as_ref(),
             APP_ACTIVE.load(Ordering::Relaxed),
+            quiet.current().is_quiet(local_clock()),
             &agent,
         ) {
             BADGE.store(count, Ordering::Relaxed);
@@ -234,8 +327,15 @@ pub fn run(store: Store) {
 pub fn status_json(store: &Store) -> Result<Value> {
     let enabled = daily_notify::enabled_from(store.get_kv(SETTING_KEY)?.as_deref());
     let f = StoreFeed.read(store)?;
+    let q = QuietSource::default().current();
     Ok(json!({
         "notifications": if enabled { "on" } else { "off" },
+        "quiet_hours": {
+            "enabled": q.enabled,
+            "start": q.start.to_string(),
+            "end": q.end.to_string(),
+            "active_now": q.is_quiet(local_clock()),
+        },
         "badge": if enabled { daily_notify::badge_count(f.unseen_finished, f.needs_you) } else { 0 },
         "banners": "inside Nod.app only (macOS asks for permission on the first one); the dock badge works in any build",
         "change": "nod notifications on|off",
@@ -333,10 +433,10 @@ mod tests {
         let f = Fake(Mutex::new(feed("running", 0, 0)));
         let rec = Recorder::default();
         let mut n = Notifier::new();
-        look(&store, &f, &mut n, &rec, false, "Agent").unwrap();
+        look(&store, &f, &mut n, &rec, false, false, "Agent").unwrap();
         *f.0.lock().unwrap() = feed("done", 1, 0);
-        look(&store, &f, &mut n, &rec, false, "Agent").unwrap();
-        let (_, badge) = look(&store, &f, &mut n, &rec, false, "Agent").unwrap();
+        look(&store, &f, &mut n, &rec, false, false, "Agent").unwrap();
+        let (_, badge) = look(&store, &f, &mut n, &rec, false, false, "Agent").unwrap();
         assert_eq!(
             *rec.0.lock().unwrap(),
             ["Done: Adding note to Example Site"]
@@ -351,9 +451,9 @@ mod tests {
         let f = Fake(Mutex::new(feed("running", 0, 0)));
         let rec = Recorder::default();
         let mut n = Notifier::new();
-        look(&store, &f, &mut n, &rec, false, "Agent").unwrap();
+        look(&store, &f, &mut n, &rec, false, false, "Agent").unwrap();
         *f.0.lock().unwrap() = feed("needs_you", 0, 1);
-        let (_, badge) = look(&store, &f, &mut n, &rec, false, "Agent").unwrap();
+        let (_, badge) = look(&store, &f, &mut n, &rec, false, false, "Agent").unwrap();
         assert!(rec.0.lock().unwrap().is_empty());
         assert_eq!(badge, 0);
         let v = status_json(&store).unwrap();
@@ -367,10 +467,70 @@ mod tests {
         let f = Fake(Mutex::new(feed("running", 0, 0)));
         let rec = Recorder::default();
         let mut n = Notifier::new();
-        look(&store, &f, &mut n, &rec, true, "Agent").unwrap();
+        look(&store, &f, &mut n, &rec, true, false, "Agent").unwrap();
         *f.0.lock().unwrap() = feed("failed", 1, 0);
-        look(&store, &f, &mut n, &rec, true, "Agent").unwrap();
+        look(&store, &f, &mut n, &rec, true, false, "Agent").unwrap();
         assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn quiet_hours_post_no_banner_but_keep_the_badge() {
+        let store = Store::open_in_memory().unwrap();
+        let f = Fake(Mutex::new(feed("running", 0, 0)));
+        let rec = Recorder::default();
+        let mut n = Notifier::new();
+        look(&store, &f, &mut n, &rec, false, true, "Agent").unwrap();
+        *f.0.lock().unwrap() = feed("needs_you", 0, 1);
+        let (notes, badge) = look(&store, &f, &mut n, &rec, false, true, "Agent").unwrap();
+        assert!(notes.is_empty() && rec.0.lock().unwrap().is_empty());
+        assert_eq!(badge, 1, "the badge still updates");
+        // After the window: not replayed.
+        look(&store, &f, &mut n, &rec, false, false, "Agent").unwrap();
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn quiet_hours_from_preferences() {
+        let p = json!({"version": 1, "quiet_hours": {"enabled": true, "start": "22:00", "end": "07:00"}});
+        let q = quiet_hours_from(&p);
+        assert!(q.enabled);
+        assert!(q.is_quiet(Clock::parse("23:30").unwrap()));
+        assert!(q.is_quiet(Clock::parse("06:00").unwrap()));
+        assert!(!q.is_quiet(Clock::parse("07:00").unwrap()));
+        assert!(!q.is_quiet(Clock::parse("12:00").unwrap()));
+        // Missing, off or malformed: never quiet.
+        for p in [
+            json!({}),
+            json!({"quiet_hours": {"enabled": false, "start": "22:00", "end": "07:00"}}),
+            json!({"quiet_hours": {"enabled": "yes"}}),
+            json!({"quiet_hours": {"enabled": true, "start": "25:00", "end": "07:00"}}),
+        ] {
+            let q = quiet_hours_from(&p);
+            assert!(!q.is_quiet(Clock::parse("23:30").unwrap()), "{p}");
+        }
+    }
+
+    #[test]
+    fn quiet_source_follows_the_file() {
+        let dir = std::env::temp_dir().join(format!("nod-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let mut src = QuietSource::at(path.clone());
+        assert!(!src.current().enabled, "no file: off");
+        // The wire shape (`{"preferences": {...}}`) and the bare object both work.
+        std::fs::write(
+            &path,
+            r#"{"preferences":{"version":1,"quiet_hours":{"enabled":true,"start":"21:00","end":"06:30"}}}"#,
+        )
+        .unwrap();
+        let q = src.current();
+        assert!(q.enabled && q.start.to_string() == "21:00" && q.end.to_string() == "06:30");
+        std::fs::write(&path, r#"{"quiet_hours":{"enabled":false}}"#).unwrap();
+        assert!(!src.current().enabled);
+        std::fs::write(&path, "not json").unwrap();
+        assert!(!src.current().enabled, "unreadable: off");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!src.current().enabled);
     }
 
     #[test]

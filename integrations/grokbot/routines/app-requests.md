@@ -55,6 +55,16 @@ Every request carries a human `title`. Requests about a matter also carry `matte
 `memory` (decisions and facts): treat those as ground truth. A matter `act` carries `thread`:
 never re-propose an action the thread shows as sent, done or dismissed.
 
+Every request (Nod >= 0.8.0) carries the user's Behavior settings as `preferences`:
+`instructions` (keep them in mind everywhere), `language` (`auto` = drafts in the thread's
+language, else that language for drafts and answers), `tone` (`direct` or `formal`),
+`surface` / `mute` (people, domains, projects to always show, or to leave out of matters and
+proposals), `quiet_hours` (Nod handles them; ignore) and `confirm` (`always` = every
+externally visible action needs Approve; `kinds` = only the kinds listed in `confirm.kinds`
+need Approve, others may run on a fix/act/do_it without asking, then report them as
+`done`/`sent` with a link). Save the latest `preferences` in your workspace: scheduled syncs
+get no request, so they use the saved copy.
+
 A question you asked with `needs_you` is answered when the user writes in the matter chat: the
 next `act` arrives with the answer in `prompt`. Answer that request; Nod then marks the old
 `needs_you` as answered by itself.
@@ -62,7 +72,9 @@ next `act` arrives with the answer in `prompt`. Answer that request; Nod then ma
 ### ping
 
 `{"schema":"v1","request_id":"…","kind":"ping","title":"Connection test"}`: verify it, answer
-2xx, and stop. No result push, no action, no memory change.
+2xx, and stop. No action, no memory change, and no result is needed. (Nod 0.8.0 and later
+accept a result `{"request_id":"…","kind":"ping","status":"ok"}` if your setup always pushes
+one, and counts it as "Last answered".) From Nod 0.8.0 a ping also carries `preferences`.
 
 <!-- check: ping -->
 ```json

@@ -282,16 +282,35 @@ fn step_row<'a>(
         // Struck over the shortened text only.
         super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT)
     };
-    let mut r = row![
-        button(checkbox(done))
+    if !wide {
+        // Cards: the box marks the step done.
+        return row![
+            button(checkbox(done))
+                .padding(0)
+                .style(theme::button_link)
+                .on_press(Message::StepToggle(mi, si as u32)),
+            txt,
+        ]
+        .spacing(space::MD)
+        .align_y(Alignment::Center)
+        .into();
+    }
+    // Matter page: the left box picks steps for the agent ("Do selected");
+    // done steps can't be picked. "Done" on the right is the user's own tick.
+    let pick: Element<'a, Message> = if done {
+        Space::new().width(layout::CHECK).into()
+    } else {
+        let on = app.step_select.contains(&(m.id.clone(), s.id.clone()));
+        button(checkbox(on))
             .padding(0)
             .style(theme::button_link)
-            .on_press(Message::StepToggle(mi, si as u32)),
-        txt,
-    ]
-    .spacing(space::MD)
-    .align_y(Alignment::Center);
-    if wide && s.do_it && !done {
+            .on_press(Message::StepSelect(mi, si as u32))
+            .into()
+    };
+    let mut r = row![pick, txt]
+        .spacing(space::MD)
+        .align_y(Alignment::Center);
+    if s.do_it && !done {
         r = r.push(
             button(text("Do it").size(size::SMALL).font(theme::SANS_SEMIBOLD))
                 .padding([space::XS, space::MD])
@@ -299,13 +318,88 @@ fn step_row<'a>(
                 .on_press(Message::DoIt(mi, Some(si as u32))),
         );
     }
+    r = r.push(
+        button(
+            row![
+                checkbox(done),
+                text(if done { "Done" } else { "Mark done" })
+                    .size(size::SMALL)
+                    .color(if done {
+                        color::TEXT_MUTED
+                    } else {
+                        color::TEXT_FAINT
+                    }),
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+        )
+        .padding([space::XS, space::SM])
+        .style(theme::button_link)
+        .on_press(Message::StepToggle(mi, si as u32)),
+    );
     r.into()
 }
 
-/// The primary "Do it for me" and Act.
-fn actions<'a>(mi: u32, m: &'a Matter) -> Element<'a, Message> {
+/// The primary "Do it for me" and Act. While the matter's run is in flight
+/// (or waits on the user) the primary is "Open", which shows that run, and
+/// a working line sits above the buttons; once it is done or failed the
+/// buttons are back and the line says how it went (v0.8.0).
+fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
+    run_buttons(mi, m, app.matter_run(&m.id).as_ref())
+}
+
+/// The run line for `m`, if it has a run to show (full card width, above
+/// the buttons).
+fn run_status<'a>(app: &'a App, m: &Matter) -> Option<Element<'a, Message>> {
+    app.matter_run(&m.id).map(|r| run_line(app, r))
+}
+
+/// How the matter's run is going: a calm sweep while it works (static when
+/// motion is reduced), else one line in the state's colour.
+fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
+    use super::RunPhase as P;
+    let (label, tone) = match r.phase {
+        P::Working => ("Working on it", color::ACCENT),
+        P::NeedsYou => ("Needs you", color::URGENT),
+        P::Done => ("Done", color::OK),
+        P::Failed => ("Failed", color::URGENT),
+    };
+    let mut line = row![
+        text(label)
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(tone)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
+    if r.phase == P::Working {
+        return column![line, super::fix::sweep(r.since, app.clock.now)]
+            .spacing(space::SM)
+            .into();
+    }
+    if let Some(d) = r.detail {
+        line = line.push(super::widgets::fit_owned(d, size::SMALL, color::TEXT_MUTED));
+    }
+    line.into()
+}
+
+fn run_buttons<'a>(mi: u32, m: &'a Matter, run: Option<&super::MatterRun>) -> Element<'a, Message> {
+    use super::RunPhase as P;
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
-    if let Some(d) = &m.do_it {
+    if let Some(run) = run.filter(|r| matches!(r.phase, P::Working | P::NeedsYou)) {
+        r = r.push(
+            button(
+                text("Open")
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([space::SM, space::LG])
+            .style(theme::button_primary)
+            .on_press(Message::OpenRun(run.fi)),
+        );
+    } else if let Some(d) = &m.do_it {
         let label_text = if d.label.trim().is_empty() {
             "Do it for me"
         } else {
@@ -399,9 +493,12 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         c = c.push(steps);
     }
     if !done {
+        if let Some(l) = run_status(app, m) {
+            c = c.push(l);
+        }
         c = c.push(
             row![
-                actions(mi, m),
+                actions(app, mi, m),
                 Space::new().width(Length::Fill),
                 button(text("Details →").size(size::SMALL).color(color::ACCENT))
                     .padding(0)
@@ -765,7 +862,10 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(b) = blocker(m) {
         top = top.push(b);
     }
-    top = top.push(actions(mi, m));
+    if let Some(l) = run_status(app, m) {
+        top = top.push(l);
+    }
+    top = top.push(actions(app, mi, m));
 
     let mut col = column![
         container(top)
@@ -814,6 +914,45 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     }
     for si in 0..m.next_steps.len() {
         steps = steps.push(step_row(app, mi, m, si, true));
+    }
+    // Do the picked steps, or all open ones when none is picked.
+    let open = (0..m.next_steps.len())
+        .filter(|&i| !step_done(app, m, i))
+        .count();
+    if open > 0 {
+        let picked = (0..m.next_steps.len())
+            .filter(|&i| {
+                !step_done(app, m, i)
+                    && app
+                        .step_select
+                        .contains(&(m.id.clone(), m.next_steps[i].id.clone()))
+            })
+            .count();
+        let label_text = if picked > 0 {
+            format!("Do selected ({picked})")
+        } else {
+            "Do all for me".to_owned()
+        };
+        steps = steps.push(
+            row![
+                button(
+                    text(label_text)
+                        .size(size::SMALL)
+                        .font(theme::SANS_SEMIBOLD)
+                )
+                .padding([space::SM, space::LG])
+                .style(theme::button_primary)
+                .on_press(Message::DoIt(mi, None)),
+                faint(if picked > 0 {
+                    "Only the selected steps go to your agent."
+                } else {
+                    "Select steps on the left to send only those."
+                })
+                .size(size::SMALL),
+            ]
+            .spacing(space::MD)
+            .align_y(Alignment::Center),
+        );
     }
     let left_done = (0..m.next_steps.len())
         .filter(|&i| step_done(app, m, i))
