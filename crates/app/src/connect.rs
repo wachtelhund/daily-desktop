@@ -234,14 +234,14 @@ pub fn pair_in(
         "paired": true,
         "agent_name": c.display_name(),
         "auth": c.auth.label(),
-        "secret_storage": "Nod keeps the secret in the macOS Keychain",
+        "secret_storage": "Quest! keeps the secret in the macOS Keychain",
         "ping": ping,
     });
     if generated {
         // Printed once, here, for the agent's own secret store.
         v["secret"] = json!(secret.expose());
         v["secret_note"] =
-            json!("store this HMAC secret in your secret store now; Nod never shows it again");
+            json!("store this HMAC secret in your secret store now; Quest! never shows it again");
     }
     Ok(v)
 }

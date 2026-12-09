@@ -5,12 +5,12 @@ server, no account, no login.
 
 ## 1. Download
 
-From the project's GitHub Releases page, download **`Nod-<version>.dmg`** for the latest
+From the project's GitHub Releases page, download **`Quest-<version>.dmg`** for the latest
 release. Optionally check it against the `.sha256` file next to it:
 
 ```sh
-shasum -a 256 ~/Downloads/Nod-<version>.dmg
-cat ~/Downloads/Nod-<version>.dmg.sha256
+shasum -a 256 ~/Downloads/Quest-<version>.dmg
+cat ~/Downloads/Quest-<version>.dmg.sha256
 ```
 
 The two hashes must match. (The `Nod-<version>-aarch64.zip` and `Daily-…zip` assets are
@@ -76,7 +76,7 @@ Quit Nod, drag `/Applications/Nod.app` to the Trash, and if you want to remove i
 
 ## For maintainers: signing and notarizing a release
 
-`scripts/release.sh <version>` builds `Nod.app`, the updater zips and `Nod-<version>.dmg`
+`scripts/release.sh <version>` builds `Nod.app`, the updater zips and `Quest-<version>.dmg`
 (via `scripts/make-dmg.sh`), each with a `.sha256`.
 
 - **Ad-hoc (fallback).** Without a Developer ID identity the app is ad-hoc signed. It runs on

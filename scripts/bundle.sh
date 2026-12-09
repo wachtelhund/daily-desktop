@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build Nod.app: the `nod` binary + Info.plist + ad-hoc code signature.
+# Build Nod.app (shown as "Quest!" since v0.9.0): the `nod` binary + Info.plist +
+# ad-hoc code signature. The folder stays Nod.app and the bundle id stays
+# dev.wachtelhund.nod so installed updaters keep working (docs/NAMING.md).
 #
 #   scripts/bundle.sh                    build release, write dist/Nod.app
 #   scripts/bundle.sh --no-build         bundle an existing binary
@@ -45,7 +47,7 @@ while [[ $# -gt 0 ]]; do
     --no-build) build=0 ;;
     --out) out_dir="$2"; shift ;;
     --version) export DAILY_BUILD_VERSION="${2#v}"; shift ;;
-    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "bundle.sh: unknown argument: $1" >&2; exit 64 ;;
   esac
   shift
@@ -88,12 +90,17 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/nod"
 cp "$app/Contents/MacOS/nod" "$app/Contents/MacOS/daily"
-sed -e "s/@NAME@/Nod/g" \
+display_name="Quest!"
+sed -e "s/@NAME@/$display_name/g" \
     -e "s/@EXECUTABLE@/nod/g" \
     -e "s/@BUNDLE_ID@/$bundle_id/g" \
     -e "s/@VERSION@/$version/g" \
     packaging/Info.plist.in > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
+# Finder/Launchpad name (LSHasLocalizedDisplayName); the menu bar uses CFBundleName.
+mkdir -p "$app/Contents/Resources/en.lproj"
+printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' "$display_name" "$display_name" \
+  > "$app/Contents/Resources/en.lproj/InfoPlist.strings"
 plutil -lint -s "$app/Contents/Info.plist"
 
 # Signature. Default: ad-hoc (no identity, no keys). NOD_SIGN_IDENTITY=<a
@@ -129,5 +136,5 @@ if [[ "$identity" != "-" && "$dryrun" != 1 ]]; then
   grep -q '^TeamIdentifier=[A-Z0-9]\{10\}$' <<<"$info" || { echo "bundle.sh: signature has no team" >&2; exit 1; }
 fi
 
-echo "bundled Nod $version ($bundle_id)" >&2
+echo "bundled $display_name $version as Nod.app ($bundle_id)" >&2
 echo "$app"

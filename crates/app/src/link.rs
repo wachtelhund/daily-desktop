@@ -240,7 +240,7 @@ pub fn request_permission(
             "macOS will show a {p} prompt for {binary}; ask the user to click Allow, then run `nod status`."
         ),
         _ => format!(
-            "System Settings is open at {p}. Ask the user to turn on {binary} there (add it with + if it is missing), then restart Nod and run `nod status`."
+            "System Settings is open at {p}. Ask the user to turn on {binary} there (add it with + if it is missing), then restart Quest! and run `nod status`."
         ),
     };
     Ok(json!({

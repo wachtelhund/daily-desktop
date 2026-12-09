@@ -865,9 +865,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
             column![
                 chips.wrap().vertical_spacing(space::SM),
                 faint(if p.confirm.kinds.is_empty() {
-                    "Nothing selected: your agent may act without asking. Nod never approves anything itself."
+                    "Nothing selected: your agent may act without asking. Quest! never approves anything itself."
                 } else {
-                    "Selected kinds always ask first; others may run without asking. Nod never approves anything itself."
+                    "Selected kinds always ask first; others may run without asking. Quest! never approves anything itself."
                 })
                 .size(size::SMALL),
             ]

@@ -99,7 +99,7 @@ if [ "$rename" = 1 ]; then
   expect "old updater installs" "$(jq -r .installed <<<"$out")" "$NEW"
   expect "Daily.app/.../daily runs Nod" "$(ver "$DAPP/Contents/MacOS/daily")" "$NEW"
   expect "Daily.app/.../nod" "$(ver "$DAPP/Contents/MacOS/nod")" "$NEW"
-  expect "bundle name" "$(plutil -extract CFBundleName raw -o - "$DAPP/Contents/Info.plist")" "Nod"
+  expect "bundle name" "$(plutil -extract CFBundleName raw -o - "$DAPP/Contents/Info.plist")" "Quest!"
   codesign --verify --strict --deep "$DAPP" && pass "installed bundle signature valid"
   # Data migration ~/.daily -> ~/.nod and Application Support/Daily -> Nod, in
   # a temp HOME without the DAILY_* overrides: the old app leaves its data,

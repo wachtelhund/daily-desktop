@@ -437,6 +437,20 @@ pub fn read_health_marker(dir: &Path) -> Option<Version> {
 mod tests {
     use super::*;
 
+    /// The Quest! rename (v0.9.0) changes only the shown name. Installed 0.4.x-0.8.x
+    /// updaters look for exactly these; changing one strands them (docs/NAMING.md).
+    #[test]
+    fn names_installed_updaters_depend_on_are_kept() {
+        let v: Version = "0.9.0".parse().unwrap();
+        assert_eq!(archive_name(&v), "Nod-0.9.0-aarch64.zip");
+        assert_eq!(legacy_archive_name(&v), "Daily-0.9.0-aarch64.zip");
+        assert_eq!(BUNDLE_ID, "dev.wachtelhund.nod");
+        assert_eq!(LEGACY_BUNDLE_ID, "dev.wachtelhund.daily");
+        assert_eq!(BUNDLE_EXE, "nod");
+        assert_eq!(APP_NAME, "Nod.app");
+        assert_eq!(crate::github::DEFAULT_REPO, "wachtelhund/daily-desktop");
+    }
+
     fn v(s: &str) -> Version {
         s.parse().unwrap()
     }
