@@ -349,18 +349,19 @@ impl Tray {
 
 // --- View -------------------------------------------------------------------------------
 
-fn kind_glyph(k: AgentKind) -> &'static str {
+/// Small monochrome text label for a request kind (no glyphs).
+fn kind_label(k: AgentKind) -> &'static str {
     match k {
-        AgentKind::Fix => "✦",
-        AgentKind::Act => "➤",
-        AgentKind::Ask => "?",
-        AgentKind::DraftReply => "✎",
-        AgentKind::Approve => "✓",
-        AgentKind::Dismiss => "×",
-        AgentKind::MarkRead | AgentKind::MarkUnread => "✉",
-        AgentKind::DoIt => "▶",
-        AgentKind::StepDone | AgentKind::StepUndone => "☑",
-        AgentKind::Sync => "⟳",
+        AgentKind::Fix => "Fix",
+        AgentKind::Act => "Act",
+        AgentKind::Ask => "Ask",
+        AgentKind::DraftReply => "Draft",
+        AgentKind::Approve => "Approve",
+        AgentKind::Dismiss => "Dismiss",
+        AgentKind::MarkRead | AgentKind::MarkUnread => "Mail",
+        AgentKind::DoIt => "Do it",
+        AgentKind::StepDone | AgentKind::StepUndone => "Step",
+        AgentKind::Sync => "Sync",
     }
 }
 
@@ -492,16 +493,26 @@ fn section<'a>(label: &'a str, n: usize, c: Color) -> Element<'a, Message> {
 
 fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     let now = app.clock.now;
-    let glyph = if e.state.live() {
-        spinner(app)
+    // Leading mark: a static dot while live, else the kind as quiet text.
+    let mark: Element<'a, Message> = if e.state.live() {
+        container(
+            container(iced::widget::Space::new())
+                .width(Length::Fixed(theme::layout::DOT))
+                .height(Length::Fixed(theme::layout::DOT))
+                .style(theme::status_dot(e.state.color(), true)),
+        )
+        .center_x(Length::Fixed(theme::layout::LEAD))
+        .into()
     } else {
-        kind_glyph(e.kind)
+        text(kind_label(e.kind))
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::TEXT_MUTED)
+            .width(Length::Fixed(theme::layout::LEAD))
+            .into()
     };
     let mut head = row![
-        container(mono(glyph).size(size::SMALL).color(e.state.color()))
-            .center_x(Length::Fixed(space::XL + space::XS))
-            .center_y(Length::Fixed(space::XL + space::XS))
-            .style(theme::empty_ring(e.state.color())),
+        mark,
         column![
             text(e.title.as_str())
                 .size(size::BODY)
@@ -547,7 +558,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                     .color(color::TEXT_MUTED)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
-            .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
+            .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
         );
     }
     if let Some(w) = &e.warning {
@@ -558,7 +569,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                     .color(color::URGENT)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
-            .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
+            .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
         );
     }
     let mut links = row![].spacing(space::MD).align_y(Alignment::Center);
@@ -577,7 +588,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                     .color(color::URGENT)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
-            .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
+            .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
         );
         if let Opens::Card(fi) = e.opens {
             links = links.push(super::widgets::primary(
@@ -625,9 +636,8 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             Message::Tray(Msg::Link(i)),
         ));
     }
-    col = col.push(
-        container(links).padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
-    );
+    col = col
+        .push(container(links).padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)));
     let row_el: Element<'a, Message> = button(col)
         .width(Length::Fill)
         .padding(space::MD)

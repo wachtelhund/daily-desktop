@@ -21,14 +21,15 @@ use std::time::Instant;
 /// What a fix is about: `item` on the wire (`type` + id).
 pub use daily_core::{AgentItem as Target, AgentItemType as Kind};
 
-fn glyph(k: Kind) -> &'static str {
+/// Small monochrome text label for an item kind (no glyphs).
+fn kind_label(k: Kind) -> &'static str {
     match k {
-        Kind::Mail => "✉",
-        Kind::Event => "▦",
-        Kind::Pr => "⑂",
-        Kind::Issue => "◎",
-        Kind::Arc => "◭",
-        Kind::Matter => "◆",
+        Kind::Mail => "Mail",
+        Kind::Event => "Event",
+        Kind::Pr => "PR",
+        Kind::Issue => "Issue",
+        Kind::Arc => "Arc",
+        Kind::Matter => "Matter",
     }
 }
 
@@ -574,22 +575,34 @@ impl Fixes {
             return None;
         }
         let c = self.compose.take()?;
+        Some(self.send_act(c.target, c.title, prompt, now))
+    }
+
+    /// One Act message (the matter chat sends each one this way): a new
+    /// card, pending until the agent answers.
+    pub fn send_act(
+        &mut self,
+        target: Target,
+        title: String,
+        prompt: String,
+        now: Instant,
+    ) -> Outgoing {
         let request_id = self.next_id();
         self.list.push(Fix {
             request_id: request_id.clone(),
-            target: c.target.clone(),
-            title: c.title,
+            target: target.clone(),
+            title,
             prompt: Some(prompt.clone()),
             label: "ACT",
             step_id: None,
             since: now,
             state: State::Pending,
         });
-        Some(Outgoing::Act {
+        Outgoing::Act {
             request_id,
-            target: c.target,
+            target,
             prompt,
-        })
+        }
     }
 
     /// A local id until the outbox assigns the real one ([`Fixes::rekey`]).
@@ -870,7 +883,7 @@ fn progress<'a>(frac: f32, c: Color, a: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn elapsed(since: Instant, now: Instant) -> String {
+pub(super) fn elapsed(since: Instant, now: Instant) -> String {
     let s = now.saturating_duration_since(since).as_secs();
     if s < 60 {
         format!("{s}s")
@@ -893,14 +906,10 @@ fn chip<'a>(s: &'a str, c: Color) -> Element<'a, Message> {
 
 fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
     row![
-        container(
-            mono(glyph(f.target.kind))
-                .size(size::SMALL)
-                .color(color::ACCENT)
-        )
-        .center_x(Length::Fixed(space::XL + space::SM))
-        .center_y(Length::Fixed(space::XL + space::SM))
-        .style(theme::empty_ring(color::ACCENT)),
+        text(kind_label(f.target.kind))
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::TEXT_MUTED),
         {
             let mut c = column![
                 text(f.label)
@@ -939,7 +948,7 @@ fn close<'a>(fi: usize) -> Element<'a, Message> {
         .into()
 }
 
-fn action_card<'a>(
+pub(super) fn action_card<'a>(
     fixes: &'a Fixes,
     fi: usize,
     ai: usize,
@@ -1221,14 +1230,10 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
         container(
             column![
                 row![
-                    container(
-                        mono(glyph(c.target.kind))
-                            .size(size::SMALL)
-                            .color(color::ACCENT)
-                    )
-                    .center_x(Length::Fixed(space::XL + space::SM))
-                    .center_y(Length::Fixed(space::XL + space::SM))
-                    .style(theme::empty_ring(color::ACCENT)),
+                    text(kind_label(c.target.kind))
+                        .size(size::SMALL)
+                        .font(theme::SANS_SEMIBOLD)
+                        .color(color::TEXT_MUTED),
                     column![
                         text("ACT")
                             .size(size::SMALL)

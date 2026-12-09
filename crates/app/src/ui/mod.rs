@@ -11,6 +11,7 @@ mod ai_page;
 mod ai_sheet;
 mod anim;
 mod bench;
+mod chat;
 #[cfg(test)]
 mod demo;
 mod derived;
@@ -261,6 +262,8 @@ pub struct App {
     sources_open: bool,
     /// Ongoing: the "Nothing for you right now" footer is open.
     quiet_open: bool,
+    /// The Act chat open in the AI panel (Act on a matter).
+    chat: Option<chat::Chat>,
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
@@ -356,6 +359,8 @@ pub enum Message {
 
     /// A proposal card interaction.
     Fix(fix::Msg),
+    /// The Act chat on a matter (typing, send).
+    Chat(chat::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
@@ -471,6 +476,7 @@ impl App {
             card_matters: std::collections::HashMap::new(),
             sources_open: false,
             quiet_open: false,
+            chat: None,
             step_overrides: std::collections::HashMap::new(),
             step_since: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
@@ -1303,6 +1309,7 @@ impl App {
             Some((s.id.clone(), s.text.clone()))
         });
         let now = Instant::now();
+        let thread = chat::Chat::open(target.id.clone(), title.clone());
         let step_text = step.as_ref().map(|s| s.1.clone());
         // Reopening shows the request already made (live action states);
         // only "Run again" on its card sends a new one.
@@ -1336,7 +1343,30 @@ impl App {
         let mut sheet = ai_sheet::Sheet::new(self, None);
         sheet.fix = card;
         self.modal = Some(Modal::Ai(Box::new(sheet)));
+        // Its run is a turn in the matter's chat.
+        self.chat = Some(thread);
         Task::none()
+    }
+
+    /// Send the chat's message as the matter's next Act turn.
+    fn chat_send(&mut self) {
+        let Some(c) = &mut self.chat else {
+            return;
+        };
+        let prompt = c.content.text().trim().to_owned();
+        if prompt.is_empty() {
+            return;
+        }
+        c.content = iced::widget::text_editor::Content::new();
+        let (target, title) = (c.target(), c.title.clone());
+        let out = self.fixes.send_act(target, title, prompt, Instant::now());
+        let local = out.request_id().to_owned();
+        let id = self.send(out);
+        self.fixes.rekey(&local, &id);
+        self.sync_tray_cards();
+        if let Some(c) = &mut self.chat {
+            c.history = chat::history(&c.matter_id);
+        }
     }
 
     /// After a restart: dd-link's store still has the request for this
@@ -1377,6 +1407,13 @@ impl App {
         };
         self.close_modal();
         self.refresh_agent();
+        // A matter: its chat thread (history, then the next message).
+        if let FixSubject::Matter(_) = subj {
+            self.chat = Some(chat::Chat::open(target.id, title));
+            let sheet = ai_sheet::Sheet::new(self, None);
+            self.modal = Some(Modal::Ai(Box::new(sheet)));
+            return operation::focus(chat::INPUT_ID);
+        }
         // An Act on this already exists: show it ("Run again" / "New
         // instruction" on the card), do not start over.
         if let Some(i) = self
@@ -1405,6 +1442,7 @@ impl App {
     /// in the activity tray (a local offline draft still saves itself).
     fn close_modal(&mut self) {
         self.fixes.compose = None;
+        self.chat = None;
         // Side panels slide out; the palette and help just go.
         if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
             && self.drawn
@@ -1596,6 +1634,9 @@ impl App {
             }
             A::Up | A::Down => Task::none(),
             A::CommandEnter => match &self.modal {
+                Some(Modal::Ai(_)) if self.chat.is_some() => {
+                    self.update(Message::Chat(chat::Msg::Send))
+                }
                 Some(Modal::Ai(_)) => self.update(Message::AiSubmit),
                 _ => Task::none(),
             },
@@ -1650,6 +1691,15 @@ impl App {
                 }
                 if matches!(e, SyncEvent::SourceStatus(_)) {
                     self.notice = None;
+                }
+                // The open chat re-reads its thread (dd-link upserts the
+                // agent turn from results).
+                if matches!(
+                    e,
+                    SyncEvent::AgentResult(_) | SyncEvent::AgentRequest { .. }
+                ) && let Some(c) = &mut self.chat
+                {
+                    c.history = chat::history(&c.matter_id);
                 }
                 if let SyncEvent::AgentResult(r) = &e {
                     match r.kind {
@@ -1779,6 +1829,12 @@ impl App {
                 self.rerun_card(fi);
                 self.sync_tray_cards();
             }
+            Message::Chat(chat::Msg::Edit(a)) => {
+                if let Some(c) = &mut self.chat {
+                    c.content.perform(a);
+                }
+            }
+            Message::Chat(chat::Msg::Send) => self.chat_send(),
             Message::Fix(m) => {
                 if let Some(out) = self.fixes.update(m, Instant::now()) {
                     let local = out.request_id().to_owned();

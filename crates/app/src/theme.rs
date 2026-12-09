@@ -130,9 +130,6 @@ pub mod layout {
     pub const EMPTY_W: f32 = 460.0;
     /// First-run logo tile.
     pub const HERO_LOGO: f32 = 64.0;
-    /// Dot ring: resting gap and burst growth.
-    pub const RING_MIN: f32 = 3.0;
-    pub const RING_GROW: f32 = 7.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -276,25 +273,6 @@ pub fn edge_gradient() -> Background {
     Background::Color(color::BORDER)
 }
 
-/// The active card's edge: a slightly brighter flat hairline (no motion,
-/// no colour sweep; `phase` is kept for callers).
-pub fn panel_edge_flow(_phase: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(color::BORDER_HOVER)),
-        border: none(radius::LG),
-        ..Default::default()
-    }
-}
-
-/// Flat hairline edge with radius `r` (the first-run button).
-pub fn edge_flow(_phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(color::BORDER_HOVER)),
-        border: none(r),
-        ..Default::default()
-    }
-}
-
 // --- First run -------------------------------------------------------------------
 
 /// The large logo tile on the first-run screen: solid accent.
@@ -314,33 +292,6 @@ pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, a))),
         border: none(r),
-        ..Default::default()
-    }
-}
-
-/// The boot scanline: a thin cyan line (no glow).
-/// Decaying hairline ring around a streamed-in item; `a` 0..1.
-pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        border: Border {
-            color: alpha(c, tone::EDGE_LIVE * a),
-            width: stroke::HAIRLINE,
-            radius: radius::MD.into(),
-        },
-        shadow: Shadow::default(),
-        ..Default::default()
-    }
-}
-
-/// Ring around a status dot (waiting pulse / ok burst); `a` 0..1.
-pub fn ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        border: Border {
-            color: alpha(c, tone::EDGE_LIVE * a),
-            width: stroke::HAIRLINE,
-            radius: radius::ROUND.into(),
-        },
-        shadow: Shadow::default(),
         ..Default::default()
     }
 }
@@ -903,16 +854,6 @@ pub fn section_rule(_: &Theme) -> container::Style {
     }
 }
 
-/// Empty-state glyph ring (designed empty state).
-pub fn empty_ring(c: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(alpha(c, 0.08))),
-        border: border(alpha(c, tone::EDGE), radius::ROUND),
-        text_color: Some(c),
-        ..Default::default()
-    }
-}
-
 /// The AI result panel: inset, with a magenta hairline while streaming (active).
 pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -1218,10 +1159,8 @@ mod tests {
         assert_eq!(card(&t).shadow, Shadow::default());
         let b = button_primary(&t, button::Status::Hovered);
         assert_eq!(b.shadow, Shadow::default());
-        // Every border is a hairline; motion rings never outshine a live edge.
+        // Every border is a hairline.
         assert_eq!(card(&t).border.width, stroke::HAIRLINE);
-        assert!(pulse_ring(color::ACCENT, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
-        assert!(ring(color::ACCENT, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
         assert!(matches!(
             card_accent(&t).background,
             Some(Background::Color(_))
