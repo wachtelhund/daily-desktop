@@ -254,13 +254,66 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         }
         a.action = stored_action(store, &a.request_id, &a.action_id);
     }
+    // Act on a matter is a chat: send the conversation so far (the new message only in prompt).
+    let matter_act = body
+        .item
+        .as_ref()
+        .filter(|i| kind == AgentKind::Act && i.kind == AgentItemType::Matter)
+        .map(|i| i.id.clone());
+    if let Some(m) = &matter_act {
+        body.matter_id = Some(m.clone());
+        body.thread = Some(crate::thread::for_request(m));
+    }
+    // The user's side of the turn: the message (act) or what was asked for (do_it).
+    let user_turn = match (&matter_act, &body.matter) {
+        (Some(m), _) => Some((m.clone(), body.prompt.clone().unwrap_or_default())),
+        (None, Some(m)) if kind == AgentKind::DoIt => Some((
+            m.id.clone(),
+            match &body.prompt {
+                Some(p) => format!("{title}\n{p}"),
+                None => title.clone(),
+            },
+        )),
+        _ => None,
+    };
     let optimistic_body =
         matches!(kind, AgentKind::Approve | AgentKind::Dismiss).then(|| body.clone());
     push_body(store, &id, kind, body, title, now)?;
+    if let Some((m, text)) = user_turn {
+        crate::thread::add_user(&m, &id, &text, now)?;
+    }
     if let Some(b) = optimistic_body {
         optimistic(store, &b, now)?;
     }
     Ok(id)
+}
+
+/// Send the next message of a matter's Act chat. Returns the request id; the thread
+/// ([`crate::thread::thread`]) has the user turn at once and the agent turn as results arrive
+/// (re-read it on `SyncEvent::AgentResult` / `AgentRequest`).
+pub fn send_act(matter_id: &str, text: &str) -> Result<String> {
+    request(Request::Act {
+        item: AgentItem {
+            kind: AgentItemType::Matter,
+            id: matter_id.to_owned(),
+        },
+        prompt: text.to_owned(),
+    })
+}
+
+/// The chat of a matter, oldest first.
+pub fn thread(matter_id: &str) -> Vec<daily_core::matters::Turn> {
+    crate::thread::thread(matter_id)
+}
+
+/// Keep the matter's chat in step with a result of an act/do_it on it (best effort: the chat is
+/// a view of the result, never a reason to reject it).
+pub fn note_thread(r: &AgentResult) {
+    if matches!(r.kind, AgentKind::Act | AgentKind::DoIt)
+        && let Some(m) = r.matter_id.as_deref()
+    {
+        let _ = crate::thread::upsert_agent(m, r);
+    }
 }
 
 fn push_body(
@@ -609,6 +662,7 @@ fn optimistic(store: &Store, body: &RequestBody, now: DateTime<Utc>) -> Result<(
         None
     };
     if let Some(r) = changed {
+        note_thread(&r);
         announce(store, vec![r.request_id], now)?;
     }
     Ok(())
@@ -3147,6 +3201,230 @@ mod tests {
         let v = store.matters().unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].status, "Connection date confirmed");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn act_chat_thread_on_a_matter() {
+        use daily_core::matters::{Turn, TurnRole};
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir();
+        crate::thread::set_dir_for_tests(Some(d.join("threads")));
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let mid = "m-example-grid";
+        let t0 = Utc::now() - chrono::Duration::hours(2);
+        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        let act = |text: &str, when| {
+            request_in(
+                &store,
+                Request::Act {
+                    item: AgentItem {
+                        kind: AgentItemType::Matter,
+                        id: mid.into(),
+                    },
+                    prompt: text.into(),
+                },
+                when,
+            )
+            .unwrap()
+        };
+        let body = |id: &str| -> Value {
+            serde_json::from_str(&store.outbox_get(id).unwrap().unwrap().body).unwrap()
+        };
+        // First message: thread [] (present), matter_id = item.id, the message only in prompt.
+        let r1 = act("Ask Sam for the meter number", at(0));
+        let b = body(&r1);
+        assert_eq!(b["kind"], "act");
+        assert_eq!(b["schema"], "v1");
+        assert_eq!(b["item"], json!({"type": "matter", "id": mid}));
+        assert_eq!(b["matter_id"], mid);
+        assert_eq!(b["thread"], json!([]));
+        assert_eq!(b["prompt"], "Ask Sam for the meter number");
+        // The agent works, then answers with a summary and a proposal.
+        agent_push(
+            &store,
+            json!([{"request_id": r1, "kind": "act", "status": "running"}]),
+            at(1),
+        );
+        assert_eq!(
+            crate::thread::thread(mid).len(),
+            1,
+            "no agent turn while it only runs"
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": r1, "kind": "act", "status": "done", "summary": "Drafted a mail to Sam.",
+                "proposal": {"summary": "Mail Sam", "actions": [{"action_id": "a1", "type": "send_mail",
+                    "title": "Ask for the meter number", "preview": "Send", "to": [{"email": "sam@example.invalid"}],
+                    "editable_text": "Hi Sam", "status": "proposed"}]}}]),
+            at(2),
+        );
+        let ap = request_in(
+            &store,
+            Request::Approve {
+                request_id: r1.clone(),
+                action_id: "a1".into(),
+                edited_text: None,
+            },
+            at(3),
+        )
+        .unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": ap, "kind": "approve", "status": "done"}]),
+            at(4),
+        );
+        let t = crate::thread::thread(mid);
+        assert_eq!(
+            t.len(),
+            2,
+            "the agent turn is upserted, not appended: {t:?}"
+        );
+        assert_eq!(t[0].role, TurnRole::User);
+        assert_eq!(t[1].role, TurnRole::Agent);
+        assert_eq!(t[1].request_id, r1);
+        assert_eq!(
+            t[1].text,
+            "Drafted a mail to Sam.\n[a1 send_mail: sent] Ask for the meter number"
+        );
+        // Second message carries both turns, oldest first, and not itself.
+        let r2 = act("Thanks. Also book the electrician", at(5));
+        let th: Vec<Turn> = serde_json::from_value(body(&r2)["thread"].clone()).unwrap();
+        assert_eq!(th, t);
+        // Do it for me on the same matter shows up as a turn too.
+        request_in(
+            &store,
+            Request::DoIt {
+                matter: MatterRef {
+                    id: mid.into(),
+                    step_id: None,
+                },
+                prompt: None,
+            },
+            at(6),
+        )
+        .unwrap();
+        assert!(
+            crate::thread::thread(mid)
+                .last()
+                .unwrap()
+                .text
+                .starts_with("Do it for me")
+        );
+        // A long message is cut to 4000 characters in later requests (stored whole).
+        act(&"x".repeat(5000), at(7));
+        let rl = act("right after the long one", at(8));
+        let th: Vec<Turn> = serde_json::from_value(body(&rl)["thread"].clone()).unwrap();
+        let sent_long = &th.last().unwrap().text;
+        assert_eq!(
+            sent_long.chars().count(),
+            4001,
+            "4000 characters plus the ellipsis"
+        );
+        assert!(sent_long.ends_with('…') && sent_long.starts_with("xxxx"));
+        for i in 0..20 {
+            act(&format!("message {i}"), at(10 + i));
+        }
+        let before = crate::thread::thread(mid);
+        let rn = act("the newest message", at(40));
+        let th: Vec<Turn> = serde_json::from_value(body(&rn)["thread"].clone()).unwrap();
+        assert_eq!(th.len(), 20);
+        assert_eq!(
+            th,
+            before[before.len() - 20..].to_vec(),
+            "the last 20 before the new one"
+        );
+        assert!(th.iter().all(|x| x.text != "the newest message"));
+        assert_eq!(th.last().unwrap().text, "message 19");
+        let all = crate::thread::thread(mid);
+        let long = all.iter().find(|x| x.text.starts_with("xxx")).unwrap();
+        assert_eq!(long.text.chars().count(), 5000, "stored whole");
+        // Permissions and atomic writes.
+        let dir = d.join("threads");
+        let file = dir.join(crate::thread::file_name(mid));
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+        );
+        // Survives a restart: a new store, same thread.
+        drop(store);
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        assert_eq!(crate::thread::thread(mid), all);
+        // Act on a non-matter item: no thread fields.
+        let plain = request_in(
+            &store,
+            Request::Act {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "mail-1".into(),
+                },
+                prompt: "archive it".into(),
+            },
+            at(50),
+        )
+        .unwrap();
+        let b: Value =
+            serde_json::from_str(&store.outbox_get(&plain).unwrap().unwrap().body).unwrap();
+        assert!(b.get("thread").is_none() && b.get("matter_id").is_none());
+        crate::thread::set_dir_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn thread_cut_cap_and_names() {
+        let d = temp_dir();
+        crate::thread::set_dir_for_tests(Some(d.join("threads")));
+        let now = Utc::now();
+        for i in 0..205 {
+            crate::thread::add_user("m-cap", &format!("r{i}"), "hi", now).unwrap();
+        }
+        let t = crate::thread::thread("m-cap");
+        assert_eq!(t.len(), crate::thread::MAX_TURNS);
+        assert_eq!(t[0].request_id, "r5");
+        assert_eq!(crate::thread::for_request("m-cap").len(), 20);
+        // Any id maps to one safe file name inside the threads dir.
+        for id in ["../../etc/x", "a/b", ".hidden", "m-ok_1.2"] {
+            let n = crate::thread::file_name(id);
+            assert!(!n.contains('/') && !n.starts_with('.'), "{n}");
+        }
+        assert_ne!(
+            crate::thread::file_name("a/b"),
+            crate::thread::file_name("a_b")
+        );
+        assert_eq!(crate::thread::file_name("m-ok_1.2"), "m-ok_1.2.json");
+        // Validation: a matter act needs thread and matter_id; others may not carry them.
+        let mut b = RequestBody::new("r".into(), AgentKind::Act);
+        b.item = Some(AgentItem {
+            kind: AgentItemType::Matter,
+            id: "m-1".into(),
+        });
+        b.prompt = Some("hi".into());
+        assert!(b.validate().is_err());
+        b.matter_id = Some("m-1".into());
+        b.thread = Some(Vec::new());
+        b.validate().unwrap();
+        b.matter_id = Some("m-2".into());
+        assert!(b.validate().is_err());
+        let mut f = RequestBody::new("r".into(), AgentKind::Ask);
+        f.prompt = Some("x".into());
+        f.thread = Some(Vec::new());
+        assert!(f.validate().is_err());
+        // The chat never prints its texts.
+        let src = include_str!("thread.rs");
+        assert!(!src.contains("println!") && !src.contains("eprintln!") && !src.contains("log::"));
+        crate::thread::set_dir_for_tests(None);
         let _ = std::fs::remove_dir_all(d);
     }
 }

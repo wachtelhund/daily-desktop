@@ -359,6 +359,16 @@ local `claude -p` path only keeps priority/insight badges.
   step the matter's `updated_at` becomes now. Matters accept `merge` pushes (`deleted` removes).
 - **Sync state**: `agent::sync_state() -> Idle | Running{since} | Done{at} | Failed{at, error}` from the
   store, so the button and the tray survive restarts; no answer within 30 min counts as failed.
+- **Act chat (v0.5.2)**: Act on a matter is a per-matter chat. `crate::thread` keeps the turns in
+  `<NOD_HOME>/threads/<safe matter_id>.json` (dir 0700, files 0600, atomic rename, at most 200 turns;
+  `[A-Za-z0-9._-]` kept, other bytes as `%XX`). Turn `{role: user|agent, text, ts, request_id}`. A user
+  turn is added when a matter act (or do_it) is queued; the agent turn for that `request_id` is upserted from
+  results (summary or error, then `[<action_id> <type>: <status>] <title>` per action, rewritten as statuses
+  move, including optimistic approve/dismiss and approve/dismiss results). Matter `act` bodies carry
+  top-level `matter_id` (= `item.id`) and `thread` (the last <= 20 turns before the message, oldest first,
+  texts cut to 4000 chars + "…"; `[]` first); the new message is only in `prompt`. API:
+  `agent::send_act(matter_id, text)`, `agent::thread(matter_id)`; re-read on `AgentResult` /
+  `AgentRequest`. Texts are never logged. SETUP.md: "Act chat thread (Nod >= 0.5.2)".
 - **Sync now (v0.4.1)**: request kind `sync`, body exactly `{schema: "v1", request_id, kind: "sync",
   title: "Syncing everything", scope: "all"}` (`scope` is accepted for `sync` only and must be `"all"`),
   over the same signed webhook and persistent outbox. The agent refreshes everything it feeds Daily
