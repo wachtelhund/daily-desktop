@@ -3,6 +3,7 @@
 
 use super::icons::{self, icon};
 use super::page::Header;
+use super::quest_frame;
 use super::sources::{Declared, Status};
 use super::widgets::{faint, label, mono};
 use super::{App, Message};
@@ -49,7 +50,14 @@ pub fn header(app: &App) -> Option<Header<'_>> {
 }
 
 fn card<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(column![label(title), body.into()].spacing(space::LG))
+    // Quest: a red-brown heading over a thin gold rule; Classic unchanged.
+    let head: Element<'a, Message> = match quest_frame::rule() {
+        Some(rule) => column![quest_frame::section_title(title), rule]
+            .spacing(space::SM)
+            .into(),
+        None => label(title).into(),
+    };
+    container(column![head, body.into()].spacing(space::LG))
         .padding(space::XL)
         .width(Length::Fill)
         .style(theme::card)
@@ -89,7 +97,7 @@ fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
             .width(Length::Fixed(layout::SOURCE_LABEL)),
         row![
             dot(status_color),
-            text(super::sources::status_label(d.status))
+            quest_frame::body(super::sources::status_label(d.status))
                 .size(size::SMALL)
                 .color(status_color)
         ]
@@ -129,11 +137,12 @@ fn sources(app: &App) -> Element<'_, Message> {
     if declared.is_empty() {
         col = col.push(
             column![
-                text(NO_SOURCES).size(size::BODY),
+                quest_frame::body(NO_SOURCES).size(size::BODY),
                 faint(
                     "Sources are whatever your agent reads for you: mail, a calendar, a tracker, \
                      chat. It declares them with nod ingest sources; they show up here.",
                 )
+                .font(theme::SANS)
                 .size(size::SMALL),
             ]
             .spacing(space::XS),
@@ -144,7 +153,9 @@ fn sources(app: &App) -> Element<'_, Message> {
     }
     if !declared.is_empty() {
         col = col.push(
-            faint("Raw items are evidence: open them from a matter's sources.").size(size::SMALL),
+            faint("Raw items are evidence: open them from a matter's sources.")
+                .font(theme::SANS)
+                .size(size::SMALL),
         );
     }
     card("SOURCES", col)
@@ -162,7 +173,7 @@ fn agent(app: &App) -> Element<'_, Message> {
         (None, true) => column![
             row![
                 dot(color::ACCENT.get()),
-                text("Not connected").size(size::BODY)
+                quest_frame::body("Not connected").size(size::BODY)
             ]
             .spacing(space::LG)
             .align_y(Alignment::Center),
@@ -173,7 +184,7 @@ fn agent(app: &App) -> Element<'_, Message> {
         // Connected, status not read yet.
         (None, false) => row![
             dot(color::OK.get()),
-            text(app.agent_name.as_deref().unwrap_or("your agent")).size(size::BODY),
+            quest_frame::body(app.agent_name.as_deref().unwrap_or("your agent")).size(size::BODY),
         ]
         .spacing(space::LG)
         .align_y(Alignment::Center)

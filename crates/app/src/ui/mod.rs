@@ -37,6 +37,7 @@ mod pages;
 mod pair;
 mod palette;
 mod press;
+mod quest_frame;
 mod quest_window;
 mod rich;
 mod settings;

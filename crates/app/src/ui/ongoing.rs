@@ -693,13 +693,17 @@ pub(crate) fn when_empty(app: &App) -> Empty {
 fn empty_state<'a>(connect: bool) -> Element<'a, Message> {
     container(
         column![
-            text("Nothing ongoing yet")
-                .size(size::BODY)
-                .font(theme::SANS_SEMIBOLD),
+            super::quest_frame::empty_title(if theme::quest() {
+                // B: Ongoing is the Quest Log in the Quest look.
+                "Nothing in your Quest Log yet"
+            } else {
+                "Nothing ongoing yet"
+            }),
             muted(
                 "Your agent fills this page: the matters it is following across mail, sites, \
                  code and chat, each with its status and the next steps for you.",
             )
+            .font(theme::SANS)
             .center()
             .width(Length::Fixed(layout::EMPTY_W)),
             faint(if connect {
@@ -707,6 +711,7 @@ fn empty_state<'a>(connect: bool) -> Element<'a, Message> {
             } else {
                 "It pushes them with nod ingest matters. Quest! shows nothing it made up."
             })
+            .font(theme::SANS)
             .size(size::SMALL),
         ]
         .spacing(space::MD)
