@@ -48,10 +48,10 @@ impl State {
 
     fn color(self) -> Color {
         match self {
-            State::NeedsYou => color::MAGENTA,
-            State::Running | State::Sent => color::CYAN,
-            State::Queued => color::VIOLET_LIGHT,
-            State::Failed => color::ORANGE,
+            State::NeedsYou => color::ACCENT,
+            State::Running | State::Sent => color::OK,
+            State::Queued => color::ACCENT,
+            State::Failed => color::URGENT,
             State::Done => color::TEXT_MUTED,
         }
     }
@@ -406,9 +406,11 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
     if running > 0 {
         parts.push(
             row![
-                mono(spinner(app)).size(size::SMALL).color(color::CYAN),
+                mono(spinner(app))
+                    .size(size::SMALL)
+                    .color(color::TEXT_MUTED),
                 mono(format!("{running} running"))
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .color(color::TEXT),
             ]
             .spacing(space::XS)
@@ -419,36 +421,31 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
     if needs > 0 {
         parts.push(
             mono(format!("{needs} needs you"))
-                .size(size::CAPTION)
-                .color(color::MAGENTA)
+                .size(size::SMALL)
+                .color(color::ACCENT)
                 .into(),
         );
     }
     if failed > 0 {
         parts.push(
             mono(format!("{failed} failed"))
-                .size(size::CAPTION)
-                .color(color::ORANGE)
+                .size(size::SMALL)
+                .color(color::URGENT)
                 .into(),
         );
     }
     if parts.is_empty() {
         parts.push(
-            row![
-                mono("◇").size(size::SMALL).color(color::TEXT_MUTED),
-                mono("Activity")
-                    .size(size::CAPTION)
-                    .color(color::TEXT_MUTED),
-            ]
-            .spacing(space::XS)
-            .align_y(Alignment::Center)
-            .into(),
+            text("Activity")
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED)
+                .into(),
         );
     }
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     for (i, p) in parts.into_iter().enumerate() {
         if i > 0 {
-            r = r.push(mono("·").size(size::CAPTION).color(color::TEXT_FAINT));
+            r = r.push(mono("·").size(size::SMALL).color(color::TEXT_FAINT));
         }
         r = r.push(p);
     }
@@ -457,7 +454,7 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
         r = r.push(
             container(
                 mono(badge.to_string())
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .color(color::TEXT_ON_ACCENT),
             )
             .padding([0.0, space::XS + space::XXS])
@@ -468,12 +465,10 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
     Some(super::press::press(
         button(r)
             .padding([space::XS, space::MD])
-            .style(theme::activity_pill(if needs > 0 {
-                color::MAGENTA
-            } else if hot {
-                color::CYAN
+            .style(theme::activity_pill(if hot {
+                color::ACCENT
             } else {
-                color::VIOLET
+                color::TEXT_FAINT
             }))
             .on_press(Message::Tray(Msg::Open)),
     ))
@@ -482,11 +477,11 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
 fn section<'a>(label: &'a str, n: usize, c: Color) -> Element<'a, Message> {
     row![
         text(label)
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD)
             .color(c),
         mono(n.to_string())
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .color(color::TEXT_MUTED),
     ]
     .spacing(space::SM)
@@ -513,11 +508,11 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                 .wrapping(text::Wrapping::WordOrGlyph),
             row![
                 text(e.state.label())
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(e.state.color()),
                 mono(elapsed(e, now))
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .color(color::TEXT_MUTED),
             ]
             .spacing(space::SM)
@@ -559,7 +554,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             container(
                 text(format!("⚠ Nod could not use a result: {w}"))
                     .size(size::SMALL)
-                    .color(color::ORANGE)
+                    .color(color::URGENT)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
             .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
@@ -578,7 +573,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             container(
                 text("The proposal expired before it was approved. Run it again for a fresh one.")
                     .size(size::SMALL)
-                    .color(color::ORANGE)
+                    .color(color::URGENT)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
             .padding(iced::Padding::ZERO.left(space::XL + space::XS + space::MD)),
@@ -648,12 +643,8 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
 pub fn panel(app: &App) -> Element<'_, Message> {
     let a = &app.tray;
     let head = row![
-        container(mono("◇").size(size::TITLE).color(color::CYAN))
-            .center_x(Length::Fixed(space::XXL + space::SM))
-            .center_y(Length::Fixed(space::XXL + space::SM))
-            .style(theme::pill(color::CYAN)),
         column![
-            text("Activity").size(size::HEADLINE).font(theme::SANS_BOLD),
+            text("Activity").size(size::BODY).font(theme::SANS_BOLD),
             muted("Everything you asked your agent to do."),
         ]
         .spacing(space::XXS),
@@ -670,10 +661,10 @@ pub fn panel(app: &App) -> Element<'_, Message> {
         ));
     }
     let groups: [(&str, &[State], Color); 5] = [
-        ("NEEDS YOU", &[State::NeedsYou], color::MAGENTA),
-        ("RUNNING", &[State::Running, State::Sent], color::CYAN),
-        ("QUEUED", &[State::Queued], color::VIOLET_LIGHT),
-        ("FAILED", &[State::Failed], color::ORANGE),
+        ("NEEDS YOU", &[State::NeedsYou], color::ACCENT),
+        ("RUNNING", &[State::Running, State::Sent], color::OK),
+        ("QUEUED", &[State::Queued], color::TEXT_MUTED),
+        ("FAILED", &[State::Failed], color::URGENT),
         ("EARLIER TODAY", &[State::Done], color::TEXT_MUTED),
     ];
     for (label, states, col) in groups {
@@ -695,11 +686,9 @@ pub fn panel(app: &App) -> Element<'_, Message> {
     }
     c = c.push(
         row![
-            mono("◇").size(size::CAPTION).color(color::TEXT_MUTED),
             muted("Closing a panel never cancels a request. Finished items stay 24 hours.")
                 .size(size::SMALL)
         ]
-        .spacing(space::SM)
         .align_y(Alignment::Center),
     );
     container(

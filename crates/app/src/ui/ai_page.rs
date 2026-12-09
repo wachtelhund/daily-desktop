@@ -24,7 +24,7 @@ pub fn header(app: &App) -> Option<Header<'_>> {
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let brief: Element<'_, Message> = match &app.snap.brief {
-        Some(b) => text(&b.text).size(theme::size::SUBTITLE).into(),
+        Some(b) => text(&b.text).size(theme::size::BODY).into(),
         None => empty("The brief is written once the AI source is connected."),
     };
     let insights: Element<'_, Message> = if app.snap.insights.is_empty() {

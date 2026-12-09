@@ -23,18 +23,6 @@ fn verb(t: Target) -> &'static str {
     }
 }
 
-/// Leading glyph and accent per result kind.
-fn glyph(e: &Entry) -> (&'static str, Color) {
-    match (e.group, e.target) {
-        (_, Target::Ai) => ("✦", color::MAGENTA),
-        (_, Target::Refresh) => ("↻", color::CYAN),
-        (_, Target::Help) => ("?", color::TEXT_MUTED),
-        (Group::Matters, _) => ("◉", color::MAGENTA),
-        (Group::GoTo, _) => ("→", color::CYAN),
-        (Group::Actions, _) => ("#", color::CYAN),
-    }
-}
-
 /// `s` split into spans, with the fuzzy-matched characters lit in cyan;
 /// one line, ending in "…" when it does not fit the row.
 fn highlighted<'a>(s: &'a str, query: &str, base: Color, size_px: f32) -> Element<'a, Message> {
@@ -78,7 +66,7 @@ fn highlighted<'a>(s: &'a str, query: &str, base: Color, size_px: f32) -> Elemen
 fn span_of<'a>(s: String, lit: bool, base: Color) -> Span<'a, (), Font> {
     let sp = Span::new(s);
     if lit {
-        sp.color(color::CYAN).font(theme::SANS_BOLD)
+        sp.color(color::ACCENT).font(theme::SANS_BOLD)
     } else {
         sp.color(base)
     }
@@ -89,14 +77,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let input = container(
         row![
             mono("›")
-                .size(size::TITLE)
+                .size(size::BODY)
                 .font(theme::MONO_BOLD)
-                .color(color::MAGENTA),
+                .color(color::ACCENT),
             text_input("Search matters or type a command…", &app.query)
                 .id(INPUT_ID)
                 .on_input(Message::PaletteQuery)
                 .on_submit(Message::PaletteSubmit)
-                .size(size::TITLE)
+                .size(size::BODY)
                 .padding([space::SM, 0.0])
                 .style(theme::input_bare),
             mono(if app.query.trim().is_empty() {
@@ -105,7 +93,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 format!("{count}")
             })
             .size(size::SMALL)
-            .color(color::CYAN),
+            .color(color::ACCENT),
             keys("esc"),
         ]
         .spacing(space::MD)
@@ -123,7 +111,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             list = list.push(
                 container(
                     text(e.group.label())
-                        .size(size::CAPTION)
+                        .size(size::SMALL)
                         .font(theme::SANS_SEMIBOLD)
                         .color(color::TEXT_MUTED),
                 )
@@ -167,7 +155,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             count.min(layout::PALETTE_ROWS),
             app.derived.palette.len()
         ))
-        .size(size::CAPTION)
+        .size(size::SMALL)
         .color(color::TEXT_MUTED),
     ]
     .spacing(space::SM)
@@ -198,11 +186,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn result_row<'a>(app: &'a App, e: &'a Entry, pos: usize) -> Element<'a, Message> {
     let selected = pos == app.palette_sel;
-    let (g, gc) = glyph(e);
-    let icon = container(mono(g).size(size::SMALL).color(gc))
-        .center_x(Length::Fixed(overlay::ICON_W))
-        .center_y(Length::Fixed(overlay::ICON_W))
-        .style(theme::pill(gc));
     let mut main = column![highlighted(&e.title, &app.query, color::TEXT, size::BODY)]
         .spacing(space::XXS)
         .width(Length::Fill);
@@ -217,9 +200,9 @@ fn result_row<'a>(app: &'a App, e: &'a Entry, pos: usize) -> Element<'a, Message
     let hint: Element<'a, Message> = if selected {
         row![
             text(verb(e.target))
-                .size(size::CAPTION)
+                .size(size::SMALL)
                 .font(theme::SANS_SEMIBOLD)
-                .color(color::CYAN),
+                .color(color::ACCENT),
             keys("↵")
         ]
         .spacing(space::XS)
@@ -231,7 +214,7 @@ fn result_row<'a>(app: &'a App, e: &'a Entry, pos: usize) -> Element<'a, Message
         iced::widget::space().into()
     };
     button(
-        row![icon, main, hint]
+        row![main, hint]
             .spacing(space::MD)
             .align_y(Alignment::Center),
     )
@@ -246,7 +229,7 @@ pub fn help<'a>() -> Element<'a, Message> {
     let mut c = column![
         row![
             text("Keyboard shortcuts")
-                .size(size::TITLE)
+                .size(size::BODY)
                 .font(theme::SANS_BOLD),
             iced::widget::space::horizontal(),
             keys("esc")
@@ -257,7 +240,7 @@ pub fn help<'a>() -> Element<'a, Message> {
     for (group, items) in HELP {
         let mut g = column![
             text(*group)
-                .size(size::CAPTION)
+                .size(size::SMALL)
                 .font(theme::SANS_SEMIBOLD)
                 .color(color::TEXT_MUTED)
         ]

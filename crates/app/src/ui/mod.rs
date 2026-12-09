@@ -17,7 +17,6 @@ mod derived;
 mod first_run;
 mod fix;
 mod fuzzy;
-mod horizon;
 mod keys;
 mod notify_ui;
 mod ongoing;
@@ -154,16 +153,6 @@ impl Page {
             Page::Activity => "Activity",
             Page::Ai => "AI",
             Page::Settings => "Settings",
-        }
-    }
-
-    /// Sidebar glyph.
-    fn icon(self) -> &'static str {
-        match self {
-            Page::Ongoing => "◈",
-            Page::Activity => "≋",
-            Page::Ai => "✦",
-            Page::Settings => "⚙",
         }
     }
 

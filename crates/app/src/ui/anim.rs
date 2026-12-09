@@ -172,7 +172,7 @@ pub fn scale_in<'a>(
         return el;
     }
     let s = dist::PALETTE_SCALE + (1.0 - dist::PALETTE_SCALE) * p;
-    let faded = stack![el, veil(bg, (1.0 - p * 1.4).clamp(0.0, 1.0), radius::XL)].into();
+    let faded = stack![el, veil(bg, (1.0 - p * 1.4).clamp(0.0, 1.0), radius::LG)].into();
     // A hair of translation makes `float` transform (it only floats when moved).
     moved(faded, Vector::new(0.0, 0.01), s)
 }
@@ -193,7 +193,7 @@ pub fn scanline<'a>(p: f32) -> Option<Element<'a, Message>> {
             container(Space::new())
                 .width(Length::Fill)
                 .height(Length::FillPortion(above))
-                .style(theme::veil(color::CYAN, wash, 0.0)),
+                .style(theme::veil(color::ACCENT, wash, 0.0)),
             container(Space::new())
                 .width(Length::Fill)
                 .height(Length::Fixed(layout::SCANLINE))

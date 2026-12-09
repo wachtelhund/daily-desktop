@@ -120,19 +120,19 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
     });
     let ready = matches!(gate, Gate::Ready | Gate::Failed) && check.is_none();
     let c = if gate == Gate::Running {
-        color::CYAN
+        color::ACCENT
     } else if gate == Gate::Failed {
-        color::ORANGE
+        color::URGENT
     } else if ready {
-        color::VIOLET_LIGHT
+        color::ACCENT
     } else {
         color::TEXT_FAINT
     };
     let (glyph, label, c): (Element<'_, Message>, String, iced::Color) = match check {
         Some(p) => (
-            super::anim::pop(mono("✓").size(size::SMALL).color(color::CYAN), p),
+            super::anim::pop(mono("✓").size(size::SMALL).color(color::OK), p),
             "Synced just now".to_owned(),
-            color::CYAN,
+            color::OK,
         ),
         None => (mono(glyph).size(size::SMALL).color(c).into(), label, c),
     };
@@ -153,7 +153,7 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
     .on_press_maybe(ready.then_some(Message::SyncNow));
     tooltip(
         super::press::press(b),
-        container(text(tip).size(size::CAPTION))
+        container(text(tip).size(size::SMALL))
             .padding([space::XS, space::SM])
             .style(theme::tooltip),
         tooltip::Position::Bottom,
