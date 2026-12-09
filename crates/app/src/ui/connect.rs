@@ -106,6 +106,8 @@ pub enum Msg {
     Done,
     /// Close without saving (onboarding: "Later").
     Cancel,
+    /// Onboarding: show the manual form (`true`) or the connection link.
+    Manual(bool),
     CopySecret,
     Saved(Result<Option<Hidden>, String>, After),
     Tested(Result<Ping, String>),
@@ -125,6 +127,8 @@ pub enum Effect {
 #[derive(Debug, Default)]
 pub struct Form {
     pub onboarding: bool,
+    /// Onboarding: the manual form instead of the connection link.
+    pub manual: bool,
     pub name: String,
     pub url: String,
     pub header: bool,
@@ -291,6 +295,10 @@ impl Form {
                 }
             }
             Msg::Cancel => Some(Effect::Close),
+            Msg::Manual(m) => {
+                self.manual = m;
+                None
+            }
             Msg::CopySecret => self.generated.clone().map(Effect::Copy),
             Msg::Saved(r, after) => {
                 self.busy = None;
@@ -561,21 +569,55 @@ pub fn form<'a>(f: &'a Form) -> Element<'a, Message> {
 }
 
 /// The onboarding sheet (first start without an agent).
-pub fn sheet<'a>(f: &'a Form) -> Element<'a, Message> {
+pub fn sheet<'a>(f: &'a Form, pair: &'a super::pair::Pair) -> Element<'a, Message> {
     use crate::theme::{layout, overlay, radius};
+    let lead = if f.manual {
+        "Enter your agent's webhook and secret."
+    } else {
+        "Copy the link and paste it to your agent (Grok Bot, Claude, …). It sets \
+         itself up. Nothing happens outside Nod until you approve it."
+    };
+    let main: Element<'a, Message> = if f.manual {
+        column![
+            form(f),
+            super::widgets::link(
+                "Use a connection link instead",
+                Message::Connect(Msg::Manual(false))
+            ),
+        ]
+        .spacing(space::LG)
+        .into()
+    } else {
+        let connected = matches!(pair.state, super::pair::State::Connected { .. });
+        let close = if connected {
+            primary("Done", Some(Message::Connect(Msg::Cancel)))
+        } else {
+            ghost("Later", Some(Message::Connect(Msg::Cancel)))
+        };
+        column![
+            super::pair::view(pair, true),
+            row![
+                super::widgets::link(
+                    "Enter details manually",
+                    Message::Connect(Msg::Manual(true))
+                ),
+                Space::new().width(Length::Fill),
+                close,
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(space::XL)
+        .into()
+    };
     let body = column![
         column![
             text("Connect your agent")
                 .size(size::PAGE)
                 .font(theme::SANS_BOLD),
-            muted(
-                "Nod sends your requests to your agent's webhook. Nothing happens \
-                 outside Nod until you approve it."
-            )
-            .size(size::BODY),
+            muted(lead).size(size::BODY),
         ]
         .spacing(space::XS),
-        form(f),
+        main,
     ]
     .spacing(space::XL);
     container(

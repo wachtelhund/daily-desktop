@@ -135,14 +135,10 @@ fn agent(app: &App) -> Element<'_, Message> {
             row![dot(color::ACCENT), text("Not connected").size(size::BODY)]
                 .spacing(space::LG)
                 .align_y(Alignment::Center),
-            faint(
-                "Connect the agent you use (its webhook URL and secret). Nod signs every \
-                 request; nothing is sent outside Nod until you approve it.",
-            )
-            .size(size::SMALL),
-            row![super::widgets::ghost("Connect your agent", Some(open))],
+            super::pair::view(&app.pair, true),
+            row![super::widgets::link("Enter details manually", open)],
         ]
-        .spacing(space::SM)
+        .spacing(space::MD)
         .into()
     } else {
         let name = app.agent_name.as_deref().unwrap_or("your agent");
@@ -178,6 +174,8 @@ fn agent(app: &App) -> Element<'_, Message> {
             ]
             .spacing(space::SM),
             result,
+            // Re-pair / rotate the secret: a new link any time.
+            super::pair::view(&app.pair, false),
         ]
         .spacing(space::SM)
         .into()

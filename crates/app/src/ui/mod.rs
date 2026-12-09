@@ -27,6 +27,7 @@ mod notify_ui;
 mod ongoing;
 mod page;
 mod pages;
+mod pair;
 mod palette;
 mod press;
 mod settings;
@@ -306,6 +307,8 @@ pub struct App {
     agent_missing: bool,
     /// The agent connection form (onboarding sheet or Settings > Agent).
     connect: Option<connect::Form>,
+    /// "Copy connection link": the active link's state (never the code).
+    pair: pair::Pair,
     /// Settings > Agent "Test connection" with the form closed: running / last answer.
     agent_ping: Option<Option<Result<connect::Ping, String>>>,
     /// Requests go to the real outbox (off in tests and snaps).
@@ -380,6 +383,7 @@ pub enum Message {
     /// The Act chat on a matter (typing, send).
     Chat(chat::Msg),
     Connect(connect::Msg),
+    Pair(pair::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
@@ -515,6 +519,7 @@ impl App {
             agent_missing: false,
             connect: None,
             agent_ping: None,
+            pair: pair::Pair::default(),
             agent_live: false,
             agent_out: Vec::new(),
             query: String::new(),
@@ -1787,6 +1792,38 @@ impl App {
         }
     }
 
+    /// "Copy connection link": get a link, put it on the clipboard (never on
+    /// screen), then wait for the agent to pair.
+    fn pair_msg(&mut self, m: pair::Msg) -> Task<Message> {
+        match m {
+            pair::Msg::Copy => {
+                if self.pair.start() {
+                    return Task::perform(async { pair::backend::start() }, |r| {
+                        Message::Pair(pair::Msg::Started(r))
+                    });
+                }
+            }
+            pair::Msg::Started(r) => {
+                let now = chrono::Utc::now();
+                match r {
+                    Ok((link, until)) => {
+                        self.pair.started(Ok(until), now);
+                        return iced::clipboard::write(link.expose().to_owned());
+                    }
+                    Err(e) => self.pair.started(Err(e), now),
+                }
+            }
+            pair::Msg::Status(r) => {
+                if let Some(name) = self.pair.status(r) {
+                    self.agent_missing = false;
+                    self.agent_name = Some(name);
+                    self.agent_ping = None;
+                }
+            }
+        }
+        Task::none()
+    }
+
     /// The connection form and Settings > Agent. Saves and pings run off the
     /// UI thread; only "Test connection" pings, never on its own.
     fn connect_msg(&mut self, m: connect::Msg) -> Task<Message> {
@@ -2223,6 +2260,12 @@ impl App {
                 {
                     c.history = chat::history(&c.matter_id);
                 }
+                // A copied connection link: count down, ask if the agent paired.
+                if self.pair.second(chrono::Utc::now(), Instant::now()) {
+                    return Task::perform(async { pair::backend::status() }, |r| {
+                        Message::Pair(pair::Msg::Status(r))
+                    });
+                }
             }
             Message::Tick => {
                 self.tray.prune(Instant::now());
@@ -2272,6 +2315,7 @@ impl App {
             }
             Message::Chat(chat::Msg::Send) => self.chat_send(),
             Message::Connect(m) => return self.connect_msg(m),
+            Message::Pair(m) => return self.pair_msg(m),
             Message::Chat(chat::Msg::Memory(m)) => {
                 let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));
                 if let Some(c) = &mut self.chat {
@@ -2498,7 +2542,10 @@ fn subscription(app: &App) -> Subscription<Message> {
     // The "Sync now" countdown redraws once a second, only while it counts.
     // Also while a matter chat is open: it re-reads memory when the store
     // revision moves (agent results, `nod ingest memory`).
-    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready) || app.chat.is_some() {
+    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready)
+        || app.chat.is_some()
+        || app.pair.waiting()
+    {
         base.push(Subscription::run(second_stream));
     }
     if app.drawn && app.clock.animating() {
@@ -2716,7 +2763,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         ),
         Modal::Help => (palette::help(), false),
         Modal::Connect => match &app.connect {
-            Some(f) => (connect::sheet(f), false),
+            Some(f) => (connect::sheet(f, &app.pair), false),
             None => (iced::widget::Space::new().into(), false),
         },
         Modal::Ai(s) => (
