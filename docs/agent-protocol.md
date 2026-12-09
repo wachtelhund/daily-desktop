@@ -82,12 +82,15 @@ The agent exchanges the code on the user's Mac:
 nod agent pair <CODE> --url <webhook url> [--auth hmac|header] [--header-name N] [--name "<agent name>"] [--secret-stdin] [--json]
 ```
 
+- `<CODE>` may also be the whole link. Bad arguments are checked first and cost no try.
 - `hmac` (default): Nod generates the secret, stores it in the Keychain and prints it **once**
-  for the agent to keep in its own secret store. With `--secret-stdin` the agent chooses the
-  secret instead.
+  (field `secret`) for the agent to keep in its own secret store. With `--secret-stdin` the
+  agent chooses the secret instead (recommended: the endpoint then has it before the ping).
 - `header`: the agent gives the header's value on stdin (`--secret-stdin`), never in argv.
-- Nod then sends the signed `ping` and prints ok, HTTP status and latency. The code is consumed
-  only when the connection was saved.
+- The code is consumed when the connection is saved; then Nod sends one signed `ping` and
+  prints `{"paired":true,"agent_name","auth","secret_storage","ping":{"ok","http","latency_ms"},
+  "secret"?}`. A failed ping does not undo the pairing: fix the endpoint and run
+  `nod agent ping`. A refused code gives `{"paired":false,"error":"…"}`.
 
 Security model:
 
