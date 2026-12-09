@@ -685,7 +685,7 @@ fn empty_state<'a>(connect: bool) -> Element<'a, Message> {
             faint(if connect {
                 "Connect your agent in Settings to fill it."
             } else {
-                "It pushes them with nod ingest matters. Nod shows nothing it made up."
+                "It pushes them with nod ingest matters. Quest! shows nothing it made up."
             })
             .size(size::SMALL),
         ]

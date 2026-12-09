@@ -480,7 +480,7 @@ pub fn run() -> iced::Result {
         }
     }
     let mut app = iced::application(boot, update, view)
-        .title("Nod")
+        .title(daily_core::APP_NAME)
         .theme(|_: &App| theme::theme())
         .subscription(subscription)
         .default_font(theme::SANS)

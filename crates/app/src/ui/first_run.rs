@@ -139,7 +139,7 @@ impl State {
             Message::AgentOpened(target, r) => {
                 self.note = Some(match r {
                     Ok(AgentOpened::Terminal) => Ok(
-                        "Terminal opened with Claude Code. Waiting for it to set Nod up.".into(),
+                        "Terminal opened with Claude Code. Waiting for it to set Quest! up.".into(),
                     ),
                     Ok(AgentOpened::Copied) => Ok(format!(
                         "Prompt copied for {}. Paste it there.",
@@ -194,7 +194,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
     let green = declared.iter().filter(|d| d.status == Status::Ok).count();
     let mut col = column![
         row![
-            text("Your agent is setting up Nod")
+            text("Your agent is setting up Quest!")
                 .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
                 .width(Length::Fill),

@@ -103,9 +103,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(Item::Event(i)) => event(app, *i),
         Some(Item::Generic(it)) => generic(it),
         None => muted(if r.url.as_deref().is_some_and(crate::jobs::is_openable) {
-            "Nod has no local copy of this item. Your agent read it; open the original to see it."
+            "Quest! has no local copy of this item. Your agent read it; open the original to see it."
         } else {
-            "Nod has no local copy of this item and no link to it. Your agent read it; ask it with Act on the matter."
+            "Quest! has no local copy of this item and no link to it. Your agent read it; ask it with Act on the matter."
         })
         .into(),
     };

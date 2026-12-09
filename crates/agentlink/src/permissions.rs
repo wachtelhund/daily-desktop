@@ -69,7 +69,7 @@ fn how(p: Permission, binary: &str) -> String {
             "Enable the calendar source; macOS then asks once and the user clicks Allow (or toggles {binary} under Privacy & Security > Calendars)."
         ),
         Permission::FullDiskAccess => format!(
-            "The user adds {binary} under System Settings > Privacy & Security > Full Disk Access and turns it on, then restarts Nod."
+            "The user adds {binary} under System Settings > Privacy & Security > Full Disk Access and turns it on, then restarts Quest!."
         ),
         Permission::Automation => format!(
             "Only for the Mail fallback: macOS asks the first time {binary} controls Mail; the user clicks OK."
@@ -260,7 +260,7 @@ pub fn test_source(
             Grant::Granted => (true, "calendar access granted".to_owned(), None),
             Grant::Denied => (
                 false,
-                "calendar access denied: the user enables Nod under Privacy & Security > Calendars"
+                "calendar access denied: the user enables Quest! under Privacy & Security > Calendars"
                     .to_owned(),
                 Some(Permission::Calendar),
             ),

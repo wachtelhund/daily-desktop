@@ -826,7 +826,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     if let Some(w) = &e.warning {
         col = col.push(
             container(
-                text(format!("⚠ Nod could not use a result: {w}"))
+                text(format!("⚠ Quest! could not use a result: {w}"))
                     .size(size::SMALL)
                     .color(color::URGENT)
                     .wrapping(text::Wrapping::WordOrGlyph),
