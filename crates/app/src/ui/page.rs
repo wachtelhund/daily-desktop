@@ -26,6 +26,15 @@ pub struct Header<'a> {
     pub actions: Option<Element<'a, Message>>,
 }
 
+/// Quest: the open matter is a window of its own (title plate, parchment,
+/// footer), so the shell does not put it on a framed parchment page too.
+pub fn windowed(app: &App) -> bool {
+    crate::theme::quest()
+        && app.page == Page::Ongoing
+        && app.evidence.is_none()
+        && app.open_matter().is_some()
+}
+
 /// The current page's header and body.
 pub fn parts(app: &App) -> (Option<Header<'_>>, Element<'_, Message>) {
     match app.page {

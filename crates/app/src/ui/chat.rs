@@ -302,14 +302,19 @@ fn composer(c: &Chat) -> Element<'_, Message> {
         .max_height(160.0)
         .padding([space::SM, space::MD])
         .style(input);
-    let send = button(
-        text("Send")
-            .size(size::SMALL)
-            .font(crate::theme::SANS_SEMIBOLD),
-    )
-    .padding([space::XS, space::MD])
-    .style(crate::theme::button_primary)
-    .on_press_maybe(ready.then_some(Message::Chat(Msg::Send)));
+    let send: Element<'_, Message> = if crate::theme::quest() {
+        super::quest_window::action("Send", ready.then_some(Message::Chat(Msg::Send)))
+    } else {
+        button(
+            text("Send")
+                .size(size::SMALL)
+                .font(crate::theme::SANS_SEMIBOLD),
+        )
+        .padding([space::XS, space::MD])
+        .style(crate::theme::button_primary)
+        .on_press_maybe(ready.then_some(Message::Chat(Msg::Send)))
+        .into()
+    };
     column![
         container(
             row![editor, send]
@@ -339,15 +344,11 @@ fn do_it<'a>(app: &'a App, c: &Chat) -> Element<'a, Message> {
     match &m.do_it {
         Some(d) if crate::theme::quest() => {
             let l = super::names::do_it(&d.label);
-            let accept = super::names::is_accept(&l);
-            let b = iced::widget::button(text(l).size(size::SMALL))
-                .padding([space::XS + space::XXS, space::MD])
-                .style(crate::theme::button_primary)
-                .on_press(Message::DoIt(mi as u32, None));
-            if accept {
-                super::quest_window::tip(b, super::names::ACCEPT_TIP)
+            let m = Some(Message::DoIt(mi as u32, None));
+            if super::names::is_accept(&l) {
+                super::quest_window::action_tip(l, m, super::names::ACCEPT_TIP)
             } else {
-                b.into()
+                super::quest_window::action(l, m)
             }
         }
         Some(d) => super::widgets::ghost(d.label.as_str(), Some(Message::DoIt(mi as u32, None))),
@@ -473,14 +474,12 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         // Accept and the close X; the conversation on the parchment.
         let banner = super::quest_window::banner(
             &c.title,
-            Some(format!("Conversation with {name}")),
             super::quest_window::TITLE_PANEL,
-            vec![
-                do_it(app, c),
-                super::quest_window::close(Message::CloseModal),
-            ],
+            Some(Message::CloseModal),
         );
+        let foot = super::quest_window::footer(vec![do_it(app, c)], Vec::new());
         let rest = column![
+            super::quest_window::subtitle(format!("Conversation with {name}")),
             summary,
             super::memory::view(app, &c.memory),
             container(body).height(Length::Fill),
@@ -488,7 +487,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         ]
         .spacing(space::LG)
         .height(Length::Fill);
-        return super::quest_window::window(banner, rest, true);
+        return super::quest_window::window(banner, rest, Some(foot), true);
     }
     column![
         head,

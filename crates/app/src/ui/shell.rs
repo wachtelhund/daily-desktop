@@ -31,10 +31,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let content = super::anim::slide(content, app.view_progress(), color::BG.get());
     let main: Element<'_, Message> = if theme::quest() {
         // Quest: the top bar is part of the stone frame (a sunken seam under
-        // it), the page is textured parchment with a burnt rim.
+        // it), the page is textured parchment with a burnt rim. An open
+        // matter is a window of its own: it sits on the stone instead.
         use super::quest_draw as qd;
+        let page: Element<'_, Message> = if page::windowed(app) {
+            content
+        } else {
+            qd::parchment(content)
+        };
         qd::frame(
-            column![topbar(app), qd::seam(), qd::parchment(content)]
+            column![topbar(app), qd::seam(), page]
                 .width(Length::Fill)
                 .height(Length::Fill),
         )

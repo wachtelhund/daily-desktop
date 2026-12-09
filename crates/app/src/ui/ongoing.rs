@@ -359,12 +359,15 @@ fn step_row<'a>(
         .spacing(space::MD)
         .align_y(Alignment::Center);
     if s.do_it && !done {
-        r = r.push(
+        r = r.push(if theme::quest() {
+            super::quest_window::action("Do it", Some(Message::DoIt(mi, Some(si as u32))))
+        } else {
             button(text("Do it").size(size::SMALL).font(theme::SANS_SEMIBOLD))
                 .padding([space::XS, space::MD])
                 .style(theme::button_fix)
-                .on_press(Message::DoIt(mi, Some(si as u32))),
-        );
+                .on_press(Message::DoIt(mi, Some(si as u32)))
+                .into()
+        });
     }
     r = r.push(
         button(
@@ -596,6 +599,19 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
                 .push(faint(format!("+{} more steps", open.len() - CARD_STEPS)).size(size::SMALL));
         }
         c = c.push(steps);
+    }
+    if theme::quest() {
+        // Quest: a small window, its buttons in the footer bar.
+        if !done && let Some(l) = run_status(app, m) {
+            c = c.push(l);
+        }
+        let foot = (!done).then(|| quest_footer(app, mi, m, true));
+        let el = button(super::quest_window::card_window(c, foot))
+            .padding(0)
+            .width(Length::Fill)
+            .style(theme::button_link)
+            .on_press(Message::OpenMatter(mi));
+        return super::press::hover_edge(el, 0.0);
     }
     if !done {
         if let Some(l) = run_status(app, m) {
@@ -1078,38 +1094,79 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         return body;
     }
     let m = &app.snap.matters[mi as usize];
-    let back = button(
-        text(format!("← {}", super::names::ongoing()))
-            .size(size::SMALL)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([space::XS, space::MD])
-    .style(theme::button_ghost)
-    .on_press(Message::CloseMatter);
+    // Quest: a fixed window. The title plate (its X goes back to the Quest
+    // Log), the parchment scrolls inside, the buttons sit in the footer bar.
     let banner = super::quest_window::banner(
         &m.title,
-        Some(m.status.clone()),
         super::quest_window::TITLE_PAGE,
-        vec![back.into()],
+        Some(Message::CloseMatter),
     );
-    iced::widget::scrollable(
+    let sheet = iced::widget::scrollable(
         container(
-            // The window wears the matter's rarity aura (square, like its frame).
-            container(super::aura::around(
-                super::quest_window::window(banner, body, false),
-                aura_item(app, m),
-                0.0,
-                app.clock.boot,
-                app.clock.now,
-            ))
-            .max_width(layout::CONTENT_MAX),
+            column![super::quest_window::subtitle(m.status.clone()), body].spacing(space::LG),
         )
-        .padding([space::XL, space::XL])
-        .center_x(Length::Fill),
+        .padding(iced::Padding::ZERO.right(space::LG)),
     )
     .style(theme::scrollbar)
+    .height(Length::Fill);
+    let win =
+        super::quest_window::inner_window(banner, sheet, Some(quest_footer(app, mi, m, false)));
+    container(
+        // The window wears the matter's rarity aura (square, like its frame).
+        container(super::aura::around(
+            win,
+            aura_item(app, m),
+            0.0,
+            app.clock.boot,
+            app.clock.now,
+        ))
+        .max_width(layout::CONTENT_MAX)
+        .height(Length::Fill),
+    )
+    .padding(space::SM)
+    .center_x(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Quest: the window's footer bar for matter `mi`: the agent's offer (or
+/// Open while it works) and Act on the left; Complete (and on cards
+/// Details) on the right. Same buttons and messages as Classic.
+fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element<'a, Message> {
+    use super::RunPhase as P;
+    use super::quest_window::{action, action_tip, footer};
+    let mut left = Vec::new();
+    match app.matter_run(&m.id).filter(|r| r.phase == P::Working) {
+        Some(run) => left.push(action(
+            "Open",
+            Some(Message::OpenRun(run.request_id.clone())),
+        )),
+        None => {
+            if let Some(d) = &m.do_it {
+                let l = super::names::do_it(&d.label);
+                left.push(if super::names::is_accept(&l) {
+                    action_tip(l, Some(Message::DoIt(mi, None)), super::names::ACCEPT_TIP)
+                } else {
+                    action(l, Some(Message::DoIt(mi, None)))
+                });
+            }
+        }
+    }
+    left.push(action(
+        "Act",
+        Some(Message::ActFor(super::FixSubject::Matter(mi))),
+    ));
+    let mut right = Vec::new();
+    if m.state != MatterState::Done {
+        right.push(action(
+            super::names::resolve(true),
+            Some(Message::Resolve(mi)),
+        ));
+    }
+    if card {
+        right.push(action("Details", Some(Message::OpenMatter(mi))));
+    }
+    footer(left, right)
 }
 
 fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
@@ -1135,7 +1192,10 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(l) = run_status(app, m) {
         top = top.push(l);
     }
-    top = top.push(actions(app, mi, m));
+    // Quest: the buttons live in the window's footer bar.
+    if !theme::quest() {
+        top = top.push(actions(app, mi, m));
+    }
 
     let quest = theme::quest();
     let top = boxed(top, space::XL, theme::card_accent);
@@ -1208,16 +1268,22 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
             })
             .count();
         let label_text = super::names::do_selected(picked);
+        let go: Element<'_, Message> = if quest {
+            super::quest_window::action(label_text, Some(Message::DoIt(mi, None)))
+        } else {
+            button(
+                text(label_text)
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD),
+            )
+            .padding([space::SM, space::LG])
+            .style(theme::button_primary)
+            .on_press(Message::DoIt(mi, None))
+            .into()
+        };
         steps = steps.push(
             row![
-                button(
-                    text(label_text)
-                        .size(size::SMALL)
-                        .font(theme::SANS_SEMIBOLD)
-                )
-                .padding([space::SM, space::LG])
-                .style(theme::button_primary)
-                .on_press(Message::DoIt(mi, None)),
+                go,
                 faint(if picked > 0 {
                     "Only the selected steps go to your agent."
                 } else {
@@ -1319,8 +1385,11 @@ mod tests {
         set_kind(Kind::Classic);
         assert!(header(&a).is_some());
         assert_eq!(resolve_label(400.0), "Mark resolved");
+        assert!(!super::super::page::windowed(&a));
         set_kind(Kind::Quest);
         assert!(header(&a).is_none(), "the window carries the title");
+        // ...and the shell does not frame it a second time.
+        assert!(super::super::page::windowed(&a));
         let _ = view(&a);
         assert_eq!(resolve_label(400.0), "Complete");
         assert_eq!(resolve_label(10.0), "Complete");
