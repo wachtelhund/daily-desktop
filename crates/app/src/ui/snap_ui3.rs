@@ -631,7 +631,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "fix-proposal-edit",
             "Fix: editing the reply text before approving",
             with(fix_app(false, Some(0)), |a| {
-                let _ = a.update(Message::Fix(super::fix::Msg::Edit(0, 1)));
+                let _ = a.update(Message::Fix(super::fix::Msg::Edit(0, 1, "body".into())));
             }),
         ),
         (

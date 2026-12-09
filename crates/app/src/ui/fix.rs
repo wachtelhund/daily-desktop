@@ -33,19 +33,9 @@ fn kind_label(k: Kind) -> &'static str {
     }
 }
 
-pub use daily_core::{ActionStatus, ProposalAction as Action, ProposalActionType as ActionType};
-
-fn type_label(t: ActionType) -> &'static str {
-    match t {
-        ActionType::ForwardMail => "Forward",
-        ActionType::ReplyMail => "Reply",
-        ActionType::StartAgents => "Start agents",
-        ActionType::ArcNote => "Arc note",
-        ActionType::CalendarReply => "Calendar reply",
-        ActionType::SendMail => "New mail",
-        ActionType::Other => "Action",
-    }
-}
+#[allow(unused_imports, reason = "fixtures and tests build legacy actions")]
+pub use daily_core::ProposalActionType as ActionType;
+pub use daily_core::{ActionStatus, ProposalAction as Action};
 
 fn status_label(s: ActionStatus) -> &'static str {
     match s {
@@ -126,6 +116,8 @@ pub enum Outgoing {
         request_id: String,
         action_id: String,
         edited_text: Option<String>,
+        /// Final field values by name (`{}` when the action has none).
+        inputs: std::collections::BTreeMap<String, String>,
     },
     Dismiss {
         request_id: String,
@@ -184,6 +176,7 @@ impl Outgoing {
                 request_id,
                 action_id,
                 edited_text,
+                ..
             } => Request::Approve {
                 request_id,
                 action_id,
@@ -241,18 +234,24 @@ impl From<&daily_core::AgentResult> for Update {
     }
 }
 
-/// Inline editor for an action's editable text.
+/// Inline editor for one multi-line field of an action.
 #[derive(Debug)]
 pub struct Editing {
     pub fix: usize,
     pub action: usize,
+    /// The field's `name`.
+    pub field: String,
     pub content: text_editor::Content,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// The confirm button (a danger action arms on the first click).
     Approve(usize, usize),
-    Edit(usize, usize),
+    /// Open the editor for a multi-line field (fix, action, field name).
+    Edit(usize, usize, String),
+    /// A single-line field's new value (fix, action, field name, value).
+    Field(usize, usize, String, String),
     EditAction(text_editor::Action),
     EditDone,
     EditCancel,
@@ -272,8 +271,12 @@ pub enum Msg {
 pub struct Fixes {
     pub list: Vec<Fix>,
     pub editing: Option<Editing>,
-    /// Edited text per (fix, action), sent with Approve.
-    edited: Vec<((usize, usize), String)>,
+    /// The user's field values per (fix, action, field name), sent as
+    /// Approve `inputs` (fields not edited send the agent's value).
+    edited: Vec<((usize, usize, String), String)>,
+    /// A danger action whose confirm button was pressed once: the next
+    /// press approves.
+    pub armed: Option<(usize, usize)>,
     seq: u64,
     /// The open Act prompt box.
     pub compose: Option<Compose>,
@@ -474,7 +477,7 @@ impl Fixes {
         f.request_id = request_id.clone();
         f.since = now;
         f.state = State::Pending;
-        self.edited.retain(|((i, _), _)| *i != fi);
+        self.edited.retain(|((i, _, _), _)| *i != fi);
         if self.editing.as_ref().is_some_and(|e| e.fix == fi) {
             self.editing = None;
         }
@@ -678,19 +681,37 @@ impl Fixes {
     pub fn update(&mut self, m: Msg, now: Instant) -> Option<Outgoing> {
         match m {
             Msg::Approve(fi, ai) => {
-                let edited = self
-                    .edited
-                    .iter()
-                    .find(|(k, _)| *k == (fi, ai))
-                    .map(|(_, t)| t.clone());
-                self.editing = None;
                 if self.already_replied(fi, ai) {
                     return None;
                 }
-                let (rid, a) = self.action(fi, ai)?;
+                let (_, a) = self.action(fi, ai)?;
                 if !matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) {
                     return None;
                 }
+                let view = super::action::view_of(a);
+                // A required field left empty: nothing to approve yet.
+                if !self.ready(fi, ai, &view) {
+                    return None;
+                }
+                // Danger: the first press only arms ("Confirm").
+                if view.danger && self.armed != Some((fi, ai)) {
+                    self.armed = Some((fi, ai));
+                    return None;
+                }
+                self.armed = None;
+                // An open editor's text counts as typed.
+                if self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|e| (e.fix, e.action) == (fi, ai))
+                {
+                    self.update(Msg::EditDone, now);
+                }
+                self.editing = None;
+                let inputs = self.inputs(fi, ai, &view);
+                // Legacy approve bodies also carry the edited text.
+                let edited = self.value(fi, ai, "body").map(str::to_owned);
+                let (rid, a) = self.action(fi, ai)?;
                 let key = (rid.to_owned(), a.action_id.clone());
                 let prev = a.status;
                 a.status = ActionStatus::Approved;
@@ -699,23 +720,28 @@ impl Fixes {
                     request_id: key.0.clone(),
                     action_id: a.action_id.clone(),
                     edited_text: edited,
+                    inputs,
                 };
                 self.status_since.insert(key, (prev, now));
                 Some(out)
             }
-            Msg::Edit(fi, ai) => {
-                let current = self
-                    .edited
-                    .iter()
-                    .find(|(k, _)| *k == (fi, ai))
-                    .map(|(_, t)| t.clone());
+            Msg::Edit(fi, ai, field) => {
                 let (_, a) = self.action(fi, ai)?;
-                let t = current.or_else(|| a.editable_text.clone())?;
+                let view = super::action::view_of(a);
+                let f = view.fields.iter().find(|f| f.name == field)?;
+                let t = self
+                    .value(fi, ai, &field)
+                    .map_or_else(|| f.value.clone(), str::to_owned);
                 self.editing = Some(Editing {
                     fix: fi,
                     action: ai,
+                    field,
                     content: text_editor::Content::with_text(&t),
                 });
+                None
+            }
+            Msg::Field(fi, ai, field, value) => {
+                self.set_value(fi, ai, field, value);
                 None
             }
             Msg::EditAction(act) => {
@@ -727,8 +753,7 @@ impl Fixes {
             Msg::EditDone => {
                 if let Some(e) = self.editing.take() {
                     let t = e.content.text().trim_end().to_owned();
-                    self.edited.retain(|(k, _)| *k != (e.fix, e.action));
-                    self.edited.push(((e.fix, e.action), t));
+                    self.set_value(e.fix, e.action, e.field, t);
                 }
                 None
             }
@@ -812,11 +837,49 @@ impl Fixes {
             })
     }
 
-    fn edited_text(&self, fi: usize, ai: usize) -> Option<&str> {
+    /// The user's value for a field, if they changed it.
+    pub fn value(&self, fi: usize, ai: usize, field: &str) -> Option<&str> {
         self.edited
             .iter()
-            .find(|(k, _)| *k == (fi, ai))
+            .find(|((f, a, n), _)| (*f, *a) == (fi, ai) && n == field)
             .map(|(_, t)| t.as_str())
+    }
+
+    fn set_value(&mut self, fi: usize, ai: usize, field: String, t: String) {
+        self.edited
+            .retain(|((f, a, n), _)| !((*f, *a) == (fi, ai) && *n == field));
+        self.edited.push(((fi, ai, field), t));
+    }
+
+    /// Final field values by name: the user's edit, else the agent's value.
+    pub fn inputs(
+        &self,
+        fi: usize,
+        ai: usize,
+        view: &super::action::View,
+    ) -> std::collections::BTreeMap<String, String> {
+        view.fields
+            .iter()
+            .map(|f| {
+                let v = self.value(fi, ai, &f.name).unwrap_or(&f.value);
+                (f.name.clone(), v.to_owned())
+            })
+            .collect()
+    }
+
+    /// Every required field has a value.
+    pub fn ready(&self, fi: usize, ai: usize, view: &super::action::View) -> bool {
+        let open = self
+            .editing
+            .as_ref()
+            .filter(|e| (e.fix, e.action) == (fi, ai));
+        view.fields.iter().filter(|f| f.required).all(|f| {
+            let v = match open.filter(|e| e.field == f.name) {
+                Some(e) => e.content.text(),
+                None => self.value(fi, ai, &f.name).unwrap_or(&f.value).to_owned(),
+            };
+            !v.trim().is_empty()
+        })
     }
 }
 
@@ -956,6 +1019,7 @@ pub(super) fn action_card<'a>(
     since: Instant,
     now: Instant,
 ) -> Element<'a, Message> {
+    let view = super::action::view_of(a);
     let st = a.status;
     // Status transition: where it came from and how far the change is.
     let (prev, p, done_q) = match fixes.list.get(fi).and_then(|f| {
@@ -977,13 +1041,19 @@ pub(super) fn action_card<'a>(
     let frac = stage(prev) + (stage(st) - stage(prev)) * p.clamp(0.0, 1.0);
     let guard = fixes.guard(fi, ai);
     let replied = guard.is_some();
+    let dim = replied || st == ActionStatus::Dismissed;
+
+    // Label, the agent's kind as a muted tag, the status.
     let mut top = row![
-        chip(type_label(a.kind), color::ACCENT),
-        text(a.title.as_str())
+        text(view.label.clone())
             .size(size::BODY)
             .font(theme::SANS_SEMIBOLD)
             .width(Length::Fill)
             .wrapping(text::Wrapping::WordOrGlyph),
+        mono(view.kind.clone())
+            .size(size::SMALL)
+            .color(color::TEXT_FAINT)
+            .wrapping(text::Wrapping::None),
     ]
     .spacing(space::SM)
     .align_y(Alignment::Center);
@@ -996,43 +1066,12 @@ pub(super) fn action_card<'a>(
         top = top.push(chip(status_label(st), tone));
     }
     let mut col = Column::new().spacing(space::SM).push(top);
-    let send = sends_mail(a);
-    let people = |v: &[daily_core::Recipient]| {
-        v.iter()
-            .map(|r| match (&r.name, send) {
-                (Some(n), true) => format!("{n} <{}>", r.email),
-                (Some(n), false) => n.clone(),
-                (None, _) => r.email.clone(),
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    // A mail that will be sent names every recipient exactly.
-    let field = |label: &'a str, value: String| {
-        row![
-            container(text(label).size(size::SMALL).color(color::TEXT_FAINT))
-                .width(Length::Fixed(space::XXL + space::LG)),
-            text(value)
-                .size(size::SMALL)
-                .color(if send { color::TEXT } else { color::TEXT_MUTED })
-                .wrapping(text::Wrapping::WordOrGlyph)
-        ]
-        .spacing(space::SM)
-    };
-    if !a.to.is_empty() {
-        col = col.push(field("To", people(&a.to)));
-    }
-    if !a.cc.is_empty() {
-        col = col.push(field("Cc", people(&a.cc)));
-    }
-    if let Some(subj) = a.subject.as_deref().filter(|s| !s.is_empty()) {
-        col = col.push(field("Subject", subj.to_owned()));
-    }
-    let dim = st == ActionStatus::Dismissed;
-    if !dim {
+
+    // Exactly what will happen, in full, before Approve.
+    if !dim && !view.description.is_empty() {
         col = col.push(
             container(
-                text(a.preview.as_str())
+                text(view.description.clone())
                     .size(size::SMALL)
                     .color(color::TEXT_MUTED)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -1042,51 +1081,70 @@ pub(super) fn action_card<'a>(
             .style(theme::preview),
         );
     }
-    // Inline editor / edited text.
-    let editing = fixes
-        .editing
-        .as_ref()
-        .filter(|e| e.fix == fi && e.action == ai);
-    if let Some(e) = editing {
-        col = col.push(
-            text_editor(&e.content)
-                .on_action(|x| Message::Fix(Msg::EditAction(x)))
-                .size(size::SMALL)
-                .height(Length::Fixed(140.0))
-                .padding(space::MD)
-                .style(theme::editor),
-        );
-        col = col.push(
-            row![
-                Space::new().width(Length::Fill),
-                super::widgets::ghost("Cancel", Some(Message::Fix(Msg::EditCancel))),
-                super::widgets::ghost("Done", Some(Message::Fix(Msg::EditDone))),
-            ]
-            .spacing(space::SM),
-        );
-    } else if let Some(t) = fixes
-        .edited_text(fi, ai)
-        .or(a.editable_text.as_deref())
-        .filter(|_| st == ActionStatus::Proposed)
-    {
-        let label = if fixes.edited_text(fi, ai).is_some() {
-            "YOUR TEXT (EDITED)"
-        } else {
-            "TEXT"
-        };
-        col = col.push(
-            column![
-                text(label)
+
+    // Editable fields while it is still a proposal.
+    let open = st == ActionStatus::Proposed && !replied;
+    if open {
+        for f in &view.fields {
+            let value = fixes
+                .value(fi, ai, &f.name)
+                .map_or_else(|| f.value.clone(), str::to_owned);
+            let label = text(if f.required {
+                format!("{} *", f.label)
+            } else {
+                f.label.clone()
+            })
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::TEXT_FAINT);
+            let editing = fixes
+                .editing
+                .as_ref()
+                .filter(|e| e.fix == fi && e.action == ai && e.field == f.name);
+            let body: Element<'a, Message> = if !f.multiline {
+                let name = f.name.clone();
+                iced::widget::text_input("", &value)
+                    .on_input(move |v| Message::Fix(Msg::Field(fi, ai, name.clone(), v)))
                     .size(size::SMALL)
-                    .font(theme::SANS_SEMIBOLD)
-                    .color(color::TEXT_FAINT),
-                text(t)
-                    .size(size::SMALL)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            ]
-            .spacing(space::XS),
-        );
+                    .padding([space::XS, space::SM])
+                    .style(super::memory::field)
+                    .into()
+            } else if let Some(e) = editing {
+                column![
+                    text_editor(&e.content)
+                        .on_action(|x| Message::Fix(Msg::EditAction(x)))
+                        .size(size::SMALL)
+                        .height(Length::Fixed(140.0))
+                        .padding(space::MD)
+                        .style(theme::editor),
+                    row![
+                        Space::new().width(Length::Fill),
+                        super::widgets::ghost("Cancel", Some(Message::Fix(Msg::EditCancel))),
+                        super::widgets::ghost("Done", Some(Message::Fix(Msg::EditDone))),
+                    ]
+                    .spacing(space::SM),
+                ]
+                .spacing(space::SM)
+                .into()
+            } else {
+                row![
+                    text(value)
+                        .size(size::SMALL)
+                        .width(Length::Fill)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    super::widgets::ghost(
+                        "Edit",
+                        Some(Message::Fix(Msg::Edit(fi, ai, f.name.clone())))
+                    ),
+                ]
+                .spacing(space::SM)
+                .align_y(Alignment::Start)
+                .into()
+            };
+            col = col.push(column![label, body].spacing(space::XS));
+        }
     }
+
     // Status line / buttons.
     let foot: Element<'a, Message> = match st {
         ActionStatus::Proposed if replied => row![
@@ -1099,42 +1157,45 @@ pub(super) fn action_card<'a>(
         .spacing(space::MD)
         .align_y(Alignment::Center)
         .into(),
-        ActionStatus::Proposed if editing.is_none() => {
-            let mut r = row![
-                iced::widget::button(
-                    row![
-                        text("✓").size(size::SMALL),
-                        text(if send { "Approve & send" } else { "Approve" })
-                            .size(size::SMALL)
-                            .font(theme::SANS_SEMIBOLD)
-                    ]
-                    .spacing(space::XS)
-                    .align_y(Alignment::Center)
-                )
-                .padding([space::XS + space::XXS, space::LG])
-                .style(theme::button_primary)
-                .on_press(Message::Fix(Msg::Approve(fi, ai))),
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center);
-            if a.editable_text.is_some() {
-                r = r.push(super::widgets::ghost(
-                    "Edit text",
-                    Some(Message::Fix(Msg::Edit(fi, ai))),
-                ));
-            }
-            r.push(super::widgets::ghost(
+        ActionStatus::Proposed => {
+            let armed = fixes.armed == Some((fi, ai));
+            let ready = fixes.ready(fi, ai, &view);
+            let confirm = iced::widget::button(
+                text(if armed {
+                    "Confirm".to_owned()
+                } else {
+                    view.confirm_text.clone()
+                })
+                .size(size::SMALL)
+                .font(theme::SANS_SEMIBOLD),
+            )
+            .padding([space::XS + space::XXS, space::LG])
+            .style(if view.danger {
+                danger_button
+            } else {
+                theme::button_primary
+            })
+            .on_press_maybe(ready.then_some(Message::Fix(Msg::Approve(fi, ai))));
+            let mut r = row![confirm].spacing(space::SM).align_y(Alignment::Center);
+            r = r.push(super::widgets::ghost(
                 "Dismiss",
                 Some(Message::Fix(Msg::Dismiss(fi, Some(ai)))),
-            ))
-            .into()
+            ));
+            if armed {
+                r = r.push(
+                    text("Press Confirm to go ahead.")
+                        .size(size::SMALL)
+                        .color(color::URGENT),
+                );
+            } else if !ready {
+                r = r.push(muted("Fill in the required fields.").size(size::SMALL));
+            }
+            r.into()
         }
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
-            // Determinate stage (approved 1/3, sending 2/3) with the agent's
-            // shimmer on top while it works.
+            // Determinate stage with the agent's shimmer on top while it works.
             iced::widget::stack![progress(frac, color::ACCENT, 1.0), sweep(since, now)],
             muted(match st {
-                ActionStatus::Approved if send => "Approved. Your agent sends it next…",
                 ActionStatus::Approved => "Approved. Waiting for your agent to start…",
                 ActionStatus::Sending => "Sending…",
                 _ => "Your agent is doing this now…",
@@ -1156,11 +1217,7 @@ pub(super) fn action_card<'a>(
             let mut r = row![mark].spacing(space::MD).align_y(Alignment::Center);
             if a.link.is_some() {
                 r = r.push(super::widgets::link(
-                    if sent {
-                        "Open thread ↗"
-                    } else {
-                        "Open result ↗"
-                    },
+                    "Open result ↗",
                     Message::Fix(Msg::Open(fi, ai)),
                 ));
             }
@@ -1191,18 +1248,46 @@ pub(super) fn action_card<'a>(
         ActionStatus::Dismissed => muted("Dismissed. Nothing was done.")
             .size(size::SMALL)
             .into(),
-        _ => Space::new().into(),
     };
     col = col.push(foot);
     container(col)
         .padding(space::MD)
         .width(Length::Fill)
-        .style(if replied || st == ActionStatus::Dismissed {
+        .style(if dim {
             theme::action_card_dim
         } else {
             theme::action_card
         })
         .into()
+}
+
+/// The confirm button of a `danger` action: solid warning tone, no glow;
+/// hover only lightens the fill a touch.
+fn danger_button(
+    _: &iced::Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    use iced::widget::button::Status as S;
+    let bg = match status {
+        S::Hovered => Color {
+            a: 0.9,
+            ..color::URGENT
+        },
+        S::Disabled => Color {
+            a: 0.4,
+            ..color::URGENT
+        },
+        _ => color::URGENT,
+    };
+    iced::widget::button::Style {
+        background: Some(iced::Background::Color(bg)),
+        text_color: color::TEXT_ON_ACCENT,
+        border: iced::Border {
+            radius: theme::radius::SM.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 /// Whether approving this action sends mail (reply, forward, new mail).
@@ -1566,6 +1651,7 @@ mod tests {
                 request_id: "r1".into(),
                 action_id: "a1".into(),
                 edited_text: Some("Hi".into()),
+                inputs: [("body".to_owned(), "Hi".to_owned())].into(),
             },
             Outgoing::Dismiss {
                 request_id: "r1".into(),
@@ -1585,7 +1671,7 @@ mod tests {
         let mut fx = Fixes::default();
         let rid = proposal(&mut fx);
         let now = Instant::now();
-        assert!(fx.update(Msg::Edit(0, 0), now).is_none());
+        assert!(fx.update(Msg::Edit(0, 0, "body".into()), now).is_none());
         fx.update(
             Msg::EditAction(text_editor::Action::Edit(text_editor::Edit::Insert('!'))),
             now,
@@ -1597,6 +1683,7 @@ mod tests {
                 request_id: rid,
                 action_id: "a1".into(),
                 edited_text: Some("!Hi".into()),
+                inputs: [("body".to_owned(), "!Hi".to_owned())].into(),
             })
         );
         assert!(fx.update(Msg::Approve(0, 0), now).is_none());

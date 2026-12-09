@@ -7,6 +7,7 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
+mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;

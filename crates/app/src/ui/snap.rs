@@ -96,6 +96,11 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "action-legacy-mail",
+            "A legacy reply_mail action, normalized into the generic action card",
+            legacy_mail_app(),
+        ),
+        (
             "act-chat-empty",
             "Act on a matter: a new chat thread",
             chat_app(0),
@@ -697,5 +702,22 @@ fn chat_app(stage: u8) -> App {
             fresh,
         );
     }
+    a
+}
+
+/// A Fix on a PR whose (fabricated) proposal uses the legacy action shape.
+fn legacy_mail_app() -> App {
+    let mut a = demo_app(demo::snapshot());
+    a.agent_missing = false;
+    let _ = a.fix_for(FixSubject::Item(Sel::Pr(0)));
+    a.agent_name = Some("Atlas".into());
+    a.modal_since = a.clock.boot;
+    let rid = a
+        .fixes
+        .list
+        .last()
+        .map(|f| f.request_id.clone())
+        .unwrap_or_default();
+    a.fixes.apply(super::snap_ui3::fix_update(&rid, false, 0));
     a
 }
