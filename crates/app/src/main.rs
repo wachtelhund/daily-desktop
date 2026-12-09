@@ -9,13 +9,13 @@ mod cli;
 mod ingest;
 mod jobs;
 mod link;
+mod memory;
 mod motion;
 mod notify;
 mod providers;
 mod runtime;
 mod startup;
 mod theme;
-mod thread;
 mod ui;
 
 use clap::Parser;

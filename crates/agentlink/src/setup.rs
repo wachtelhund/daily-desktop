@@ -412,7 +412,61 @@ isolated routine run can continue the context without its own memory:
 - Answer exactly like any act: `status:"running"` first, then `summary` and/or a `proposal`; the summary is shown as the
   agent's chat message, proposals render inline with Approve/Dismiss and live statuses. Use the thread for context
   (what was already asked, decided, sent); never re-propose an action the thread shows as sent/done.
-- History is stored locally per matter in `~/.nod/threads/` (dir 700, files 600), survives reopen and restart.
+- History is stored locally per matter in `~/.nod/memory.sqlite` (table turns; dir 700, file 600), survives reopen and
+  restart.
+
+### Matter memory (Nod >= 0.5.2)
+
+Per-matter memory in `~/.nod/memory.sqlite` (dir 700, file 600): chat turns (above), decisions and facts. The user sees
+it as "Decisions & facts" in the matter's chat panel and can edit/delete inline.
+
+Shapes:
+
+```text
+decision: {{"id":"d-<uuid>","text":"Go with 2 meters per site","ts":"2026-12-09T07:10:00Z","source":"user|agent","request_id":"r-...|null"}}
+fact:     {{"id":"f-<uuid>","key":"Meter-ID|null","text":"meter-0001 (...)","ts":"...","source":"user|agent","request_id":"r-...|null"}}
+```
+
+- `text` <= 1000 chars. `key` optional short label (<= 80); facts with the same `key` in a matter replace each other.
+
+Requests: every `act`, `ask`, `do_it` and `fix` request that concerns a matter carries, next to `thread` (act only) and
+`matter_id`:
+
+```text
+"matter_id":"m-...",
+"memory":{{"decisions":[decision...],"facts":[fact...]}}
+```
+
+Newest 50 of each, newest last. `{{"decisions":[],"facts":[]}}` when empty. Omitted entirely when the request has no
+matter (plain item fix/ask). Treat memory as ground truth the user has confirmed or not removed; prefer it over guesses.
+
+Results (any kind with a matter, via `nod ingest agent`) may carry:
+
+```text
+"matter_id":"m-...",
+"memory_add":{{"decisions":[{{"text":"...","id"?:"d-..."}}],"facts":[{{"key"?:"Meter-ID","text":"...","id"?:"f-..."}}]}},
+"memory_remove":["d-...","f-..."]
+```
+
+- Absent = keep everything. With `id` = upsert that entry; without = new entry (Nod assigns the id; same `key` replaces).
+- Nod fills `ts` (result time), `source:"agent"` and `request_id` (the result's) when absent. Matter = result
+  `matter_id`, else the request's matter. Decisions with identical text in a matter are deduped.
+- Only add durable things: what the user decided, and derived facts (ids, numbers, contacts' roles). Never secrets,
+  tokens, or mail bodies.
+- A bad entry is skipped with a warning; the rest of the result is kept. Unknown fields are ignored.
+
+Seeding / bulk: `nod ingest memory --json <file|->`, merge per matter_id:
+
+```text
+{{"schema":1,"source":"agent","mode":"merge","matters":[
+  {{"matter_id":"m-example-meters",
+   "decisions":[],
+   "facts":[{{"key":"Meter-ID","text":"meter-0001 (from the label on the example meter)"}}],
+   "remove":[]}}]}}
+```
+
+Same upsert/dedupe rules as `memory_add`; `remove` = ids to delete. Memory may exist for a matter not (yet) pushed.
+`nod ingest memory` prints counts only; `nod memory show <matter_id>` prints counts (with `--json`, the entries).
 
 ## Arc (optional)
 
@@ -837,6 +891,10 @@ mod tests {
             "`needs_you`",
             "### Act chat thread (Nod >= 0.5.2)",
             "\"matter_id\":\"m-example-depot\"",
+            "### Matter memory (Nod >= 0.5.2)",
+            "\"memory_remove\":[\"d-...\",\"f-...\"]",
+            "nod ingest memory --json",
+            "~/.nod/memory.sqlite",
             "A `fix` request only proposes",
         ] {
             assert!(md.contains(needle), "SETUP.md misses {needle:?}");

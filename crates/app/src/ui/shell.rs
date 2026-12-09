@@ -42,7 +42,7 @@ pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
     let mut r = row![
         column![
             text(h.title).size(size::PAGE).font(theme::SANS_BOLD),
-            muted(h.subtitle).size(size::SUBTITLE),
+            muted(h.subtitle).size(size::BODY),
         ]
         .spacing(space::XS)
         .width(Length::Fill)
@@ -62,7 +62,7 @@ fn logo<'a>() -> Element<'a, Message> {
             .center_x(Length::Fixed(26.0))
             .center_y(Length::Fixed(26.0))
             .style(theme::logo_mark),
-        text("nod").size(size::TITLE).font(theme::SANS_BOLD),
+        text("nod").size(size::BODY).font(theme::SANS_BOLD),
     ]
     .spacing(space::MD)
     .align_y(Alignment::Center)
@@ -79,24 +79,15 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
         container(Space::new())
             .width(Length::Fixed(layout::ACCENT_BAR_W))
             .height(Length::Fixed(layout::ACCENT_BAR_H))
-            .style(theme::accent_bar(color::MAGENTA))
+            .style(theme::accent_bar(color::ACCENT))
             .into()
     } else {
         Space::new()
             .width(Length::Fixed(layout::ACCENT_BAR_W))
             .into()
     };
-    let icon_color = if selected {
-        color::MAGENTA
-    } else {
-        color::TEXT_FAINT
-    };
     let r = row![
         bar,
-        text(p.icon())
-            .size(size::BODY)
-            .color(icon_color)
-            .width(Length::Fixed(18.0)),
         text(p.label())
             .size(size::BODY)
             .font(if selected {
@@ -124,10 +115,10 @@ fn nav_item(app: &App, p: Page) -> Element<'_, Message> {
 
 pub(super) fn source_mark(s: &SourceState) -> iced::Color {
     match s {
-        SourceState::Ok | SourceState::Syncing => color::CYAN,
+        SourceState::Ok | SourceState::Syncing => color::OK,
         SourceState::Off => color::TEXT_FAINT,
-        SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => color::MAGENTA,
-        SourceState::Error { .. } => color::ORANGE,
+        SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => color::ACCENT,
+        SourceState::Error { .. } => color::URGENT,
     }
 }
 
@@ -170,7 +161,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         col = col.push(p);
     }
     if let Some(e) = &app.load_error {
-        col = col.push(text(e).size(size::CAPTION).color(color::ORANGE));
+        col = col.push(text(e).size(size::SMALL).color(color::URGENT));
     }
     col = col.push(Space::new().height(Length::Fixed(space::LG)));
     col = col.push(
@@ -178,7 +169,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             row![
                 faint("nod").width(Length::Fill),
                 mono(format!("v{}", daily_updater::CURRENT_VERSION))
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .color(color::TEXT_FAINT),
             ]
             .align_y(Alignment::Center),
@@ -203,15 +194,15 @@ fn sync_indicator(app: &App) -> Element<'_, Message> {
         .filter(|s| matches!(s.state, SourceState::Error { .. }))
         .count();
     let (c, msg): (iced::Color, String) = if syncing {
-        (color::CYAN, "Syncing".to_owned())
+        (color::ACCENT, "Syncing".to_owned())
     } else if errors > 0 {
         (
-            color::ORANGE,
+            color::URGENT,
             format!("{errors} source error{}", plural(errors)),
         )
     } else if attention > 0 {
         (
-            color::MAGENTA,
+            color::ACCENT,
             format!(
                 "{attention} source{} need{} you",
                 plural(attention),
@@ -220,7 +211,7 @@ fn sync_indicator(app: &App) -> Element<'_, Message> {
         )
     } else if let Some(t) = sources.iter().filter_map(|s| s.last_sync).max() {
         (
-            color::CYAN,
+            color::OK,
             format!(
                 "Synced {}",
                 derived::ago(t.with_timezone(&chrono::Local), app.now)
@@ -229,14 +220,11 @@ fn sync_indicator(app: &App) -> Element<'_, Message> {
     } else {
         (color::TEXT_FAINT, "Not synced yet".to_owned())
     };
-    let mut r = row![
-        dot(c),
-        mono(msg).size(size::CAPTION).color(color::TEXT_MUTED)
-    ]
-    .spacing(space::SM)
-    .align_y(Alignment::Center);
+    let mut r = row![dot(c), mono(msg).size(size::SMALL).color(color::TEXT_MUTED)]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
     if let Some(n) = app.notice {
-        r = r.push(text(n).size(size::CAPTION).color(color::CYAN));
+        r = r.push(text(n).size(size::SMALL).color(color::ACCENT));
     }
     r.into()
 }

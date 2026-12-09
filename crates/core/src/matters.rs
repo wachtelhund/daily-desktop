@@ -152,6 +152,89 @@ pub struct Turn {
     pub request_id: String,
 }
 
+/// Who wrote a memory entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySource {
+    User,
+    Agent,
+}
+
+/// A decision in a matter's memory: `{"id":"d-<uuid>","text","ts","source","request_id"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub id: String,
+    pub text: String,
+    pub ts: DateTime<Utc>,
+    pub source: MemorySource,
+    /// The result that added it (`null` for the user's own entries).
+    pub request_id: Option<String>,
+}
+
+/// A fact in a matter's memory: `{"id":"f-<uuid>","key","text","ts","source","request_id"}`.
+/// Facts with the same `key` in a matter replace each other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fact {
+    pub id: String,
+    /// Optional short label (<= 80 chars), `null` when none.
+    pub key: Option<String>,
+    pub text: String,
+    pub ts: DateTime<Utc>,
+    pub source: MemorySource,
+    pub request_id: Option<String>,
+}
+
+/// A matter's memory as sent on requests: `{"decisions":[...],"facts":[...]}`, newest last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Memory {
+    pub decisions: Vec<Decision>,
+    pub facts: Vec<Fact>,
+}
+
+/// A decision to add or update (`memory_add.decisions[]`, `nod ingest memory`). Absent fields
+/// are filled by Nod: a new `d-<uuid>`, the result time, `source: "agent"`, the result's
+/// `request_id`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecisionIn {
+    pub id: Option<String>,
+    pub text: String,
+    pub ts: Option<DateTime<Utc>>,
+    pub source: Option<MemorySource>,
+    pub request_id: Option<String>,
+}
+
+/// A fact to add or update; without `id`, a fact with the same `key` is replaced.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FactIn {
+    pub id: Option<String>,
+    pub key: Option<String>,
+    pub text: String,
+    pub ts: Option<DateTime<Utc>>,
+    pub source: Option<MemorySource>,
+    pub request_id: Option<String>,
+}
+
+/// Memory changes for one matter: adds/updates, then removals by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryChange {
+    pub decisions: Vec<DecisionIn>,
+    pub facts: Vec<FactIn>,
+    pub remove: Vec<String>,
+}
+
+impl MemoryChange {
+    pub fn is_empty(&self) -> bool {
+        self.decisions.is_empty() && self.facts.is_empty() && self.remove.is_empty()
+    }
+}
+
+/// Longest decision/fact text.
+pub const MEMORY_TEXT_MAX: usize = 1000;
+/// Longest fact key.
+pub const MEMORY_KEY_MAX: usize = 80;
+/// Newest decisions / facts sent on a request (each).
+pub const MEMORY_SEND_MAX: usize = 50;
+
 /// Most turns sent in a request's `thread`.
 pub const THREAD_SEND_MAX: usize = 20;
 /// Longest turn text sent (longer is cut with "…").

@@ -356,7 +356,7 @@ pub fn connect_hint<'a>() -> Element<'a, Message> {
             text("Connect your agent")
                 .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
-                .color(color::ORANGE),
+                .color(color::URGENT),
             muted("Nod sends questions and fixes to your own agent over a signed webhook. Add ~/.nod/agent.json with your webhook_url; until then requests wait in the outbox.")
                 .size(size::SMALL),
         ]
@@ -364,7 +364,7 @@ pub fn connect_hint<'a>() -> Element<'a, Message> {
     )
     .padding(space::LG)
     .width(Length::Fill)
-    .style(theme::update_pill(color::ORANGE, false))
+    .style(theme::update_pill(color::URGENT, false))
     .into()
 }
 
@@ -388,24 +388,24 @@ fn tag_kind(tag: &str) -> ActionKind {
 
 fn kind_label(k: ActionKind) -> (&'static str, Color) {
     match k {
-        ActionKind::Reply => ("Reply", color::MAGENTA),
-        ActionKind::Schedule => ("Schedule", color::VIOLET),
-        ActionKind::Review => ("Review", color::CYAN),
-        ActionKind::FollowUp => ("Follow up", color::ORANGE),
-        ActionKind::Read => ("Read", color::CYAN),
+        ActionKind::Reply => ("Reply", color::ACCENT),
+        ActionKind::Schedule => ("Schedule", color::ACCENT),
+        ActionKind::Review => ("Review", color::ACCENT),
+        ActionKind::FollowUp => ("Follow up", color::URGENT),
+        ActionKind::Read => ("Read", color::ACCENT),
         ActionKind::Other => ("Next step", color::TEXT_MUTED),
     }
 }
 
 fn small_caps<'a>(s: &'a str) -> text::Text<'a> {
     text(s)
-        .size(size::CAPTION)
+        .size(size::SMALL)
         .font(theme::SANS_SEMIBOLD)
         .color(color::TEXT_MUTED)
 }
 
 fn chip<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
-    container(text(label).size(size::CAPTION).font(theme::SANS_SEMIBOLD))
+    container(text(label).size(size::SMALL).font(theme::SANS_SEMIBOLD))
         .padding([space::XXS, space::SM])
         .style(theme::pill(c))
         .into()
@@ -455,13 +455,13 @@ fn context_block(s: &Sheet) -> Element<'_, Message> {
                     .size(size::BODY)
                     .font(theme::SANS_SEMIBOLD),
                 row![
-                    mono(m.to_string()).size(size::SMALL).color(color::CYAN),
+                    mono(m.to_string()).size(size::SMALL).color(color::TEXT),
                     muted("mail"),
-                    mono(e.to_string()).size(size::SMALL).color(color::CYAN),
+                    mono(e.to_string()).size(size::SMALL).color(color::TEXT),
                     muted("events"),
-                    mono(p.to_string()).size(size::SMALL).color(color::CYAN),
+                    mono(p.to_string()).size(size::SMALL).color(color::TEXT),
                     muted("PRs"),
-                    mono(i.to_string()).size(size::SMALL).color(color::CYAN),
+                    mono(i.to_string()).size(size::SMALL).color(color::TEXT),
                     muted("issues"),
                 ]
                 .spacing(space::XS)
@@ -522,7 +522,7 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     let mut sugg = row![].spacing(space::XS);
     for (i, t) in s.suggestions.iter().enumerate() {
         sugg = sugg.push(
-            button(text(*t).size(size::CAPTION))
+            button(text(*t).size(size::SMALL))
                 .padding([space::XXS, space::SM])
                 .style(theme::chip(false))
                 .on_press(Message::AiSuggest(i)),
@@ -550,12 +550,9 @@ fn prompt_block(s: &Sheet) -> Element<'_, Message> {
     }
     run = run.push(
         button(
-            row![
-                text("✦").size(size::SMALL),
-                text(label).size(size::BODY).font(theme::SANS_SEMIBOLD)
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center),
+            row![text(label).size(size::BODY).font(theme::SANS_SEMIBOLD)]
+                .spacing(space::SM)
+                .align_y(Alignment::Center),
         )
         .padding([space::SM, space::LG])
         .style(theme::button_primary)
@@ -575,7 +572,7 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                 row![
                     text(format!("{} is working on it…", super::fix::agent_name(app)))
                         .size(size::BODY)
-                        .color(color::MAGENTA)
+                        .color(color::ACCENT)
                         .width(Length::Fill),
                     mono(format!("{secs}s"))
                         .size(size::SMALL)
@@ -594,10 +591,10 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                 container(iced::widget::space())
                     .width(Length::Fixed(theme::layout::DOT))
                     .height(Length::Fixed(theme::layout::DOT))
-                    .style(theme::status_dot(color::MAGENTA, true)),
+                    .style(theme::status_dot(color::ACCENT, true)),
                 text("Reading your context…")
                     .size(size::SMALL)
-                    .color(color::MAGENTA),
+                    .color(color::ACCENT),
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center),
@@ -622,12 +619,12 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
                     container(iced::widget::space())
                         .width(Length::Fixed(theme::layout::DOT))
                         .height(Length::Fixed(theme::layout::DOT))
-                        .style(theme::status_dot(color::MAGENTA, true)),
+                        .style(theme::status_dot(color::ACCENT, true)),
                 );
             }
             let mut text_row = row![text(&s.stream).size(size::BODY)];
             if streaming {
-                text_row = text_row.push(mono("▍").size(size::BODY).color(color::MAGENTA));
+                text_row = text_row.push(mono("▍").size(size::BODY).color(color::ACCENT));
             }
             let mut c = column![head, text_row].spacing(space::MD);
             if !streaming && s.mode == Mode::Draft {
@@ -645,7 +642,7 @@ fn result_block<'a>(app: &'a App, s: &'a Sheet) -> Option<Element<'a, Message>> 
             })
             .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD)
-            .color(color::ORANGE),
+            .color(color::URGENT),
             muted(e.as_str()),
         ]
         .spacing(space::XS)
@@ -666,8 +663,8 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
         row![
             small_caps("PROPOSED ACTIONS"),
             mono(plan.actions.len().to_string())
-                .size(size::CAPTION)
-                .color(color::CYAN),
+                .size(size::SMALL)
+                .color(color::ACCENT),
         ]
         .spacing(space::SM)
         .align_y(Alignment::Center)
@@ -681,7 +678,7 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
         let mut col = column![
             row![
                 mono(format!("{:02}", i + 1))
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .color(color::TEXT_MUTED),
                 chip(label, kc),
             ]
@@ -711,14 +708,7 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
                 .style(theme::action_card),
         );
     }
-    c = c.push(
-        row![
-            mono("◇").size(size::CAPTION).color(color::TEXT_MUTED),
-            muted("Proposals only. Nothing happens until you approve.")
-        ]
-        .spacing(space::SM)
-        .align_y(Alignment::Center),
-    );
+    c = c.push(muted("Proposals only. Nothing happens until you approve."));
     Some(c.into())
 }
 
@@ -727,13 +717,9 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
         return frame(super::chat::view(app, c));
     }
     let head = row![
-        container(text("✦").size(size::TITLE).color(color::MAGENTA))
-            .center_x(Length::Fixed(space::XXL + space::SM))
-            .center_y(Length::Fixed(space::XXL + space::SM))
-            .style(theme::pill(color::MAGENTA)),
         column![
             text("Let AI fix it")
-                .size(size::HEADLINE)
+                .size(size::BODY)
                 .font(theme::SANS_BOLD),
             muted("It proposes. You decide.")
         ]

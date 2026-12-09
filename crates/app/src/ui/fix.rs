@@ -21,14 +21,15 @@ use std::time::Instant;
 /// What a fix is about: `item` on the wire (`type` + id).
 pub use daily_core::{AgentItem as Target, AgentItemType as Kind};
 
-fn glyph(k: Kind) -> &'static str {
+/// Small monochrome text label for an item kind (no glyphs).
+fn kind_label(k: Kind) -> &'static str {
     match k {
-        Kind::Mail => "✉",
-        Kind::Event => "▦",
-        Kind::Pr => "⑂",
-        Kind::Issue => "◎",
-        Kind::Arc => "◭",
-        Kind::Matter => "◆",
+        Kind::Mail => "Mail",
+        Kind::Event => "Event",
+        Kind::Pr => "PR",
+        Kind::Issue => "Issue",
+        Kind::Arc => "Arc",
+        Kind::Matter => "Matter",
     }
 }
 
@@ -61,11 +62,11 @@ fn status_label(s: ActionStatus) -> &'static str {
 
 fn status_color(s: ActionStatus) -> Color {
     match s {
-        ActionStatus::Proposed => color::VIOLET_LIGHT,
-        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => color::MAGENTA,
-        ActionStatus::Sent => color::CYAN,
-        ActionStatus::Done => color::CYAN,
-        ActionStatus::Failed => color::ORANGE,
+        ActionStatus::Proposed => color::ACCENT,
+        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => color::ACCENT,
+        ActionStatus::Sent => color::OK,
+        ActionStatus::Done => color::OK,
+        ActionStatus::Failed => color::URGENT,
         ActionStatus::Dismissed => color::TEXT_FAINT,
     }
 }
@@ -894,7 +895,7 @@ pub(super) fn elapsed(since: Instant, now: Instant) -> String {
 fn chip<'a>(s: &'a str, c: Color) -> Element<'a, Message> {
     container(
         text(s)
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD)
             .wrapping(text::Wrapping::None),
     )
@@ -905,18 +906,14 @@ fn chip<'a>(s: &'a str, c: Color) -> Element<'a, Message> {
 
 fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
     row![
-        container(
-            mono(glyph(f.target.kind))
-                .size(size::SMALL)
-                .color(color::MAGENTA)
-        )
-        .center_x(Length::Fixed(space::XL + space::SM))
-        .center_y(Length::Fixed(space::XL + space::SM))
-        .style(theme::empty_ring(color::MAGENTA)),
+        text(kind_label(f.target.kind))
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::TEXT_MUTED),
         {
             let mut c = column![
                 text(f.label)
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::TEXT_MUTED),
                 text(f.title.as_str())
@@ -930,7 +927,7 @@ fn head<'a>(f: &'a Fix, right: Element<'a, Message>) -> Element<'a, Message> {
                 c = c.push(
                     text(format!("“{p}”"))
                         .size(size::SMALL)
-                        .color(color::VIOLET_LIGHT)
+                        .color(color::ACCENT)
                         .wrapping(text::Wrapping::WordOrGlyph),
                 );
             }
@@ -981,7 +978,7 @@ pub(super) fn action_card<'a>(
     let guard = fixes.guard(fi, ai);
     let replied = guard.is_some();
     let mut top = row![
-        chip(type_label(a.kind), color::VIOLET_LIGHT),
+        chip(type_label(a.kind), color::ACCENT),
         text(a.title.as_str())
             .size(size::BODY)
             .font(theme::SANS_SEMIBOLD)
@@ -1080,7 +1077,7 @@ pub(super) fn action_card<'a>(
         col = col.push(
             column![
                 text(label)
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::TEXT_FAINT),
                 text(t)
@@ -1135,7 +1132,7 @@ pub(super) fn action_card<'a>(
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
             // Determinate stage (approved 1/3, sending 2/3) with the agent's
             // shimmer on top while it works.
-            iced::widget::stack![progress(frac, color::MAGENTA, 1.0), sweep(since, now)],
+            iced::widget::stack![progress(frac, color::ACCENT, 1.0), sweep(since, now)],
             muted(match st {
                 ActionStatus::Approved if send => "Approved. Your agent sends it next…",
                 ActionStatus::Approved => "Approved. Waiting for your agent to start…",
@@ -1149,10 +1146,10 @@ pub(super) fn action_card<'a>(
         ActionStatus::Done | ActionStatus::Sent => {
             let sent = st == ActionStatus::Sent;
             let mark = row![
-                super::anim::pop(text("✓").size(size::SMALL).color(color::CYAN), p),
+                text("✓").size(size::SMALL).color(color::OK),
                 text(if sent { "Sent." } else { "Done." })
                     .size(size::SMALL)
-                    .color(color::CYAN)
+                    .color(color::OK)
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center);
@@ -1169,7 +1166,7 @@ pub(super) fn action_card<'a>(
             }
             // Just finished here: the track completes, then fades away.
             if prev != st && done_q < 0.999 {
-                column![progress(frac, color::CYAN, 1.0 - done_q), r]
+                column![progress(frac, color::OK, 1.0 - done_q), r]
                     .spacing(space::SM)
                     .into()
             } else {
@@ -1179,7 +1176,7 @@ pub(super) fn action_card<'a>(
         ActionStatus::Failed => row![
             text(a.error.as_deref().unwrap_or("The agent could not do this."))
                 .size(size::SMALL)
-                .color(color::ORANGE)
+                .color(color::URGENT)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph),
             if is_expired(a.error_code.as_deref(), a.error.as_deref()) {
@@ -1219,7 +1216,6 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
     let ready = !c.content.text().trim().is_empty();
     let send = iced::widget::button(
         row![
-            text("✦").size(size::SMALL),
             text("Send to agent")
                 .size(size::SMALL)
                 .font(theme::SANS_SEMIBOLD)
@@ -1234,17 +1230,13 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
         container(
             column![
                 row![
-                    container(
-                        mono(glyph(c.target.kind))
-                            .size(size::SMALL)
-                            .color(color::MAGENTA)
-                    )
-                    .center_x(Length::Fixed(space::XL + space::SM))
-                    .center_y(Length::Fixed(space::XL + space::SM))
-                    .style(theme::empty_ring(color::MAGENTA)),
+                    text(kind_label(c.target.kind))
+                        .size(size::SMALL)
+                        .font(theme::SANS_SEMIBOLD)
+                        .color(color::TEXT_MUTED),
                     column![
                         text("ACT")
-                            .size(size::CAPTION)
+                            .size(size::SMALL)
                             .font(theme::SANS_SEMIBOLD)
                             .color(color::TEXT_MUTED),
                         text(c.title.as_str())
@@ -1279,7 +1271,7 @@ pub fn composer<'a>(fixes: &'a Fixes, agent: &'a str) -> Option<Element<'a, Mess
         )
         .padding(space::LG)
         .width(Length::Fill)
-        .style(theme::fix_card(color::MAGENTA, true))
+        .style(theme::fix_card(color::ACCENT, true))
         .into(),
     )
 }
@@ -1306,7 +1298,7 @@ fn run_again(f: &Fix, fi: usize) -> Element<'static, Message> {
 pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Message> {
     iced::widget::button(
         row![
-            text("▶").size(size::CAPTION),
+            text("▶").size(size::SMALL),
             text(label).size(size::SMALL).font(theme::SANS_SEMIBOLD)
         ]
         .spacing(space::XS)
@@ -1320,18 +1312,15 @@ pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Messag
 
 /// The "Act" button for a row or a reader.
 pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
-    let b = iced::widget::button(
-        row![
-            text("➤").size(size::CAPTION).color(color::CYAN),
-            text("Act").size(size::SMALL).font(theme::SANS_SEMIBOLD)
-        ]
-        .spacing(space::XS)
-        .align_y(Alignment::Center),
+    iced::widget::button(
+        row![text("Act").size(size::SMALL).font(theme::SANS_SEMIBOLD)]
+            .spacing(space::XS)
+            .align_y(Alignment::Center),
     )
     .padding([space::XXS + space::XXS, space::MD])
     .style(theme::chip(false))
-    .on_press(on_press);
-    super::press::press(b)
+    .on_press(on_press)
+    .into()
 }
 
 /// The card for fix `fi`. `agent` is the agent's display name.
@@ -1356,13 +1345,13 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                     format!("{agent} is looking into it…")
                 })
                 .size(size::BODY)
-                .color(color::MAGENTA),
+                .color(color::ACCENT),
                 muted("You will get a proposal here. Nothing happens until you approve it.")
                     .size(size::SMALL),
             ]
             .spacing(space::MD)
             .into(),
-            color::MAGENTA,
+            color::ACCENT,
             true,
         ),
         State::Failed { error } => (
@@ -1370,7 +1359,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                 head(f, close(fi)),
                 text(format!("{agent} could not finish this."))
                     .size(size::BODY)
-                    .color(color::ORANGE),
+                    .color(color::URGENT),
                 muted(error.as_str()).size(size::SMALL),
                 row![if f.expired() {
                     super::widgets::primary(f.rerun_label(), Some(Message::Fix(Msg::Retry(fi))))
@@ -1380,7 +1369,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             ]
             .spacing(space::MD)
             .into(),
-            color::ORANGE,
+            color::URGENT,
             false,
         ),
         State::Dismissed => (
@@ -1440,7 +1429,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
                             text("This proposal expired")
                                 .size(size::BODY)
                                 .font(theme::SANS_SEMIBOLD)
-                                .color(color::ORANGE),
+                                .color(color::URGENT),
                             muted(
                                 "Your agent no longer has it, so approving cannot work. \
                                  Run the request again for a fresh proposal.",
@@ -1486,7 +1475,11 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             col = col.push(foot);
             (
                 col.into(),
-                if live { color::MAGENTA } else { color::VIOLET },
+                if live {
+                    color::ACCENT
+                } else {
+                    color::TEXT_FAINT
+                },
                 live,
             )
         }

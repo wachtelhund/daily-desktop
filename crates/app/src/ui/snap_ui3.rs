@@ -971,3 +971,91 @@ pub fn animations() -> Vec<super::snap::Anim> {
         ),
     ]
 }
+
+/// Hover / press fixtures (v0.5.2 calm): a real cursor in the simulator,
+/// held long enough for any hover easing to settle, then drawn.
+/// `SNAP_DIR/hover-card.png`, `hover-button.png`, `hover-row.png`,
+/// `press-button.png`.
+#[test]
+#[ignore = "renders PNGs; run through scripts/snap.sh --hover"]
+fn snap_hover() {
+    use iced::mouse;
+    use std::path::PathBuf;
+    let dir = std::env::var("SNAP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../snap"));
+    std::fs::create_dir_all(&dir).expect("dir");
+    // (file, app, texts to aim at (the first found wins), press too)
+    let shots: Vec<(&str, App, &[&str], bool)> = vec![
+        (
+            "hover-card",
+            demo_app(demo::snapshot()),
+            &["Northwind pilot contract: final redlines"],
+            false,
+        ),
+        (
+            "hover-button",
+            demo_app(demo::snapshot()),
+            &["Do it for me"],
+            false,
+        ),
+        (
+            "hover-row",
+            tray_app(false, true),
+            &["Drafting the mail to Westbrook Grid...", "Running"],
+            false,
+        ),
+        (
+            "press-button",
+            demo_app(demo::snapshot()),
+            &["Do it for me"],
+            true,
+        ),
+    ];
+    for (name, app, aims, press) in shots {
+        let mut sim =
+            iced_test::Simulator::with_size(super::snap::settings(), super::snap::SIZE, view(&app));
+        let Some(at) = aims
+            .iter()
+            .find_map(|t| sim.find(*t).ok())
+            .map(|t| t.bounds().center())
+        else {
+            println!("snap: {name}: nothing to aim at, skipped");
+            continue;
+        };
+        sim.point_at(at);
+        let _ = sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        if press {
+            let _ = sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))]);
+        }
+        // Let any hover easing finish, then let widgets take their status.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let _ = sim.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ))]);
+        let shot = sim.snapshot(&theme::theme()).expect("snapshot");
+        let tmp = dir.join(format!(".tmp-{name}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("tmp");
+        shot.matches_image(tmp.join("shot.png")).expect("png");
+        let written = std::fs::read_dir(&tmp)
+            .expect("tmp")
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "png"))
+            .expect("png written");
+        let out = dir.join(format!("{name}.png"));
+        std::fs::rename(&written, &out).expect("rename");
+        let _ = std::fs::remove_dir_all(&tmp);
+        println!(
+            "snap: {} (cursor at {:.0},{:.0})",
+            out.display(),
+            at.x,
+            at.y
+        );
+    }
+}

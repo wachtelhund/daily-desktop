@@ -21,6 +21,8 @@
 //! readers and the writer run concurrently. Writers in the same process can
 //! share a [`Changes`] hub so listeners learn what changed after each commit.
 
+pub mod memory;
+
 use chrono::{DateTime, Duration as Dur, Utc};
 use daily_core::{
     ArcItem, Brief, CalendarEvent, Error, Insight, Issue, ItemRef, MailItem, PrRole, PullRequest,

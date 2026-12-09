@@ -55,23 +55,24 @@ fn state_label(s: MatterState) -> &'static str {
 
 fn state_color(s: MatterState) -> Color {
     match s {
-        MatterState::Active => color::CYAN,
-        MatterState::Waiting => color::VIOLET_LIGHT,
-        MatterState::Blocked => color::ORANGE,
-        MatterState::Done => color::MINT,
+        MatterState::Active => color::OK,
+        MatterState::Waiting => color::ACCENT,
+        MatterState::Blocked => color::URGENT,
+        MatterState::Done => color::OK,
     }
 }
 
-fn source_glyph(t: MatterSourceType) -> &'static str {
+/// Small monochrome text label for a source kind (no glyphs).
+fn source_label(t: MatterSourceType) -> &'static str {
     match t {
-        MatterSourceType::Mail | MatterSourceType::Thread => "✉",
-        MatterSourceType::Pr => "⑂",
-        MatterSourceType::Issue => "◎",
-        MatterSourceType::Arc => "◭",
-        MatterSourceType::Event => "▦",
-        MatterSourceType::Discord => "#",
-        MatterSourceType::Doc => "▤",
-        MatterSourceType::Other => "•",
+        MatterSourceType::Mail | MatterSourceType::Thread => "Mail",
+        MatterSourceType::Pr => "PR",
+        MatterSourceType::Issue => "Issue",
+        MatterSourceType::Arc => "Arc",
+        MatterSourceType::Event => "Event",
+        MatterSourceType::Discord => "Chat",
+        MatterSourceType::Doc => "Doc",
+        MatterSourceType::Other => "Source",
     }
 }
 
@@ -137,7 +138,7 @@ fn state_chip<'a>(s: MatterState) -> Element<'a, Message> {
     let c = state_color(s);
     container(
         text(state_label(s))
-            .size(size::LABEL)
+            .size(size::SMALL)
             .font(theme::MONO_BOLD)
             .color(c),
     )
@@ -178,7 +179,7 @@ fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Me
         .style(theme::agent_track);
         r = r.push(track).push(
             mono(format!("{:>3}%", (p * 100.0).round() as u32))
-                .size(size::CAPTION)
+                .size(size::SMALL)
                 .color(color::TEXT_FAINT),
         );
     }
@@ -193,7 +194,7 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
                 text("Blocked")
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
-                    .color(color::ORANGE),
+                    .color(color::URGENT),
                 fit(b, size::SMALL, theme::SANS, color::TEXT),
             ]
             .spacing(space::SM)
@@ -209,7 +210,7 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
                 text("Waiting on")
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
-                    .color(color::VIOLET_LIGHT),
+                    .color(color::ACCENT),
                 fit(w, size::SMALL, theme::SANS, color::TEXT),
             ]
             .spacing(space::SM)
@@ -218,12 +219,12 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
         })
 }
 
-fn checkbox<'a>(done: bool, pop: f32) -> Element<'a, Message> {
+fn checkbox<'a>(done: bool) -> Element<'a, Message> {
     let mark: Element<'a, Message> = if done {
-        super::anim::pop(
-            text("✓").size(size::CAPTION).color(color::TEXT_ON_ACCENT),
-            pop,
-        )
+        text("✓")
+            .size(size::SMALL)
+            .color(color::TEXT_ON_ACCENT)
+            .into()
     } else {
         text("").into()
     };
@@ -244,7 +245,7 @@ fn step_row<'a>(
 ) -> Element<'a, Message> {
     let s = &m.next_steps[si];
     let done = step_done(app, m, si);
-    let (pop, p) = app.step_progress(&m.id, &s.id);
+    let p = app.step_progress(&m.id, &s.id);
     // Ticked: the line draws in; unticked: it retracts.
     let strike = if done { p } else { 1.0 - p };
     let tone = if done {
@@ -268,7 +269,7 @@ fn step_row<'a>(
         super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT)
     };
     let mut r = row![
-        button(checkbox(done, pop))
+        button(checkbox(done))
             .padding(0)
             .style(theme::button_link)
             .on_press(Message::StepToggle(mi, si as u32)),
@@ -288,30 +289,25 @@ fn step_row<'a>(
 }
 
 /// The primary "Do it for me" and Act.
-fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
+fn actions<'a>(mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(d) = &m.do_it {
-        let flow = motion::cycle(app.clock.boot, motion::dur::FLOW, app.clock.now);
         let label_text = if d.label.trim().is_empty() {
             "Do it for me"
         } else {
             d.label.as_str()
         };
-        r = r.push(super::press::press(
-            container(
-                button(
-                    text(label_text)
-                        .size(size::SMALL)
-                        .font(theme::SANS_SEMIBOLD)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([space::SM, space::LG])
-                .style(theme::button_primary)
-                .on_press(Message::DoIt(mi, None)),
+        r = r.push(
+            button(
+                text(label_text)
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .wrapping(text::Wrapping::None),
             )
-            .padding(1.5)
-            .style(theme::edge_flow(flow, radius::MD + 1.5)),
-        ));
+            .padding([space::SM, space::LG])
+            .style(theme::button_primary)
+            .on_press(Message::DoIt(mi, None)),
+        );
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -324,15 +320,15 @@ fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
     if let Some(d) = m.due {
         let s = due_label(d, app.now);
         let c = if s.starts_with("Overdue") || s == "Due today" {
-            color::MAGENTA
+            color::ACCENT
         } else {
             color::TEXT_MUTED
         };
-        r = r.push(mono(s).size(size::CAPTION).color(c));
+        r = r.push(mono(s).size(size::SMALL).color(c));
     }
     r.push(
         mono(format!("updated {}", ago(m.updated_at, app.now)))
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .color(color::TEXT_FAINT),
     )
     .into()
@@ -350,7 +346,7 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         .spacing(space::SM)
         .align_y(Alignment::Center);
     for t in m.tags.iter().take(2) {
-        head = head.push(faint(format!("#{t}")).size(size::CAPTION));
+        head = head.push(faint(format!("#{t}")).size(size::SMALL));
     }
     head = head
         .push(Space::new().width(Length::Fill))
@@ -358,9 +354,10 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let mut c = column![
         head,
         column![
-            clamp(
+            super::widgets::clamp_in(
                 &m.title,
-                size::SUBTITLE,
+                size::BODY,
+                theme::SANS_SEMIBOLD,
                 if done { color::TEXT_MUTED } else { color::TEXT },
                 2
             ),
@@ -382,18 +379,17 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             steps = steps.push(step_row(app, mi, m, si, false));
         }
         if open.len() > CARD_STEPS {
-            steps = steps.push(
-                faint(format!("+{} more steps", open.len() - CARD_STEPS)).size(size::CAPTION),
-            );
+            steps = steps
+                .push(faint(format!("+{} more steps", open.len() - CARD_STEPS)).size(size::SMALL));
         }
         c = c.push(steps);
     }
     if !done {
         c = c.push(
             row![
-                actions(app, mi, m),
+                actions(mi, m),
                 Space::new().width(Length::Fill),
-                button(text("Details →").size(size::SMALL).color(color::CYAN))
+                button(text("Details →").size(size::SMALL).color(color::ACCENT))
                     .padding(0)
                     .style(theme::button_link)
                     .on_press(Message::OpenMatter(mi)),
@@ -414,7 +410,7 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
         .width(Length::Fill)
         .style(theme::button_link)
         .on_press(Message::OpenMatter(mi));
-    super::press::with(el, super::press::Feel::card())
+    super::press::hover_edge(el, radius::LG)
 }
 
 /// Placeholder matter cards while the first matters are on their way.
@@ -432,8 +428,8 @@ fn skeleton_cards<'a>() -> Element<'a, Message> {
     let card = |w: f32| -> Element<'a, Message> {
         container(
             column![
-                bar(0.14, size::LABEL),
-                bar(w, size::TITLE),
+                bar(0.14, size::SMALL),
+                bar(w, size::BODY),
                 bar(w * 0.8, size::SMALL),
                 bar(0.9, 4.0),
                 bar(0.55, size::SMALL),
@@ -457,9 +453,8 @@ fn skeleton_cards<'a>() -> Element<'a, Message> {
 fn empty_state<'a>() -> Element<'a, Message> {
     container(
         column![
-            text("◈").size(size::KPI).color(color::MAGENTA),
             text("Nothing ongoing yet")
-                .size(size::TITLE)
+                .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD),
             muted(
                 "Your agent fills this page: the matters it is following across mail, sites, \
@@ -468,7 +463,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
             .center()
             .width(Length::Fixed(layout::EMPTY_W)),
             faint("It pushes them with nod ingest matters. Nod shows nothing it made up.")
-                .size(size::CAPTION),
+                .size(size::SMALL),
         ]
         .spacing(space::MD)
         .align_x(Alignment::Center),
@@ -483,7 +478,7 @@ fn empty_state<'a>() -> Element<'a, Message> {
 pub fn header(app: &App) -> Option<super::page::Header<'_>> {
     if let Some(mi) = app.open_matter() {
         let m = &app.snap.matters[mi as usize];
-        let back = button(text("← Ongoing").size(size::SMALL).color(color::CYAN))
+        let back = button(text("← Ongoing").size(size::SMALL).color(color::ACCENT))
             .padding([space::XS, space::MD])
             .style(theme::chip(false))
             .on_press(Message::CloseMatter);
@@ -541,7 +536,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
             container(
                 column![
                     text("Nothing needs you right now")
-                        .size(size::TITLE)
+                        .size(size::BODY)
                         .font(theme::SANS_SEMIBOLD),
                     muted("Your agent is on it. New decisions and steps for you land here."),
                 ]
@@ -578,10 +573,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
                 .filter_map(|id| {
                     if let Some(m) = app.card_leaving.iter().find(|m| &m.id == id) {
                         let c = super::anim::veiled(card_of(app, 0, m), p, color::BG);
-                        let s = 1.0 - (1.0 - motion::dist::EXIT_SCALE) * p;
-                        return Some(super::press::shift(c, true, move |_| {
-                            (iced::Vector::ZERO, s)
-                        }));
+                        return Some(super::shift::shift(c, true, |_| Some(iced::Vector::ZERO)));
                     }
                     let mi = app.snap.matters.iter().position(|m| &m.id == id)? as u32;
                     Some(measured(app, mi, card(app, mi), None))
@@ -602,7 +594,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
                         }
                         // New in this push: fade + rise in.
                         Some((p, super::CardFrom::New)) if p <= 0.0 => {
-                            super::press::shift(c, true, |_| (iced::Vector::ZERO, 0.0))
+                            super::shift::shift(c, true, |_| None)
                         }
                         Some((p, super::CardFrom::New)) => {
                             measured(app, mi, super::anim::enter(c, p, color::BG), None)
@@ -646,13 +638,12 @@ fn measured<'a>(
     glide: Option<(f32, iced::Rectangle)>,
 ) -> Element<'a, Message> {
     let id = app.snap.matters[mi as usize].id.as_str();
-    super::press::shift(el, false, move |b| {
+    super::shift::shift(el, false, move |b| {
         app.note_rect(id, b);
-        let v = match glide {
+        Some(match glide {
             Some((p, from)) => iced::Vector::new(from.x - b.x, from.y - b.y) * (1.0 - p),
             None => iced::Vector::ZERO,
-        };
-        (v, 1.0)
+        })
     })
 }
 
@@ -695,7 +686,7 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
                         container(fit(&m.status, size::SMALL, theme::SANS, color::TEXT_MUTED))
                             .width(Length::FillPortion(3)),
                         mono(ago(m.updated_at, app.now))
-                            .size(size::CAPTION)
+                            .size(size::SMALL)
                             .color(color::TEXT_FAINT)
                             .wrapping(text::Wrapping::None),
                     ]
@@ -717,9 +708,9 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
 /// A source chip: opens the item as read-only evidence (ui2's drill-down).
 fn source_chip<'a>(mi: u32, si: usize, s: &'a MatterSource) -> Element<'a, Message> {
     let r = row![
-        text(source_glyph(s.kind))
-            .size(size::CAPTION)
-            .color(color::CYAN),
+        text(source_label(s.kind))
+            .size(size::SMALL)
+            .color(color::TEXT_MUTED),
         text(s.label.as_str())
             .size(size::SMALL)
             .wrapping(text::Wrapping::None),
@@ -739,7 +730,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         .spacing(space::SM)
         .align_y(Alignment::Center);
     for t in &m.tags {
-        head = head.push(faint(format!("#{t}")).size(size::CAPTION));
+        head = head.push(faint(format!("#{t}")).size(size::SMALL));
     }
     head = head
         .push(Space::new().width(Length::Fill))
@@ -753,7 +744,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(b) = blocker(m) {
         top = top.push(b);
     }
-    top = top.push(actions(app, mi, m));
+    top = top.push(actions(mi, m));
 
     let mut col = column![
         container(top)
@@ -771,7 +762,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
                     label("DO IT FOR ME"),
                     text(d.preview.as_str()).size(size::BODY),
                     faint("Your agent does this only after you press the button.")
-                        .size(size::CAPTION),
+                        .size(size::SMALL),
                 ]
                 .spacing(space::SM),
             )
@@ -807,14 +798,14 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
                     .size(size::SMALL)
                     .color(color::TEXT_MUTED),
                 label("SOURCES"),
-                faint(format!("{}", m.sources.len())).size(size::CAPTION),
+                faint(format!("{}", m.sources.len())).size(size::SMALL),
                 Space::new().width(Length::Fill),
                 faint(if open {
                     "Hide"
                 } else {
                     "What the agent looked at"
                 })
-                .size(size::CAPTION),
+                .size(size::SMALL),
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center),

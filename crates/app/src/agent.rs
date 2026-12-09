@@ -254,16 +254,25 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         }
         a.action = stored_action(store, &a.request_id, &a.action_id);
     }
-    // Act on a matter is a chat: send the conversation so far (the new message only in prompt).
-    let matter_act = body
-        .item
-        .as_ref()
-        .filter(|i| kind == AgentKind::Act && i.kind == AgentItemType::Matter)
-        .map(|i| i.id.clone());
-    if let Some(m) = &matter_act {
+    // A request about a matter carries its memory; act on a matter is a chat and also sends
+    // the conversation so far (the new message only in prompt).
+    let concerns = match kind {
+        AgentKind::Act | AgentKind::Ask | AgentKind::Fix => body
+            .item
+            .as_ref()
+            .filter(|i| i.kind == AgentItemType::Matter)
+            .map(|i| i.id.clone()),
+        AgentKind::DoIt => body.matter.as_ref().map(|m| m.id.clone()),
+        _ => None,
+    };
+    if let Some(m) = &concerns {
         body.matter_id = Some(m.clone());
-        body.thread = Some(crate::thread::for_request(m));
+        body.memory = Some(crate::memory::memory_for_request(m)?);
+        if kind == AgentKind::Act {
+            body.thread = Some(crate::memory::thread_for_request(m)?);
+        }
     }
+    let matter_act = concerns.filter(|_| kind == AgentKind::Act);
     // The user's side of the turn: the message (act) or what was asked for (do_it).
     let user_turn = match (&matter_act, &body.matter) {
         (Some(m), _) => Some((m.clone(), body.prompt.clone().unwrap_or_default())),
@@ -280,7 +289,7 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
         matches!(kind, AgentKind::Approve | AgentKind::Dismiss).then(|| body.clone());
     push_body(store, &id, kind, body, title, now)?;
     if let Some((m, text)) = user_turn {
-        crate::thread::add_user(&m, &id, &text, now)?;
+        crate::memory::add_user(&m, &id, &text, now)?;
     }
     if let Some(b) = optimistic_body {
         optimistic(store, &b, now)?;
@@ -289,7 +298,7 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
 }
 
 /// Send the next message of a matter's Act chat. Returns the request id; the thread
-/// ([`crate::thread::thread`]) has the user turn at once and the agent turn as results arrive
+/// ([`thread`]) has the user turn at once and the agent turn as results arrive
 /// (re-read it on `SyncEvent::AgentResult` / `AgentRequest`).
 pub fn send_act(matter_id: &str, text: &str) -> Result<String> {
     request(Request::Act {
@@ -303,7 +312,13 @@ pub fn send_act(matter_id: &str, text: &str) -> Result<String> {
 
 /// The chat of a matter, oldest first.
 pub fn thread(matter_id: &str) -> Vec<daily_core::matters::Turn> {
-    crate::thread::thread(matter_id)
+    crate::memory::thread(matter_id)
+}
+
+/// The decisions and facts of a matter (all, newest last). Edit them with
+/// `crate::memory::{add_decision, add_fact, edit_decision, edit_fact, delete}`.
+pub fn memory(matter_id: &str) -> Result<daily_core::matters::Memory> {
+    crate::memory::memory(matter_id)
 }
 
 /// Keep the matter's chat in step with a result of an act/do_it on it (best effort: the chat is
@@ -312,7 +327,7 @@ pub fn note_thread(r: &AgentResult) {
     if matches!(r.kind, AgentKind::Act | AgentKind::DoIt)
         && let Some(m) = r.matter_id.as_deref()
     {
-        let _ = crate::thread::upsert_agent(m, r);
+        let _ = crate::memory::upsert_agent(m, r);
     }
 }
 
@@ -736,6 +751,20 @@ pub fn newly_done(prev: Option<&AgentResult>, now: &AgentResult) -> bool {
         p.actions
             .iter()
             .any(|a| done(a.status) && !before(&a.action_id))
+    })
+}
+
+/// The matter a request concerns; for approve/dismiss, the one of the proposal they answer.
+pub fn origin_matter(store: &Store, sent: &OutboxEntry) -> Option<String> {
+    matter_of(sent).or_else(|| {
+        let b: RequestBody = serde_json::from_str(&sent.body).ok()?;
+        let orig = b
+            .approve
+            .map(|a| a.request_id)
+            .or(b.dismiss.map(|d| d.request_id))?;
+        stored_result(store, &orig)
+            .and_then(|r| r.matter_id)
+            .or_else(|| matter_of(&store.outbox_get(&orig).ok()??))
     })
 }
 
@@ -3209,7 +3238,7 @@ mod tests {
         use daily_core::matters::{Turn, TurnRole};
         use std::os::unix::fs::PermissionsExt;
         let d = temp_dir();
-        crate::thread::set_dir_for_tests(Some(d.join("threads")));
+        crate::memory::set_path_for_tests(Some(d.join("nod").join("memory.sqlite")));
         let mut store = Store::open(&d.join("cache.db")).unwrap();
         push_matters(&mut store, daily_agentlink::ingest::sample_matters());
         let mid = "m-example-grid";
@@ -3240,6 +3269,7 @@ mod tests {
         assert_eq!(b["item"], json!({"type": "matter", "id": mid}));
         assert_eq!(b["matter_id"], mid);
         assert_eq!(b["thread"], json!([]));
+        assert_eq!(b["memory"], json!({"decisions": [], "facts": []}));
         assert_eq!(b["prompt"], "Ask Sam for the meter number");
         // The agent works, then answers with a summary and a proposal.
         agent_push(
@@ -3248,7 +3278,7 @@ mod tests {
             at(1),
         );
         assert_eq!(
-            crate::thread::thread(mid).len(),
+            crate::memory::thread(mid).len(),
             1,
             "no agent turn while it only runs"
         );
@@ -3275,7 +3305,7 @@ mod tests {
             json!([{"request_id": ap, "kind": "approve", "status": "done"}]),
             at(4),
         );
-        let t = crate::thread::thread(mid);
+        let t = crate::memory::thread(mid);
         assert_eq!(
             t.len(),
             2,
@@ -3306,7 +3336,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            crate::thread::thread(mid)
+            crate::memory::thread(mid)
                 .last()
                 .unwrap()
                 .text
@@ -3326,7 +3356,7 @@ mod tests {
         for i in 0..20 {
             act(&format!("message {i}"), at(10 + i));
         }
-        let before = crate::thread::thread(mid);
+        let before = crate::memory::thread(mid);
         let rn = act("the newest message", at(40));
         let th: Vec<Turn> = serde_json::from_value(body(&rn)["thread"].clone()).unwrap();
         assert_eq!(th.len(), 20);
@@ -3337,31 +3367,29 @@ mod tests {
         );
         assert!(th.iter().all(|x| x.text != "the newest message"));
         assert_eq!(th.last().unwrap().text, "message 19");
-        let all = crate::thread::thread(mid);
+        let all = crate::memory::thread(mid);
         let long = all.iter().find(|x| x.text.starts_with("xxx")).unwrap();
         assert_eq!(long.text.chars().count(), 5000, "stored whole");
-        // Permissions and atomic writes.
-        let dir = d.join("threads");
-        let file = dir.join(crate::thread::file_name(mid));
+        // Permissions: dir 0700, the database (and its WAL files) 0600.
+        let dir = d.join("nod");
         assert_eq!(
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert!(
-            std::fs::read_dir(&dir).unwrap().all(|e| !e
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".tmp"))
-        );
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            assert!(e.file_name().to_string_lossy().starts_with("memory.sqlite"));
+            assert_eq!(
+                e.metadata().unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{:?}",
+                e.file_name()
+            );
+        }
         // Survives a restart: a new store, same thread.
         drop(store);
         let store = Store::open(&d.join("cache.db")).unwrap();
-        assert_eq!(crate::thread::thread(mid), all);
+        assert_eq!(crate::memory::thread(mid), all);
         // Act on a non-matter item: no thread fields.
         let plain = request_in(
             &store,
@@ -3378,33 +3406,27 @@ mod tests {
         let b: Value =
             serde_json::from_str(&store.outbox_get(&plain).unwrap().unwrap().body).unwrap();
         assert!(b.get("thread").is_none() && b.get("matter_id").is_none());
-        crate::thread::set_dir_for_tests(None);
+        crate::memory::set_path_for_tests(None);
         let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
-    fn thread_cut_cap_and_names() {
+    fn thread_cap_and_cut() {
         let d = temp_dir();
-        crate::thread::set_dir_for_tests(Some(d.join("threads")));
+        crate::memory::set_path_for_tests(Some(d.join("memory.sqlite")));
         let now = Utc::now();
         for i in 0..205 {
-            crate::thread::add_user("m-cap", &format!("r{i}"), "hi", now).unwrap();
+            crate::memory::add_user("m-cap", &format!("r{i}"), "hi", now).unwrap();
         }
-        let t = crate::thread::thread("m-cap");
-        assert_eq!(t.len(), crate::thread::MAX_TURNS);
+        let t = crate::memory::thread("m-cap");
+        assert_eq!(t.len(), crate::memory::MAX_TURNS);
         assert_eq!(t[0].request_id, "r5");
-        assert_eq!(crate::thread::for_request("m-cap").len(), 20);
-        // Any id maps to one safe file name inside the threads dir.
-        for id in ["../../etc/x", "a/b", ".hidden", "m-ok_1.2"] {
-            let n = crate::thread::file_name(id);
-            assert!(!n.contains('/') && !n.starts_with('.'), "{n}");
-        }
-        assert_ne!(
-            crate::thread::file_name("a/b"),
-            crate::thread::file_name("a_b")
+        assert_eq!(
+            crate::memory::thread_for_request("m-cap").unwrap().len(),
+            20
         );
-        assert_eq!(crate::thread::file_name("m-ok_1.2"), "m-ok_1.2.json");
-        // Validation: a matter act needs thread and matter_id; others may not carry them.
+        assert!(crate::memory::thread("m-other").is_empty());
+        // Validation: a matter act needs thread, matter_id and memory; others may not carry them.
         let mut b = RequestBody::new("r".into(), AgentKind::Act);
         b.item = Some(AgentItem {
             kind: AgentItemType::Matter,
@@ -3414,6 +3436,8 @@ mod tests {
         assert!(b.validate().is_err());
         b.matter_id = Some("m-1".into());
         b.thread = Some(Vec::new());
+        assert!(b.validate().is_err(), "memory is required");
+        b.memory = Some(Default::default());
         b.validate().unwrap();
         b.matter_id = Some("m-2".into());
         assert!(b.validate().is_err());
@@ -3421,10 +3445,261 @@ mod tests {
         f.prompt = Some("x".into());
         f.thread = Some(Vec::new());
         assert!(f.validate().is_err());
-        // The chat never prints its texts.
-        let src = include_str!("thread.rs");
-        assert!(!src.contains("println!") && !src.contains("eprintln!") && !src.contains("log::"));
-        crate::thread::set_dir_for_tests(None);
+        f.thread = None;
+        f.memory = Some(Default::default());
+        assert!(f.validate().is_err(), "memory only with a matter");
+        // The module never prints its texts.
+        let src = include_str!("memory.rs");
+        let store_src = include_str!("../../store/src/memory.rs");
+        for s in [src, store_src] {
+            assert!(!s.contains("println!") && !s.contains("eprintln!") && !s.contains("log::"));
+            assert!(!s.contains("tracing::"));
+        }
+        crate::memory::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn memory_on_requests_and_from_results() {
+        use daily_core::matters::{Memory, MemorySource};
+        let d = temp_dir();
+        let db_path = d.join("nod").join("memory.sqlite");
+        crate::memory::set_path_for_tests(Some(db_path.clone()));
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_matters(&mut store, daily_agentlink::ingest::sample_matters());
+        let mid = "m-example-grid";
+        let t0 = Utc::now() - chrono::Duration::hours(1);
+        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        let body = |id: &str| -> Value {
+            serde_json::from_str(&store.outbox_get(id).unwrap().unwrap().body).unwrap()
+        };
+        let on_matter = AgentItem {
+            kind: AgentItemType::Matter,
+            id: mid.into(),
+        };
+        // ask / fix / do_it about a matter: matter_id + memory (empty), no thread.
+        let ask = request_in(
+            &store,
+            Request::Ask {
+                prompt: "where are we?".into(),
+                item: Some(on_matter.clone()),
+            },
+            at(0),
+        )
+        .unwrap();
+        let b = body(&ask);
+        assert_eq!(b["matter_id"], mid);
+        assert_eq!(b["memory"], json!({"decisions": [], "facts": []}));
+        assert!(b.get("thread").is_none());
+        let fix = request_in(
+            &store,
+            Request::Fix {
+                item: on_matter.clone(),
+                prompt: None,
+            },
+            at(0),
+        )
+        .unwrap();
+        assert_eq!(body(&fix)["memory"], json!({"decisions": [], "facts": []}));
+        // Without a matter: neither field.
+        let plain = request_in(
+            &store,
+            Request::Fix {
+                item: AgentItem {
+                    kind: AgentItemType::Mail,
+                    id: "mail-1".into(),
+                },
+                prompt: None,
+            },
+            at(0),
+        )
+        .unwrap();
+        let b = body(&plain);
+        assert!(b.get("memory").is_none() && b.get("matter_id").is_none());
+        // The agent answers the ask with memory_add: two decisions (one a duplicate), facts with
+        // a key, a bad entry (warned, the rest kept) and an unknown field (ignored).
+        agent_push(
+            &store,
+            json!([{"request_id": ask, "kind": "ask", "status": "done", "summary": "On track.",
+                "memory_add": {
+                    "decisions": [{"text": "Go with two meters per site"}, {"text": "Go with two meters per site"},
+                                  {"text": "Use the example installer", "mood": "calm"}],
+                    "facts": [{"key": "Meter-ID", "text": "meter-0001"}, {"text": ""},
+                              {"key": "Contact", "text": "Sam is the site owner"}]}}]),
+            at(1),
+        );
+        let m = crate::memory::memory(mid).unwrap();
+        assert_eq!(m.decisions.len(), 2, "identical text deduped");
+        assert_eq!(m.facts.len(), 2, "the empty fact skipped");
+        let d0 = &m.decisions[0];
+        assert!(d0.id.starts_with("d-") && d0.id.len() > 30);
+        assert_eq!(d0.source, MemorySource::Agent);
+        assert_eq!(d0.request_id.as_deref(), Some(ask.as_str()));
+        assert_eq!(d0.ts.timestamp(), at(1).timestamp());
+        assert!(m.facts[0].id.starts_with("f-"));
+        assert!(
+            ingest_warnings_in(&store, Utc::now())
+                .iter()
+                .any(|w| w.message.contains("facts[1].text")),
+            "the bad entry is a warning"
+        );
+        // Same key replaces (keeps the id); memory_remove deletes; via the request's matter
+        // (the result has no matter_id; the fix was on the matter).
+        let meter_id = m.facts[0].id.clone();
+        let contact_id = m.facts[1].id.clone();
+        agent_push(
+            &store,
+            json!([{"request_id": fix, "kind": "fix", "status": "done",
+                "memory_add": {"facts": [{"key": "Meter-ID", "text": "meter-0002"}]},
+                "memory_remove": [contact_id, 42]}]),
+            at(2),
+        );
+        let m = crate::memory::memory(mid).unwrap();
+        assert_eq!(m.facts.len(), 1);
+        assert_eq!(m.facts[0].id, meter_id);
+        assert_eq!(m.facts[0].text, "meter-0002");
+        assert_eq!(m.facts[0].request_id.as_deref(), Some(fix.as_str()));
+        // Upsert by id; a memory_add on a result without any matter is a warning.
+        let did = m.decisions[1].id.clone();
+        agent_push(
+            &store,
+            json!([{"request_id": ask, "kind": "ask", "status": "done",
+                "memory_add": {"decisions": [{"id": did, "text": "Use the second installer"}]}}]),
+            at(3),
+        );
+        agent_push(
+            &store,
+            json!([{"request_id": plain, "kind": "fix", "status": "done",
+                "memory_add": {"decisions": [{"text": "orphan"}]}}]),
+            at(3),
+        );
+        let m = crate::memory::memory(mid).unwrap();
+        assert_eq!(m.decisions.len(), 2);
+        assert_eq!(
+            m.decisions[1].text, "Use the second installer",
+            "newest last"
+        );
+        // The next act carries it, newest last.
+        let r = request_in(
+            &store,
+            Request::Act {
+                item: on_matter.clone(),
+                prompt: "next?".into(),
+            },
+            at(4),
+        )
+        .unwrap();
+        let sent: Memory = serde_json::from_value(body(&r)["memory"].clone()).unwrap();
+        assert_eq!(sent, m);
+        // The user's own edits.
+        let mine = crate::memory::add_fact(mid, Some("Budget"), "Under 20k").unwrap();
+        crate::memory::edit_fact(&mine, Some("Budget"), "Under 25k").unwrap();
+        crate::memory::delete(&m.decisions[0].id).unwrap();
+        let rev = crate::memory::revision();
+        let m = crate::memory::memory(mid).unwrap();
+        assert_eq!(m.decisions.len(), 1);
+        let f = m.facts.iter().find(|f| f.id == mine).unwrap();
+        assert_eq!(
+            (f.source, f.request_id.as_deref(), f.text.as_str()),
+            (MemorySource::User, None, "Under 25k")
+        );
+        assert!(crate::memory::add_decision(mid, "  ").is_err());
+        // Survives a restart (a fresh connection), and the cap of 50 newest on requests.
+        drop(store);
+        let store = Store::open(&d.join("cache.db")).unwrap();
+        assert_eq!(crate::memory::memory(mid).unwrap(), m);
+        assert_eq!(crate::memory::revision(), rev);
+        for i in 0..60 {
+            crate::memory::add_decision(mid, &format!("decision {i}")).unwrap();
+        }
+        let r = request_in(
+            &store,
+            Request::Act {
+                item: on_matter,
+                prompt: "and now?".into(),
+            },
+            at(5),
+        )
+        .unwrap();
+        let b: Value = serde_json::from_str(&store.outbox_get(&r).unwrap().unwrap().body).unwrap();
+        let ds = b["memory"]["decisions"].as_array().unwrap();
+        assert_eq!(ds.len(), 50);
+        assert_eq!(ds.last().unwrap()["text"], "decision 59");
+        assert_eq!(b["memory"]["facts"].as_array().unwrap().len(), 2);
+        let mode = |p: &std::path::Path| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode(db_path.parent().unwrap()), 0o700);
+        assert_eq!(mode(&db_path), 0o600);
+        crate::memory::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn ingest_memory_file_merges() {
+        let d = temp_dir();
+        crate::memory::set_path_for_tests(Some(d.join("memory.sqlite")));
+        let file = json!({"schema": 1, "source": "agent", "mode": "merge", "matters": [
+            {"matter_id": "m-not-pushed-yet",
+             "decisions": [{"text": "Two meters per site"}],
+             "facts": [{"key": "Meter-ID", "text": "meter-0001 (from the example label)"}],
+             "remove": []},
+            {"matter_id": "m-second", "facts": [{"text": "no key", "extra": true}, {"id": 7, "text": "bad id"}]}]});
+        let b = daily_agentlink::ingest::parse_memory(&file).unwrap();
+        assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
+        assert!(
+            b.warnings[0].starts_with("matters[1].facts[1].id"),
+            "{:?}",
+            b.warnings
+        );
+        let v = crate::memory::apply_batch(&b, Utc::now()).unwrap();
+        assert_eq!(
+            (v["matters"].as_u64(), v["added"].as_u64()),
+            (Some(2), Some(3))
+        );
+        // Again, plus a new value for the key and a removal: merged, not duplicated.
+        let fid = crate::memory::memory("m-second").unwrap().facts[0]
+            .id
+            .clone();
+        let again = json!({"schema": 1, "mode": "merge", "matters": [
+            {"matter_id": "m-not-pushed-yet", "decisions": [{"text": "Two meters per site"}],
+             "facts": [{"key": "Meter-ID", "text": "meter-0002"}]},
+            {"matter_id": "m-second", "remove": [fid]}]});
+        let v = crate::memory::apply_batch(
+            &daily_agentlink::ingest::parse_memory(&again).unwrap(),
+            Utc::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                v["added"].as_u64(),
+                v["replaced"].as_u64(),
+                v["duplicates"].as_u64(),
+                v["removed"].as_u64()
+            ),
+            (Some(0), Some(1), Some(1), Some(1))
+        );
+        let m = crate::memory::memory("m-not-pushed-yet").unwrap();
+        assert_eq!((m.decisions.len(), m.facts.len()), (1, 1));
+        assert_eq!(m.facts[0].text, "meter-0002");
+        assert!(crate::memory::memory("m-second").unwrap().facts.is_empty());
+        // The CLI output is counts only.
+        let out = serde_json::to_string(&v).unwrap();
+        assert!(!out.contains("meter-") && !out.contains("Two meters"));
+        // The envelope is strict.
+        for bad in [
+            json!({"schema": 2, "matters": []}),
+            json!({"schema": 1, "mode": "replace", "matters": []}),
+            json!({"schema": 1, "matters": [{"decisions": []}]}),
+            json!({"schema": 1}),
+        ] {
+            assert!(
+                daily_agentlink::ingest::parse_memory(&bad).is_err(),
+                "{bad}"
+            );
+        }
+        crate::memory::set_path_for_tests(None);
         let _ = std::fs::remove_dir_all(d);
     }
 }
