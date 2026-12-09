@@ -5,8 +5,9 @@
 use super::Message;
 use super::widgets::mono;
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use daily_updater::UpdateState;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, column, container, row};
 use iced::{Alignment, Color, Element, Length};
 
 /// (accent, live, title, version line, detail, restart button)

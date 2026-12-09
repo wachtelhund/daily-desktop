@@ -14,7 +14,8 @@ use super::widgets::{mono, muted};
 use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, size, space};
-use iced::widget::{Column, Space, column, container, row, text, text_editor};
+use crate::ui::widgets::text;
+use iced::widget::{Column, Space, column, container, row, text_editor};
 use iced::{Alignment, Color, Element, Length};
 use std::time::Instant;
 

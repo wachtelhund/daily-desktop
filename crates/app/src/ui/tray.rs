@@ -16,16 +16,23 @@
 //! and stops counting; finished or stale rows can be dismissed (hover
 //! "Dismiss", right-click menu, Delete key) and "Clear finished" hides the
 //! finished ones. Dismissing is local bookkeeping, not a request.
+//!
+//! v0.9.0: in the Quest look the panel and pill are dressed by [`quest`]
+//! (stone frame, gold title plate, vignetted parchment); content is the same.
 
 use super::widgets::{mono, muted};
 use super::{App, Message};
 use crate::motion;
 use crate::theme::{self, color, overlay, size, space};
+use crate::ui::widgets::text;
 use chrono::{DateTime, Local, Utc};
 use daily_core::{AgentDelivery, AgentKind, AgentResult};
-use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, text};
+use iced::widget::{Column, button, column, container, mouse_area, row, scrollable};
 use iced::{Alignment, Color, Element, Length};
 use std::time::{Duration, Instant};
+
+#[path = "tray_quest.rs"]
+pub mod quest;
 
 /// Finished requests stay in the tray this long.
 pub const KEEP: Duration = Duration::from_secs(24 * 3600);
@@ -662,21 +669,25 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
                     .color(color::TEXT_ON_ACCENT),
             )
             .padding([0.0, space::XS + space::XXS])
-            .style(theme::activity_badge),
+            .style(if theme::quest() {
+                quest::badge
+            } else {
+                theme::activity_badge
+            }),
         );
     }
     let hot = needs > 0 || running > 0;
-    Some(
-        button(r)
-            .padding([space::XS, space::MD])
-            .style(theme::activity_pill(if hot {
-                color::ACCENT.get()
-            } else {
-                color::TEXT_FAINT.get()
-            }))
-            .on_press(Message::Tray(Msg::Open))
-            .into(),
-    )
+    let pill = button(r).padding([space::XS, space::MD]);
+    let pill = if theme::quest() {
+        pill.style(quest::pill(hot))
+    } else {
+        pill.style(theme::activity_pill(if hot {
+            color::ACCENT.get()
+        } else {
+            color::TEXT_FAINT.get()
+        }))
+    };
+    Some(pill.on_press(Message::Tray(Msg::Open)).into())
 }
 
 /// A known row target (lists saved before v0.5.3 have an empty one).
@@ -708,6 +719,9 @@ fn quiet<'a>(label: &'a str, msg: Message) -> Element<'a, Message> {
 }
 
 fn section<'a>(label: &'a str, n: usize, c: Color) -> Element<'a, Message> {
+    if theme::quest() {
+        return quest::section(label, n, c);
+    }
     row![
         text(label)
             .size(size::SMALL)
@@ -755,6 +769,8 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                     .font(theme::SANS_SEMIBOLD)
                     .color(if e.answered_later || e.no_answer(now) {
                         color::TEXT_MUTED.get()
+                    } else if theme::quest() {
+                        quest::ink(e.state.color())
                     } else {
                         e.state.color()
                     }),
@@ -794,7 +810,11 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             container(
                 container(m)
                     .padding([space::SM, space::MD])
-                    .style(theme::tooltip),
+                    .style(if theme::quest() {
+                        quest::menu
+                    } else {
+                        theme::tooltip
+                    }),
             )
             .padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)),
         );
@@ -826,7 +846,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     if let Some(w) = &e.warning {
         col = col.push(
             container(
-                text(format!("⚠ Nod could not use a result: {w}"))
+                text(format!("⚠ Quest! could not use a result: {w}"))
                     .size(size::SMALL)
                     .color(color::URGENT)
                     .wrapping(text::Wrapping::WordOrGlyph),
@@ -900,11 +920,13 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     }
     col = col
         .push(container(links).padding(iced::Padding::ZERO.left(theme::layout::LEAD + space::MD)));
-    let row_btn = button(col)
-        .width(Length::Fill)
-        .padding(space::MD)
-        .style(theme::row_item(expanded))
-        .on_press(Message::Tray(Msg::Row(i)));
+    let row_btn = button(col).width(Length::Fill).padding(space::MD);
+    let row_btn = if theme::quest() {
+        row_btn.style(quest::row_item(expanded))
+    } else {
+        row_btn.style(theme::row_item(expanded))
+    }
+    .on_press(Message::Tray(Msg::Row(i)));
     let row_el: Element<'a, Message> = mouse_area(row_btn)
         .on_enter(Message::Tray(Msg::Hover(Some(i))))
         .on_exit(Message::Tray(Msg::Hover(None)))
@@ -912,25 +934,39 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
         .into();
     // Keyboard focus: a visible ring.
     let row_el: Element<'a, Message> = if app.tray.focus == Some(i) {
-        container(row_el).style(theme::focus_ring).into()
+        container(row_el)
+            .style(if theme::quest() {
+                quest::focus_ring
+            } else {
+                theme::focus_ring
+            })
+            .into()
     } else {
         row_el
     };
     // A request that just arrived slides in.
     let p =
         motion::Tween::new(e.since, motion::dur::ENTER, motion::ease::out_cubic).at(app.clock.now);
-    super::anim::slide_from(row_el, p, color::SURFACE.get(), -motion::dist::STREAM)
+    // The veil matches what the row slides over (Quest: the parchment page).
+    let under = if theme::quest() {
+        theme::quest::PARCHMENT
+    } else {
+        color::SURFACE.get()
+    };
+    super::anim::slide_from(row_el, p, under, -motion::dist::STREAM)
 }
 
 /// The tray panel (docked right like the AI panel).
 pub fn panel(app: &App) -> Element<'_, Message> {
     let a = &app.tray;
+    let quest = theme::quest();
+    // Quest: the title sits on the frame's gold plate instead.
+    let mut intro = Column::new().spacing(space::XXS);
+    if !quest {
+        intro = intro.push(text("Activity").size(size::BODY).font(theme::SANS_BOLD));
+    }
     let head = row![
-        column![
-            text("Activity").size(size::BODY).font(theme::SANS_BOLD),
-            muted("Everything you asked your agent to do."),
-        ]
-        .spacing(space::XXS),
+        intro.push(muted("Everything you asked your agent to do.")),
         iced::widget::space::horizontal(),
     ]
     .spacing(space::MD)
@@ -971,16 +1007,20 @@ pub fn panel(app: &App) -> Element<'_, Message> {
         ]
         .align_y(Alignment::Center),
     );
-    container(
-        container(
-            scrollable(c.padding(space::XL))
-                .height(Length::Fill)
-                .width(Length::Fill)
-                .style(theme::scrollbar),
-        )
-        .width(Length::Fixed(overlay::SIDE_SHEET_W))
+    let list = scrollable(c.padding(space::XL))
         .height(Length::Fill)
-        .style(theme::glass(theme::radius::LG)),
+        .width(Length::Fill)
+        .style(theme::scrollbar);
+    if quest {
+        return container(quest::frame("Activity", list.into(), overlay::SIDE_SHEET_W))
+            .padding(overlay::EDGE_W)
+            .into();
+    }
+    container(
+        container(list)
+            .width(Length::Fixed(overlay::SIDE_SHEET_W))
+            .height(Length::Fill)
+            .style(theme::glass(theme::radius::LG)),
     )
     .padding(overlay::EDGE_W)
     .style(theme::gradient_edge(theme::radius::LG, true))

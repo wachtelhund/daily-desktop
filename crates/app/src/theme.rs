@@ -190,9 +190,9 @@ pub mod color {
     /// Primary text.
     pub const TEXT: Tok = Tok::stone(hex(0xededf0), hex(0x2a1a0a), hex(0xf0e2bf));
     /// Secondary text (AA on every surface).
-    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x4f3a20), hex(0xcdbb94));
+    pub const TEXT_MUTED: Tok = Tok::stone(hex(0xa0a0ab), hex(0x4f3a20), hex(0xd8c7a2));
     /// Tertiary labels (small caps, hints); still AA on every surface.
-    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x5e4628), hex(0xb3a27e));
+    pub const TEXT_FAINT: Tok = Tok::stone(hex(0x8e8e99), hex(0x5e4628), hex(0xc9b893));
     /// Text on an accent fill.
     pub const TEXT_ON_ACCENT: Tok = Tok::stone(hex(0x0e0e11), hex(0xffd100), hex(0xffd100));
 
@@ -1425,15 +1425,17 @@ pub fn rarity_label(r: daily_core::matters::Rarity) -> &'static str {
 /// tint of it, with a 1px border in the colour.
 pub fn rarity_badge(r: daily_core::matters::Rarity) -> impl Fn(&Theme) -> container::Style {
     let c = rarity_color(r);
-    // Quest: the name on a dark stone plate (white and the colours read on
-    // parchment); Classic: a faint tint of the colour.
-    let plate = if quest() {
-        quest::STONE
-    } else {
-        alpha(c, 0.12)
-    };
-    move |_| container::Style {
-        background: Some(Background::Color(plate)),
+    move |_| {
+        if quest() {
+            return quest_style::rarity_badge(c);
+        }
+        rarity_badge_classic(c)
+    }
+}
+
+fn rarity_badge_classic(c: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(alpha(c, 0.12))),
         border: Border {
             color: alpha(c, 0.85),
             width: stroke::HAIRLINE,
@@ -1508,6 +1510,36 @@ mod tests {
 
     #[test]
     fn body_text_meets_wcag_aa_on_all_surfaces() {
+        // Both looks (v0.9.0): Classic, then Quest on parchment.
+        for k in [Kind::Classic, Kind::Quest] {
+            set_kind(k);
+            aa_on_all_surfaces();
+        }
+        set_kind(Kind::Classic);
+    }
+
+    /// Quest's stone frame (sidebar) and its gold.
+    #[test]
+    fn quest_stone_text_meets_wcag_aa() {
+        set_kind(Kind::Quest);
+        on_stone(|| {
+            for fg in [
+                color::TEXT.get(),
+                color::TEXT_MUTED.get(),
+                color::TEXT_FAINT.get(),
+            ] {
+                for bg in [quest::STONE, quest::STONE_LIGHT, color::SURFACE_HOVER.get()] {
+                    assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}");
+                }
+            }
+        });
+        assert!(contrast(quest::GOLD, quest::STONE_LIGHT) >= 4.5);
+        assert!(contrast(quest::GOLD, quest::RED) >= 4.5);
+        assert!(contrast(quest::HEADING, quest::PARCHMENT) >= 4.5);
+        set_kind(Kind::Classic);
+    }
+
+    fn aa_on_all_surfaces() {
         for bg in [
             color::BG.get(),
             color::BG_RAISED.get(),

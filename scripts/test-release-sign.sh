@@ -53,7 +53,7 @@ for flavour in nod daily; do
   line_of "stapler validate .*$app\$" >/dev/null && ok "$flavour: stapler validate"
   line_of "spctl -a -vv -t exec .*$app\$" >/dev/null && ok "$flavour: spctl exec"
 done
-dmg="Nod-$v.dmg"
+dmg="Quest-$v.dmg"
 before "codesign --force --sign $idre --timestamp .*$dmg" "notarytool submit .*$dmg" "dmg: signed, then notarized"
 before "notarytool submit .*$dmg" "stapler staple .*$dmg" "dmg: notarized, then stapled"
 before "stapler staple .*$dmg" "stapler validate .*$dmg" "dmg: stapled, then validated"

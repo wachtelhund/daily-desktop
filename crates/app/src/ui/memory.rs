@@ -7,7 +7,8 @@
 use super::widgets::{faint, muted};
 use super::{App, Message};
 use crate::theme::{color, size, space};
-use iced::widget::{Column, button, column, container, row, scrollable, text, text_input};
+use crate::ui::widgets::text;
+use iced::widget::{Column, button, column, container, row, scrollable, text_input};
 use iced::{Alignment, Background, Element, Length, Theme};
 
 pub const TEXT_ID: &str = "memory-text";

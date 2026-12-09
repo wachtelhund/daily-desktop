@@ -1,11 +1,11 @@
-# Nod with Claude Code as your agent
+# Quest! with Claude Code as your agent
 
-Nod shows your day; your agent fetches the data and does the work. This folder makes
+Quest! shows your day; your agent fetches the data and does the work. This folder makes
 **Claude Code** that agent, on your own Mac, with your own Claude login and your own mail,
 calendar and other tools. Nothing here holds a key.
 
-Nod has no built-in source list. Claude declares the sources it can read (for example
-Mail, Calendar, and your issue tracker), and Nod's Settings and matter chips show exactly
+Quest! has no built-in source list. Claude declares the sources it can read (for example
+Mail, Calendar, and your issue tracker), and Quest!'s Settings and matter chips show exactly
 those. Each source shows its status, item count and last sync. Mail and calendar get their
 own views; everything else (pull requests, tickets, builds, documents) appears as generic
 evidence items.
@@ -17,7 +17,7 @@ Nod ──signed webhook──▶ bridge (127.0.0.1) ──▶ claude -p + nod s
 launchd, every 30 min: claude -p "sync" ──▶ nod ingest sources / mail / calendar / items / matters
 ```
 
-**The easy way (Nod >= 0.7.0):** in Nod, press **Copy connection link** (onboarding or
+**The easy way (Nod >= 0.7.0):** in Quest!, press **Copy connection link** (onboarding or
 Settings > Agent) and paste it to Claude Code. Claude reads `docs/agent-setup.md`, runs the
 installer below, and pairs with `nod agent pair` using the bridge URL. The link is valid for
 15 minutes and works once.
@@ -27,8 +27,8 @@ installer below, and pairs with `nod agent pair` using the bridge URL. The link 
 1. Install **Nod 0.6.0 or later** and open it once.
 2. Install **Claude Code** and sign in: `claude`, then `/login`.
 3. Give Claude Code your sources: the MCP servers you use for mail, calendar and anything
-   else you want in Nod, such as an issue tracker or CI (`claude mcp add ...`), or enable
-   claude.ai connectors. Check with `claude mcp list`. Claude declares to Nod only the
+   else you want in Quest!, such as an issue tracker or CI (`claude mcp add ...`), or enable
+   claude.ai connectors. Check with `claude mcp list`. Claude declares to Quest! only the
    sources it can actually read.
 4. Note the tool names Claude may use: **read** tools (search mail, read a thread, list
    events) and **write** tools (send or reply to mail, mark as read, answer an invitation).
@@ -39,20 +39,20 @@ installer below, and pairs with `nod agent pair` using the bridge URL. The link 
      --read-tools  "mcp__mail__search_emails mcp__mail__get_thread mcp__calendar__list_events" \
      --write-tools "mcp__mail__send_email mcp__mail__modify_labels"
    ```
-   This copies the `nod` skill to `~/.claude/skills/nod/`, registers Nod's MCP server
+   This copies the `nod` skill to `~/.claude/skills/nod/`, registers Quest!'s MCP server
    (`claude mcp add --scope user nod -- nod mcp`), and starts two LaunchAgents: the bridge
    on `http://127.0.0.1:47110/nod`, and the periodic sync (default every 30 min,
    `--interval MIN`).
-6. In Nod, open onboarding or **Settings > Agent**. Agent name: `Claude`. URL:
-   `http://127.0.0.1:47110/nod`. Auth: **HMAC**, then **Generate HMAC secret**. Nod keeps
+6. In Quest!, open onboarding or **Settings > Agent**. Agent name: `Claude`. URL:
+   `http://127.0.0.1:47110/nod`. Auth: **HMAC**, then **Generate HMAC secret**. Quest! keeps
    the secret in the macOS Keychain, where the bridge reads it. Press **Done**.
 7. Press **Test connection**: it should show ok in a few milliseconds. The first time,
-   macOS asks whether `security` may read the Nod item: choose **Always Allow**.
-8. Wait for the first sync, or press **Sync now** in Nod. **Settings > Sources** then lists
+   macOS asks whether `security` may read the Quest! item: choose **Always Allow**.
+8. Wait for the first sync, or press **Sync now** in Quest! **Settings > Sources** then lists
    the sources Claude declared. Until the first sync it says your agent hasn't declared any
    sources yet. Watch
    `~/Library/Logs/nod-claude-sync.log`; it holds counts and timings, never content.
-9. Try it out: open a mail in Nod, choose **Fix**, and approve a proposal.
+9. Try it out: open a mail in Quest!, choose **Fix**, and approve a proposal.
 
 Uninstall: `integrations/claude/install.sh --uninstall`.
 
@@ -77,10 +77,10 @@ Uninstall: `integrations/claude/install.sh --uninstall`.
   writing it to `~/.nod/claude-bridge/queue/` (directory 700, files 600). A `request_id`
   it has seen in the last 7 days is acknowledged and not run again.
 - One worker runs one `claude -p` at a time: the sync job shares the lock. Before Claude
-  starts, Nod gets `status: running`. The run gets the skill
+  starts, Quest! gets `status: running`. The run gets the skill
   (`--append-system-prompt-file`), the request JSON on stdin, `--permission-mode dontAsk`
   and an explicit `--allowedTools` list. Claude answers with result JSON, which the bridge
-  pushes with `nod ingest agent -`. If anything fails, Nod gets `status: failed` with a
+  pushes with `nod ingest agent -`. If anything fails, Quest! gets `status: failed` with a
   short reason.
 - Request kinds that need no Claude run: `ping`, `dismiss` (marked done), and
   `step_done`/`step_undone` (remembered and handed to the next sync).
@@ -91,7 +91,7 @@ Uninstall: `integrations/claude/install.sh --uninstall`.
 
 | Run | Tools |
 |---|---|
-| every run | Nod: `mcp__nod__status`, `mcp__nod__sources_list`, `mcp__nod__ingest_{sources,items,mail,calendar,arc,matters}` (and the matching `nod ingest`/`nod status` shell commands), plus your **read** tools |
+| every run | Quest!: `mcp__nod__status`, `mcp__nod__sources_list`, `mcp__nod__ingest_{sources,items,mail,calendar,arc,matters}` (and the matching `nod ingest`/`nod status` shell commands), plus your **read** tools |
 | `approve`, `mark_read`, `mark_unread` only | additionally your **write** tools |
 
 Approve is the only thing that leads to externally visible actions. This holds because
@@ -101,17 +101,17 @@ is handling (and, for `approve`, the proposal being approved).
 
 ## Bridge or MCP server?
 
-Nod already ships an MCP server (`nod mcp`). We evaluated both paths:
+Quest! already ships an MCP server (`nod mcp`). We evaluated both paths:
 
 - **MCP only** (Claude Desktop or interactive `claude` with `nod mcp`): you can say
-  "sync Nod" and Claude pushes with typed tools. But MCP is pull-only. Nod cannot call
+  "sync my Quest!" and Claude pushes with typed tools. But MCP is pull-only. Quest! cannot call
   Claude, so Fix, Act, Do it, drafts and Approve stay unanswered until you open a chat
-  yourself. Fine for trying Nod out, not for daily use.
-- **Bridge + `claude -p`** (recommended): Nod's requests are answered within seconds,
+  yourself. Fine for trying Quest! out, not for daily use.
+- **Bridge + `claude -p`** (recommended): Quest!'s requests are answered within seconds,
   even when no Claude window is open, and every run gets a minimal tool list.
 
 **Recommendation: use both together, as `install.sh` sets up.** The bridge is the
-transport (webhook in, `nod ingest agent` out), and Nod's MCP server is the tool channel
+transport (webhook in, `nod ingest agent` out), and Quest!'s MCP server is the tool channel
 inside each run. The typed `mcp__nod__ingest_*` tools need no shell access, so the
 allowlist stays narrow.
 
@@ -123,7 +123,7 @@ allowlist stays narrow.
 | `NOD_BRIDGE_PATH` | `/nod` | |
 | `NOD_BRIDGE_AUTH` | `hmac` | or `header` |
 | `NOD_BRIDGE_HEADER_NAME` | `Authorization` | header mode |
-| `NOD_BRIDGE_KEYCHAIN_SERVICE` / `_ACCOUNT` | `dev.wachtelhund.nod` / `agent-webhook` | where Nod keeps the secret |
+| `NOD_BRIDGE_KEYCHAIN_SERVICE` / `_ACCOUNT` | `dev.wachtelhund.nod` / `agent-webhook` | where Quest! keeps the secret |
 | `NOD_BRIDGE_SECRET` | | the secret itself, instead of the Keychain (e.g. for tests) |
 | `NOD_BRIDGE_READ_TOOLS` / `NOD_BRIDGE_WRITE_TOOLS` | | your tools, see above |
 | `NOD_BRIDGE_MODEL` | Claude Code's default | `--model` |
@@ -137,8 +137,8 @@ run `install.sh` again, or set the variables before running it.
 ## Troubleshooting
 
 - **Test connection fails with 503**: the bridge cannot read the secret yet. Connect in
-  Nod first, then allow Keychain access when macOS asks.
-- **401**: the secret in Nod and the Keychain item differ, or the Mac clock is off by
+  Quest! first, then allow Keychain access when macOS asks.
+- **401**: the secret in Quest! and the Keychain item differ, or the Mac clock is off by
   more than 5 minutes.
 - **Requests end as failed with "claude run failed"**: run
   `claude -p "say ok" --output-format json` in Terminal. It may need `/login` again.

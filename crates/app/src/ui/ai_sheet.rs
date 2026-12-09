@@ -13,9 +13,10 @@ use super::widgets::{keys, mono, muted};
 use super::{App, Message, Sel};
 use crate::jobs::{AiEvent, AiRequest};
 use crate::theme::{self, color, overlay, radius, size, space};
+use crate::ui::widgets::text;
 use daily_ai::{ActionKind, ActionPlan, CancelToken};
 use daily_core::{ItemRef, MailItem, PrRole};
-use iced::widget::{Column, button, column, container, row, scrollable, text, text_editor};
+use iced::widget::{Column, button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Color, Element, Length, keyboard};
 
 pub const PROMPT_ID: &str = "ai-prompt";
@@ -363,7 +364,7 @@ pub fn connect_hint<'a>() -> Element<'a, Message> {
                 .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
                 .color(color::URGENT),
-            muted("Nod sends questions and fixes to your own agent over a signed webhook. Add ~/.nod/agent.json with your webhook_url; until then requests wait in the outbox.")
+            muted("Quest! sends questions and fixes to your own agent over a signed webhook. Add ~/.nod/agent.json with your webhook_url; until then requests wait in the outbox.")
                 .size(size::SMALL),
         ]
         .spacing(space::XS),
@@ -457,7 +458,7 @@ fn context_block(s: &Sheet) -> Element<'_, Message> {
             let [m, e, p, i] = s.counts;
             column![
                 small_caps("CONTEXT"),
-                text("Everything Nod has cached")
+                text("Everything Quest! has cached")
                     .size(size::BODY)
                     .font(theme::SANS_SEMIBOLD),
                 row![

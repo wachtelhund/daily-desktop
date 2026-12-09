@@ -8,6 +8,10 @@
 	<string>@NAME@</string>
 	<key>CFBundleName</key>
 	<string>@NAME@</string>
+	<!-- Finder and Launchpad show the localized CFBundleDisplayName
+	     (Resources/en.lproj/InfoPlist.strings) instead of the bundle's folder name. -->
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>CFBundleExecutable</key>
 	<string>@EXECUTABLE@</string>
 	<key>CFBundleIdentifier</key>

@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "nod", version = daily_updater::CURRENT_VERSION, about = "Nod: a nod is enough, then it gets done.")]
+#[command(name = "nod", version = daily_updater::CURRENT_VERSION, about = "nod: the command line of Quest! (a nod is enough, then it gets done).")]
 pub struct Cli {
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
@@ -1013,7 +1013,7 @@ fn render(kind: Kind, v: &Value) -> String {
     match kind {
         Kind::Status => {
             o.push_str(&format!(
-                "Nod v{} · app {} · setup {} · sources {} ready{}\n",
+                "Quest! v{} · app {} · setup {} · sources {} ready{}\n",
                 s(&v["version"]),
                 if v["app_running"] == true {
                     "running"

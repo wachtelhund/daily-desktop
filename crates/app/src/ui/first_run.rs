@@ -11,9 +11,10 @@ use super::Message;
 use super::sources::{Declared, Status};
 use super::widgets::{mono, muted};
 use crate::theme::{self, color, layout, size, space};
+use crate::ui::widgets::text;
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
 use daily_core::SourceState;
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{Space, button, column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
 pub type HandshakeResult = Result<daily_agentlink::Handshake, String>;
@@ -139,7 +140,7 @@ impl State {
             Message::AgentOpened(target, r) => {
                 self.note = Some(match r {
                     Ok(AgentOpened::Terminal) => Ok(
-                        "Terminal opened with Claude Code. Waiting for it to set Nod up.".into(),
+                        "Terminal opened with Claude Code. Waiting for it to set Quest! up.".into(),
                     ),
                     Ok(AgentOpened::Copied) => Ok(format!(
                         "Prompt copied for {}. Paste it there.",
@@ -194,7 +195,7 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
     let green = declared.iter().filter(|d| d.status == Status::Ok).count();
     let mut col = column![
         row![
-            text("Your agent is setting up Nod")
+            text("Your agent is setting up Quest!")
                 .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
                 .width(Length::Fill),

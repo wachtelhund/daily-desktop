@@ -6,7 +6,8 @@ pub mod mail_body;
 
 use crate::theme::{self, color, size};
 use crate::ui::Message;
-use iced::widget::{container, responsive, text};
+use crate::ui::widgets::text;
+use iced::widget::{container, responsive};
 use iced::{Color, Element, Font, Length};
 use std::borrow::Cow;
 

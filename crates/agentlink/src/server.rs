@@ -56,7 +56,9 @@ pub fn serve(path: &Path, handler: Arc<dyn ControlHandler>) -> Result<std::threa
     // is not enough: a listener fd briefly inherited by a forking child still accepts, so ask.
     if path.exists() {
         if request(path, &Request::Status, LIVENESS_TIMEOUT).is_ok() {
-            return Err(Error::Command("another Nod instance is running".into()));
+            return Err(Error::Command(
+                "another Quest! (nod) instance is running".into(),
+            ));
         }
         std::fs::remove_file(path)?;
     }

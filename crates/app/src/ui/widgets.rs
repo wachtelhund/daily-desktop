@@ -17,7 +17,19 @@
 
 use super::Message;
 use crate::theme::{self, color, layout, size, space};
-use iced::widget::{Column, Space, button, column, container, row, text};
+use iced::widget::{Column, Space, button, column, container, row};
+
+/// iced's `text` module (`text::Wrapping`, `text::Text` …), next to [`text`].
+pub mod text {
+    pub use iced::widget::text::*;
+}
+
+/// `iced::widget::text` in the look's body face: Classic Inter (the app's
+/// default font, so Classic is unchanged), Quest the body serif. Views
+/// import this one (`use crate::ui::widgets::text`), not iced's.
+pub fn text<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    iced::widget::text(s).font(theme::SANS)
+}
 use iced::{Alignment, Color, Element, Length};
 
 // --- Text ---------------------------------------------------------------------

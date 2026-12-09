@@ -172,7 +172,7 @@ pub enum Refused {
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let new = "ask the user to copy a new connection link in Nod";
+        let new = "ask the user to copy a new connection link in Quest!";
         match self {
             Refused::NoActiveCode => write!(f, "no pairing link is active: {new}"),
             Refused::Expired => write!(f, "the pairing link has expired: {new}"),
