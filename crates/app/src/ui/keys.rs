@@ -74,6 +74,12 @@ pub enum Action {
     Activate,
     /// Delete / Backspace on a sheet's focused row (Activity: dismiss it).
     Delete,
+    /// `z`: snooze the open matter (v0.10.0).
+    Snooze,
+    /// `⇧Z`: show the snoozed matters.
+    ShowSnoozed,
+    /// A digit on a sheet (the snooze menu's presets).
+    Digit(char),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,6 +108,7 @@ impl Shortcuts {
                 K::Enter if !p.captured && !p.command => Some(Action::Activate),
                 K::Delete if !p.captured => Some(Action::Delete),
                 K::Char('?') if !p.captured => Some(Action::Close),
+                K::Char(c @ '1'..='9') if !p.captured => Some(Action::Digit(c)),
                 _ => None,
             };
         }
@@ -139,6 +146,8 @@ impl Shortcuts {
             K::Char('?') => Some(Action::Help),
             K::Char('r') => Some(Action::Refresh),
             K::Char('a') => Some(Action::Ai),
+            K::Char('z') => Some(Action::Snooze),
+            K::Char('Z') => Some(Action::ShowSnoozed),
             _ => None,
         }
     }
@@ -163,6 +172,10 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("?", "Show keyboard shortcuts"),
             ("Esc", "Close"),
         ],
+    ),
+    (
+        "Ongoing",
+        &[("z", "Snooze the open matter"), ("⇧Z", "Show snoozed")],
     ),
     ("Evidence", &[("a", "Let AI fix it")]),
     (

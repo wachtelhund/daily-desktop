@@ -23,6 +23,10 @@ impl App {
     /// that request's card. Summary banners (empty id) and requests this
     /// window does not hold just focus Daily.
     fn open_request(&mut self, request_id: &str) -> Task<Message> {
+        // "Back from snooze" (v0.10.0): open that matter.
+        if let Some(mid) = request_id.strip_prefix(crate::notify::WAKE_PREFIX) {
+            return self.open_matter_id(mid);
+        }
         let Some(fi) = self
             .fixes
             .list

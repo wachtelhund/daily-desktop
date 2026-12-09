@@ -19,8 +19,10 @@ pub const INPUT_ID: &str = "palette-input";
 fn verb(t: Target) -> &'static str {
     match t {
         Target::Page(_) => "Go",
-        Target::Refresh | Target::Help | Target::Ai | Target::ReduceMotion => "Run",
-        Target::Matter(_) => "Open",
+        Target::Refresh | Target::Help | Target::Ai | Target::ReduceMotion | Target::Snooze(_) => {
+            "Run"
+        }
+        Target::Matter(_) | Target::ShowSnoozed => "Open",
     }
 }
 

@@ -87,6 +87,10 @@ pub enum Target {
     ReduceMotion,
     /// A matter (index into `snap.matters`): opens it on Ongoing.
     Matter(u32),
+    /// "Snooze <matter>": its snooze menu (v0.10.0).
+    Snooze(u32),
+    /// "Show snoozed": Ongoing with the Snoozed section open.
+    ShowSnoozed,
 }
 
 pub struct Entry {
@@ -175,6 +179,20 @@ impl Derived {
                 "",
             ));
         }
+        // "Snooze <matter>" for every open one (v0.10.0): found by search,
+        // not listed on the empty palette.
+        for (i, m) in snap.matters.iter().enumerate() {
+            if !m.visible_at(now_utc) || m.state == daily_core::matters::MatterState::Done {
+                continue;
+            }
+            palette.push(Entry::new(
+                Target::Snooze(i as u32),
+                Group::Actions,
+                format!("Snooze {}", crate::ui::pages::dec(&m.title)),
+                "hide it until later; it comes back by itself".to_owned(),
+                "z",
+            ));
+        }
         for p in Page::NAV {
             palette.push(Entry::new(
                 Target::Page(p),
@@ -212,6 +230,13 @@ impl Derived {
             "instant transitions, simple fades".to_owned(),
             "",
         ));
+        palette.push(Entry::new(
+            Target::ShowSnoozed,
+            Group::Actions,
+            "Show snoozed".to_owned(),
+            "matters you put away until later".to_owned(),
+            "⇧Z",
+        ));
         Self {
             mail,
             palette,
@@ -231,6 +256,9 @@ impl Derived {
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| {
+                    if matches!(e.target, Target::Snooze(_)) {
+                        return false;
+                    }
                     let n = per_group.entry(e.group).or_default();
                     *n += 1;
                     let cap = if e.group == Group::Matters { 5 } else { 3 };
@@ -319,6 +347,8 @@ mod tests {
                 | Target::Help
                 | Target::Ai
                 | Target::ReduceMotion
+                | Target::Snooze(_)
+                | Target::ShowSnoozed
         )));
         assert!(d.search("raw sources").is_empty());
         assert!(d.search("zzzz").is_empty());
