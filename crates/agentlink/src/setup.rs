@@ -468,6 +468,65 @@ Seeding / bulk: `nod ingest memory --json <file|->`, merge per matter_id:
 Same upsert/dedupe rules as `memory_add`; `remove` = ids to delete. Memory may exist for a matter not (yet) pushed.
 `nod ingest memory` prints counts only; `nod memory show <matter_id>` prints counts (with `--json`, the entries).
 
+### Agent-defined actions (Nod >= 0.5.3)
+
+Nod no longer knows action types. The connected agent defines every action; Nod renders it generically and on Approve
+hands it back unchanged. `kind` is a free string chosen by the agent (e.g. `mail.reply`, `arc.note`, `agents.start`);
+Nod only shows it as a small muted tag and never branches on it.
+
+Action object (in `proposal.actions[]` of a result, and in `actions[]` of a matter in `nod ingest matters`):
+
+```text
+{{"id":"a1",
+ "label":"Reply to Sam with the meter number",
+ "kind":"mail.reply",
+ "description":"Replies in the thread \"Meter change\" to sam@example.invalid: ...exactly what will happen...",
+ "params":{{"thread_id":"18c...","to":["sam@example.invalid"],"subject":"Re: Meter change"}},
+ "fields":[{{"name":"body","label":"Message","type":"textarea","value":"Hi Sam, ...","required":true}}],
+ "confirm_text":"Approve & send",
+ "danger":false,
+ "status":"proposed","link":null,"error":null,"error_code":null}}
+```
+
+- Required: `id` (unique within its proposal or matter), `label` (<= 120), `kind` (<= 64, `[a-z0-9._-]`).
+- Optional: `description` (<= 2000, plain text, shown in full before Approve), `params` (any JSON object, <= 32 KB, opaque
+  to Nod, returned byte-identical), `fields` (editable inputs, max 5: `name`, `label`, `type` `text|textarea`, `value`,
+  `required?`), `confirm_text` (button label, default "Approve"), `danger` (bool, default false: confirm button in the
+  warning tone and a second "Confirm" click), `status` proposed|approved|running|sending|sent|done|failed|dismissed,
+  `link` (https), `error`, `error_code`.
+- Status updates: push again with the same request_id + action `id` (or for matter actions the same matter id + action
+  `id`); only `status`/`link`/`error`/`error_code` need to be sent.
+- A bad action is skipped with a warning; the rest of the result (or matter) is kept. Unknown keys are ignored. A
+  matter push without `actions` keeps the matter's actions; with it, the listed ones are upserted by `id` (at most 10).
+
+Approve request (webhook, same bridge/signature):
+
+```text
+{{"schema":"v1","request_id":"<new uuid>","kind":"approve","title":"Approved: Reply to Sam with the meter number",
+ "approve":{{
+   "action_id":"a1",
+   "kind":"mail.reply",
+   "params":{{"thread_id":"18c...","to":["sam@example.invalid"],"subject":"Re: Meter change"}},
+   "inputs":{{"body":"Hi Sam, ... (as edited by the user)"}},
+   "matter_id":"m-example-depot",
+   "request_id":"<the fix/act/do_it request that proposed it, or null for a matter action>",
+   "action":{{ "...": "the full stored action object" }}}}}}
+```
+
+- `params` exactly as the agent sent it; `inputs` = final field values by `name` (`{{}}` when no fields); `matter_id` null
+  when the action is not tied to a matter. Execute from `kind` + `params` + `inputs`; Nod does nothing itself.
+- Dismiss: `{{"kind":"dismiss","dismiss":{{"action_id":"a1","request_id":...,"matter_id":...}}}}`.
+- Answer as before: result for the approve request_id and per-action status on the original (approved -> running ->
+  sent/done/failed with `link`). Nod ticks the matter step on done/sent as before.
+
+Backward compatibility: legacy actions (`action_id`, `type`, `title`, `preview`, `exec`, `editable_text`, `subject`,
+`to`, `cc`, `target`) are still accepted and normalized on ingest: id=action_id, kind=type, label=title,
+description=preview (+ to/cc/subject/target lines), params=exec, fields=[subject?, body=editable_text], confirm_text
+"Approve & send" for send_mail/reply_mail/forward_mail. Their approve request carries BOTH the new fields and the legacy
+`edited_text` + `action`. Stored proposals from older versions keep working. Do not mix legacy and new keys in one action.
+New routines should only emit the new shape. Dedupe of already-sent replies is the agent's job for new actions (Nod's
+"Already replied" guard stays only for legacy mail types).
+
 ## Arc (optional)
 
 Only if the user works with Arc. Nod shows Arc projects and sites read-only;
@@ -892,6 +951,9 @@ mod tests {
             "### Act chat thread (Nod >= 0.5.2)",
             "\"matter_id\":\"m-example-depot\"",
             "### Matter memory (Nod >= 0.5.2)",
+            "### Agent-defined actions (Nod >= 0.5.3)",
+            "\"inputs\":{\"body\"",
+            "Do not mix legacy and new keys in one action.",
             "\"memory_remove\":[\"d-...\",\"f-...\"]",
             "nod ingest memory --json",
             "~/.nod/memory.sqlite",

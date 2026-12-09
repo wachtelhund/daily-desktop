@@ -114,7 +114,8 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / sent /
 /// failed, 2 = running / sending / proposed.
 pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
-    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use super::fix::{Action, ActionStatus as S, Update};
+    use daily_core::ProposalActionType as T;
     use daily_core::Recipient;
     let ext = |s: &str| {
         if long {
@@ -137,7 +138,7 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     let mut a = vec![
         Action {
             action_id: "a1".into(),
-            kind: T::StartAgents,
+            legacy_type: Some(T::StartAgents),
             title: ext("Start an agent to fix the failing staging check"),
             preview: ext(
                 "Starts one coding agent on the PR branch. It reruns the migration test, fixes the timeout and pushes a commit",
@@ -154,10 +155,11 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         },
         Action {
             action_id: "a2".into(),
-            kind: T::ReplyMail,
+            legacy_type: Some(T::ReplyMail),
             title: ext("Tell Maya the review lands after the fix"),
             preview: "Replies in the thread \"Postgres bump\" with the text below.".into(),
             editable_text: Some(ext(
@@ -180,10 +182,11 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         },
         Action {
             action_id: "a3".into(),
-            kind: T::ArcNote,
+            legacy_type: Some(T::ArcNote),
             title: ext("Note the delay on the Northwind pilot"),
             preview: ext("Adds a note to the Arc project: database upgrade slips one day"),
             editable_text: None,
@@ -199,6 +202,7 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         },
     ];
     if stage == 0 && !long {
@@ -398,6 +402,7 @@ pub fn matter() -> daily_core::matters::Matter {
         updated_at: chrono::Utc::now(),
         sources: vec![],
         tags: vec![],
+        actions: vec![],
     }
 }
 
@@ -412,7 +417,9 @@ pub fn replied_app() -> App {
     let rid = a.fixes.list[0].request_id.clone();
     let mut u = fix_update(&rid, false, 0);
     for x in &mut u.actions {
-        if x.kind.replies() {
+        if x.legacy_type
+            .is_some_and(daily_core::ProposalActionType::replies)
+        {
             x.reply_guard = Some(daily_core::ReplyGuard::RepliedByYou);
         }
     }

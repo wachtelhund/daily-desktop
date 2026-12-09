@@ -255,16 +255,29 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approve {
-    /// The `fix` request the proposal answered.
-    pub request_id: String,
     pub action_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edited_text: Option<String>,
-    /// The full action object exactly as the agent proposed it (incl. `exec`, minus
-    /// status/link/error), so this agent run can execute it without seeing the proposal.
-    /// `null` when Nod does not have it.
+    /// The action's `kind`, as the agent defined it (legacy: its `type`).
+    #[serde(default)]
+    pub kind: String,
+    /// The action's `params`, exactly as the agent sent them (`null` if it sent none).
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+    /// Final field values by `name` (`{}` when the action has no fields).
+    #[serde(default)]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+    /// The matter the action belongs to (`null` when none).
+    #[serde(default)]
+    pub matter_id: Option<String>,
+    /// The fix/act/do_it request that proposed it; `null` for a matter action.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// The full stored action object (as the agent sent it), so this agent run can execute it
+    /// without seeing the proposal. `null` when Nod does not have it.
     #[serde(default)]
     pub action: Option<serde_json::Value>,
+    /// Legacy actions only: the edited body (also in `inputs.body`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_text: Option<String>,
 }
 
 /// Largest `approve.action` (the agent's own action object, incl. `exec`).
@@ -274,9 +287,13 @@ pub const MAX_APPROVE_ACTION: usize = 128 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dismiss {
-    pub request_id: String,
+    /// One action; absent = the whole proposal (`request_id` needed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub matter_id: Option<String>,
 }
 
 /// The JSON body POSTed to the webhook.
@@ -514,8 +531,21 @@ impl RequestBody {
                 let Some(a) = &self.approve else {
                     return bad("approve is required");
                 };
-                if a.request_id.is_empty() || a.action_id.is_empty() {
-                    return bad("approve needs request_id and action_id");
+                if a.action_id.is_empty() {
+                    return bad("approve needs action_id");
+                }
+                if a.request_id.as_deref().is_none_or(str::is_empty)
+                    && a.matter_id.as_deref().is_none_or(str::is_empty)
+                {
+                    return bad(
+                        "approve needs request_id (a proposal) or matter_id (a matter action)",
+                    );
+                }
+                if a.inputs.values().any(|v| !v.is_string()) {
+                    return bad("approve.inputs values are strings");
+                }
+                if a.params.as_ref().is_some_and(|p| !p.is_object()) {
+                    return bad("approve.params must be the action's params object");
                 }
                 if a.edited_text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
                     return bad("edited_text too long");
@@ -532,12 +562,13 @@ impl RequestBody {
                 }
             }
             AgentKind::Dismiss => {
-                if self
-                    .dismiss
-                    .as_ref()
-                    .is_none_or(|d| d.request_id.is_empty())
-                {
-                    return bad("dismiss needs request_id");
+                let Some(d) = &self.dismiss else {
+                    return bad("dismiss is required");
+                };
+                let req = d.request_id.as_deref().is_some_and(|r| !r.is_empty());
+                let matter = d.matter_id.as_deref().is_some_and(|m| !m.is_empty());
+                if !req && !(matter && d.action_id.is_some()) {
+                    return bad("dismiss needs request_id, or matter_id and action_id");
                 }
                 if marks || draft || approve || self.item.is_some() || self.prompt.is_some() {
                     return bad("only dismiss");
@@ -701,10 +732,14 @@ mod tests {
 
         let mut a = RequestBody::new(id(), AgentKind::Approve);
         a.approve = Some(Approve {
-            request_id: "fix-1".into(),
             action_id: "a1".into(),
-            edited_text: Some("Hi".into()),
+            kind: "reply_mail".into(),
+            params: None,
+            inputs: Default::default(),
+            matter_id: None,
+            request_id: Some("fix-1".into()),
             action: None,
+            edited_text: Some("Hi".into()),
         });
         a.validate().unwrap();
         // Without a stored action the body still says so explicitly.
@@ -713,8 +748,9 @@ mod tests {
         assert!(v["approve"].as_object().unwrap().contains_key("action"));
         let mut d = RequestBody::new(id(), AgentKind::Dismiss);
         d.dismiss = Some(Dismiss {
-            request_id: "fix-1".into(),
             action_id: None,
+            request_id: Some("fix-1".into()),
+            matter_id: None,
         });
         d.validate().unwrap();
         let mut r = RequestBody::new(id(), AgentKind::DraftReply);
