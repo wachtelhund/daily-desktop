@@ -59,25 +59,17 @@ pub fn open(app: &App) -> Option<(usize, Ref)> {
     let (mid, si) = app.evidence.as_ref()?;
     let mi = app.snap.matters.iter().position(|m| m.id == *mid)?;
     let m = &app.snap.matters[mi];
-    let r = sources::refs_of(app, &m.id, &m.sources)
-        .into_iter()
-        .nth(*si)?;
+    let r = sources::refs_of(&m.sources).into_iter().nth(*si)?;
     Some((mi, r))
 }
 
-/// The open ref's label, borrowed from where it is stored.
+/// The open ref's label, borrowed from the matter.
 fn ref_label(app: &App, mi: usize) -> &str {
-    let m = &app.snap.matters[mi];
     let si = app.evidence.as_ref().map_or(0, |e| e.1);
-    match m.sources.get(si) {
-        Some(s) => s.label.as_str(),
-        None => app
-            .extra_refs
-            .iter()
-            .filter(|(id, _)| *id == m.id)
-            .nth(si - m.sources.len())
-            .map_or("", |(_, r)| r.label.as_str()),
-    }
+    app.snap.matters[mi]
+        .sources
+        .get(si)
+        .map_or("", |s| s.label.as_str())
 }
 
 pub fn header(app: &App) -> Option<Header<'_>> {
@@ -208,7 +200,7 @@ fn generic<'a>(it: &sources::Item) -> Element<'a, Message> {
         let rows: Vec<(String, String)> = it
             .fields
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|f| (f.key.clone(), f.value.clone()))
             .collect();
         c = c.push(table(rows));
     }
@@ -404,8 +396,8 @@ mod tests {
     #[test]
     fn refs_resolve_by_declared_kind() {
         let mut app = crate::ui::snap::demo_app(crate::ui::demo::snapshot());
-        app.declared = Some(fixtures::sources());
-        app.items = fixtures::items();
+        app.snap.declared = fixtures::sources();
+        app.snap.evidence = fixtures::items();
         // Kind mail / calendar: the special views.
         assert_eq!(
             resolve(&app, &r("mail", "demo-mail-2")),
@@ -424,7 +416,7 @@ mod tests {
         ));
         assert_eq!(resolve(&app, &r("tracker", "nope")), None);
         // Mail is only special when a source of kind mail is declared.
-        app.declared = Some(vec![]);
+        app.snap.declared.clear();
         assert_eq!(resolve(&app, &r("mail", "demo-mail-2")), None);
     }
 }

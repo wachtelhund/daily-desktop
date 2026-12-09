@@ -4,167 +4,24 @@
 //! (`nod ingest sources`), and evidence is a generic item (`nod ingest items`)
 //! unless the source's kind is `mail` or `calendar`.
 //!
-//! The JSON types below match the ingest schema (docs, "Agent-declared
-//! sources"). Until the store carries the registry, [`declared`] falls back to
-//! the sources this install already has (the legacy statuses), which is also
-//! what an existing install shows before its agent declares anything.
+//! The registry lives in the store (`daily_core::sources`): the snapshot
+//! carries the declared list (before the agent declares, the store derives it
+//! from this install's enabled local sources) and the generic items the loaded
+//! matters cite.
 
 use super::App;
 use chrono::{DateTime, Utc};
-use daily_core::matters::{MatterSource, MatterSourceType as T};
-use daily_core::{SourceKind, SourceState, SourceStatus};
-use serde::Deserialize;
+use daily_core::matters::MatterSource;
+pub use daily_core::sources::{
+    DeclStatus as Status, DeclaredSource as Declared, EvidenceField, EvidenceItem as Item,
+    SourceIcon as Icon,
+};
 
-/// Health of a declared source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Ok,
-    Error,
-    Stale,
-}
-
-impl Status {
-    pub fn label(self) -> &'static str {
-        match self {
-            Status::Ok => "ok",
-            Status::Error => "error",
-            Status::Stale => "stale",
-        }
-    }
-}
-
-/// The fixed icon set (unknown names fall back to [`Icon::Dot`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Icon {
-    Mail,
-    Calendar,
-    Code,
-    Ticket,
-    Folder,
-    Doc,
-    Chat,
-    People,
-    Bolt,
-    Dot,
-}
-
-impl Icon {
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "mail" => Icon::Mail,
-            "calendar" => Icon::Calendar,
-            "code" => Icon::Code,
-            "ticket" => Icon::Ticket,
-            "folder" => Icon::Folder,
-            "doc" => Icon::Doc,
-            "chat" => Icon::Chat,
-            "people" => Icon::People,
-            "bolt" => Icon::Bolt,
-            _ => Icon::Dot,
-        }
-    }
-}
-
-fn icon_de<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Icon, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.map_or(Icon::Dot, |s| Icon::parse(&s)))
-}
-
-fn dot() -> Icon {
-    Icon::Dot
-}
-
-/// One declared source (`sources[]` in `nod ingest sources`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Declared {
-    pub id: String,
-    pub label: String,
-    pub kind: String,
-    #[serde(default = "dot", deserialize_with = "icon_de")]
-    pub icon: Icon,
-    pub status: Status,
-    #[serde(default)]
-    pub item_count: u32,
-    #[serde(default)]
-    pub synced_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub url: Option<String>,
-}
-
-impl Declared {
-    /// Nod's special evidence views exist only for these kinds.
-    pub fn is_mail(&self) -> bool {
-        self.kind == "mail"
-    }
-    pub fn is_calendar(&self) -> bool {
-        self.kind == "calendar"
-    }
-}
-
-/// `nod ingest sources --json` document.
-// Parsed by the store wiring when the registry lands (dd-mail); today by
-// the fixtures and tests only.
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, Deserialize)]
-pub struct SourcesDoc {
-    pub schema: String,
-    #[serde(default)]
-    pub mode: Option<String>,
-    pub sources: Vec<Declared>,
-    #[serde(default)]
-    pub deleted: Vec<String>,
-}
-
-/// One evidence item (`items[]` in `nod ingest items`); `source_id` comes
-/// from the document.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Item {
-    #[serde(default)]
-    pub source_id: String,
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub subtitle: Option<String>,
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
-    pub timestamp: Option<DateTime<Utc>>,
-    /// Flat string map, shown as a table in key order.
-    #[serde(default)]
-    pub fields: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    pub body: Option<String>,
-}
-
-/// `nod ingest items --json` document.
-// Parsed by the store wiring when the registry lands (dd-mail); today by
-// the fixtures and tests only.
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Debug, Clone, Deserialize)]
-pub struct ItemsDoc {
-    pub schema: String,
-    pub source_id: String,
-    #[serde(default)]
-    pub mode: Option<String>,
-    pub items: Vec<Item>,
-    #[serde(default)]
-    pub deleted: Vec<String>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl ItemsDoc {
-    /// The items with their `source_id` filled in.
-    pub fn into_items(self) -> Vec<Item> {
-        let sid = self.source_id;
-        self.items
-            .into_iter()
-            .map(|mut i| {
-                i.source_id = sid.clone();
-                i
-            })
-            .collect()
+pub fn status_label(s: Status) -> &'static str {
+    match s {
+        Status::Ok => "ok",
+        Status::Error => "error",
+        Status::Stale => "stale",
     }
 }
 
@@ -178,92 +35,42 @@ pub struct Ref {
     pub url: Option<String>,
 }
 
-/// Legacy `{type, ref, label, url}` refs map to source ids
-/// mail / calendar / github / arc; anything else is url-only.
+/// A stored ref as a chip: new-form refs carry their `source_id`, legacy
+/// `{type, ref}` refs map to mail / calendar / github / arc
+/// (`daily_core::sources::legacy_source_id`); anything else is url-only.
 pub fn ref_of(s: &MatterSource) -> Ref {
-    let source_id = match s.kind {
-        T::Mail | T::Thread => "mail",
-        T::Event => "calendar",
-        T::Pr | T::Issue => "github",
-        T::Arc => "arc",
-        T::Discord | T::Doc | T::Other => "",
-    };
     Ref {
-        source_id: source_id.to_owned(),
+        source_id: s.source_id().unwrap_or_default().to_owned(),
         id: s.reference.clone(),
         label: s.label.clone(),
         url: s.url.clone(),
     }
 }
 
-/// What an install already has, as declarations (before the agent declares
-/// its own): enabled legacy sources only.
-pub fn from_legacy(sources: &[SourceStatus]) -> Vec<Declared> {
-    sources
-        .iter()
-        .filter(|s| s.enabled && s.state != SourceState::Off)
-        .map(|s| {
-            let (id, label, kind, icon) = match s.kind {
-                SourceKind::Mail => ("mail", "Mail", "mail", Icon::Mail),
-                SourceKind::Calendar => ("calendar", "Calendar", "calendar", Icon::Calendar),
-                SourceKind::Github => ("github", "GitHub", "github", Icon::Code),
-                SourceKind::Ai => ("ai", "Local AI", "ai", Icon::Bolt),
-                SourceKind::Arc => ("arc", "Arc", "projects", Icon::Folder),
-            };
-            let (status, error) = match &s.state {
-                SourceState::Ok | SourceState::Syncing | SourceState::Off => (Status::Ok, None),
-                st => (Status::Error, Some(st.describe())),
-            };
-            Declared {
-                id: id.into(),
-                label: label.into(),
-                kind: kind.into(),
-                icon,
-                status,
-                item_count: s.item_count,
-                synced_at: s.last_sync,
-                error,
-                url: None,
-            }
-        })
-        .collect()
+/// The sources Nod shows, in the agent's order.
+pub fn declared(app: &App) -> &[Declared] {
+    &app.snap.declared
 }
 
-/// The sources Nod shows: the agent's declaration, else what this install has.
-pub fn declared(app: &App) -> Vec<Declared> {
-    match &app.declared {
-        Some(d) => d.clone(),
-        None => from_legacy(&app.snap.sources),
-    }
-}
-
-/// A matter's evidence refs, in chip order: its stored sources (legacy refs
-/// mapped to source ids) plus any refs attached in the new `{source_id, id}`
-/// form (stub until the store carries them).
-pub fn refs_of(app: &App, matter_id: &str, sources: &[MatterSource]) -> Vec<Ref> {
-    let mut v: Vec<Ref> = sources.iter().map(ref_of).collect();
-    v.extend(
-        app.extra_refs
-            .iter()
-            .filter(|(m, _)| m == matter_id)
-            .map(|(_, r)| r.clone()),
-    );
-    v
+/// A matter's evidence refs, in chip order.
+pub fn refs_of(sources: &[MatterSource]) -> Vec<Ref> {
+    sources.iter().map(ref_of).collect()
 }
 
 /// The declared source a ref points at.
-pub fn source_of(app: &App, r: &Ref) -> Option<Declared> {
+pub fn source_of<'a>(app: &'a App, r: &Ref) -> Option<&'a Declared> {
     if r.source_id.is_empty() {
         return None;
     }
-    declared(app).into_iter().find(|d| d.id == r.source_id)
+    app.snap.declared_source(&r.source_id)
 }
 
 /// A generic evidence item for `r`: an ingested item, else (legacy) a local
 /// PR / issue / project record shown generically.
 pub fn item(app: &App, r: &Ref) -> Option<Item> {
     if let Some(i) = app
-        .items
+        .snap
+        .evidence
         .iter()
         .find(|i| i.source_id == r.source_id && i.id == r.id)
     {
@@ -276,10 +83,13 @@ fn legacy_item(app: &App, r: &Ref) -> Option<Item> {
     let s = &app.snap;
     let url = r.url.as_deref();
     let when = |t: DateTime<Utc>| Some(t);
-    let mut fields = std::collections::BTreeMap::new();
+    let mut fields = Vec::new();
     let mut put = |k: &str, v: &str| {
         if !v.trim().is_empty() {
-            fields.insert(k.to_owned(), v.to_owned());
+            fields.push(EvidenceField {
+                key: k.to_owned(),
+                value: v.to_owned(),
+            });
         }
     };
     let id = r.id.as_str();
@@ -349,70 +159,48 @@ fn legacy_item(app: &App, r: &Ref) -> Option<Item> {
 }
 
 /// Fabricated example declarations and items (demo, snapshots, tests):
-/// neutral names only.
+/// neutral names only, parsed by the real ingest validation.
 #[cfg(test)]
 pub mod fixtures {
     use super::*;
+    use daily_agentlink::ingest::sources::{parse_items, parse_sources};
+
+    fn json(s: &str) -> serde_json::Value {
+        serde_json::from_str(s).expect("fixture json")
+    }
 
     pub fn sources() -> Vec<Declared> {
-        let d: SourcesDoc = serde_json::from_str(include_str!("../../fixtures/sources.json"))
-            .expect("fixtures/sources.json");
-        d.sources
+        let mut v = parse_sources(&json(include_str!("../../fixtures/sources.json")))
+            .expect("fixtures/sources.json")
+            .sources;
+        for (i, d) in v.iter_mut().enumerate() {
+            d.order = i as u32;
+        }
+        v
     }
 
     pub fn items() -> Vec<Item> {
-        let d: ItemsDoc = serde_json::from_str(include_str!("../../fixtures/items.json"))
-            .expect("fixtures/items.json");
-        d.into_items()
+        parse_items(&json(include_str!("../../fixtures/items.json")))
+            .expect("fixtures/items.json")
+            .items
+    }
+
+    /// A new-form ref to the fixture tracker item.
+    pub fn tracker_ref() -> MatterSource {
+        MatterSource {
+            kind: daily_core::sources::ref_type_for("tracker", Some("tickets")),
+            reference: "T-123".into(),
+            label: "T-123 Meter rounding".into(),
+            url: None,
+            source_id: Some("tracker".into()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn readme_examples_parse() {
-        let s: SourcesDoc = serde_json::from_str(
-            r#"{"schema":"v1","source":"agent","mode":"replace","sources":[
-              {"id":"mail","label":"Mail","kind":"mail","icon":"mail","status":"ok","item_count":72,
-               "synced_at":"2026-12-09T08:00:00Z"},
-              {"id":"tracker","label":"Tracker","kind":"tickets","icon":"sparkles","status":"error",
-               "item_count":0,"synced_at":"2026-12-09T07:00:00Z","error":"Token expired",
-               "url":"https://tracker.example.invalid/org"}
-             ],"deleted":[]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            (s.schema.as_str(), s.mode.as_deref()),
-            ("v1", Some("replace"))
-        );
-        assert!(s.deleted.is_empty());
-        assert_eq!(s.sources.len(), 2);
-        assert!(s.sources[0].is_mail());
-        assert_eq!(
-            s.sources[1].icon,
-            Icon::Dot,
-            "unknown icon falls back to dot"
-        );
-        assert_eq!(s.sources[1].status, Status::Error);
-        let i: ItemsDoc = serde_json::from_str(
-            r#"{"schema":"v1","source_id":"tracker","mode":"merge","items":[
-              {"id":"T-123","title":"Fix meter rounding","subtitle":"Board · Active",
-               "url":"https://tracker.example.invalid/t/123","timestamp":"2026-12-09T07:40:00Z",
-               "fields":{"State":"Active","Author":"Example Person"},"body":"plain text"}
-             ],"deleted":[]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            (i.schema.as_str(), i.mode.as_deref()),
-            ("v1", Some("merge"))
-        );
-        assert!(i.deleted.is_empty());
-        let items = i.into_items();
-        assert_eq!(items[0].source_id, "tracker");
-        assert_eq!(items[0].fields.len(), 2);
-    }
+    use daily_core::matters::MatterSourceType as T;
 
     #[test]
     fn fixtures_parse_and_stay_neutral() {
@@ -422,7 +210,9 @@ mod tests {
             s.iter()
                 .any(|d| d.status == Status::Error && d.error.is_some())
         );
-        assert!(!fixtures::items().is_empty());
+        let items = fixtures::items();
+        assert_eq!(items[0].source_id, "tracker");
+        assert_eq!(items[0].fields.len(), 4);
         let raw = [
             include_str!("../../fixtures/sources.json"),
             include_str!("../../fixtures/items.json"),
@@ -436,13 +226,14 @@ mod tests {
     }
 
     #[test]
-    fn legacy_refs_map_to_source_ids() {
+    fn refs_map_to_source_ids() {
         let r = |kind| {
             ref_of(&MatterSource {
                 kind,
                 reference: "x".into(),
                 label: "l".into(),
                 url: None,
+                source_id: None,
             })
             .source_id
         };
@@ -451,18 +242,6 @@ mod tests {
         assert_eq!(r(T::Issue), "github");
         assert_eq!(r(T::Arc), "arc");
         assert_eq!(r(T::Other), "");
-    }
-
-    #[test]
-    fn legacy_statuses_show_only_enabled_sources() {
-        let mut v = vec![
-            SourceStatus::off(SourceKind::Mail),
-            SourceStatus::off(SourceKind::Arc),
-        ];
-        v[0].enabled = true;
-        v[0].state = SourceState::Ok;
-        let d = from_legacy(&v);
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].id, "mail");
+        assert_eq!(ref_of(&fixtures::tracker_ref()).source_id, "tracker");
     }
 }

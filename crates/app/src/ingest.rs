@@ -16,6 +16,10 @@ use daily_store::{Collection, Store};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+pub mod sources;
+
+pub use sources::{declared_event, ingest_items, ingest_sources, sources_json};
+
 /// Warnings returned to the agent (the rest are counted).
 const MAX_WARNINGS: usize = 10;
 
@@ -247,6 +251,8 @@ pub fn apply_mail(
             new,
         });
     }
+    // Adapters declare their source on first use (see `daily_store` registry).
+    events.push(declared_event(store)?);
     events.push(SyncEvent::SourceStatus(status));
     if fresh_mail {
         // A reply the user just sent (or a newer message) blocks proposed replies on that thread.
@@ -333,6 +339,8 @@ pub fn apply_events(
             new,
         });
     }
+    // Adapters declare their source on first use (see `daily_store` registry).
+    events.push(declared_event(store)?);
     events.push(SyncEvent::SourceStatus(status));
     Ok((o, events))
 }
@@ -401,6 +409,8 @@ pub fn apply_arc(
             new,
         });
     }
+    // Adapters declare their source on first use (see `daily_store` registry).
+    events.push(declared_event(store)?);
     events.push(SyncEvent::SourceStatus(status));
     Ok((o, events))
 }
@@ -423,6 +433,15 @@ pub fn apply_matters(
     mut b: MattersBatch,
     now: DateTime<Utc>,
 ) -> Result<(Value, Vec<SyncEvent>)> {
+    // A `{source_id, id}` ref without a label shows its evidence item's title.
+    for src in b.items.iter_mut().flat_map(|m| m.sources.iter_mut()) {
+        if let Some(sid) = src.source_id.as_deref()
+            && src.label == src.reference
+            && let Some(e) = store.evidence(sid, &src.reference)?
+        {
+            src.label = e.title.chars().take(ingest::MAX_MATTER_TITLE).collect();
+        }
+    }
     let existing: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
     let new: Vec<String> = b
@@ -445,6 +464,23 @@ pub fn apply_matters(
             .collect(),
     };
     removed.sort();
+    // Matter actions: upserted by id over the stored ones (absent `actions` = keep them).
+    let ids: Vec<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
+    let mut stored: std::collections::HashMap<String, Vec<daily_core::ProposalAction>> = store
+        .get_many::<daily_core::matters::Matter>(&ids)?
+        .into_iter()
+        .map(|m| (m.id, m.actions))
+        .collect();
+    for m in &mut b.items {
+        m.actions = stored.remove(&m.id).unwrap_or_default();
+        for x in b.actions.remove(&m.id).unwrap_or_default() {
+            let id = x.action_id.clone();
+            if let Err(w) = ingest::upsert_action(&mut m.actions, x, ingest::MAX_MATTER_ACTIONS) {
+                b.warnings
+                    .push(format!("{}: action {id:?}: {w}; ignored", m.id));
+            }
+        }
+    }
     match b.mode {
         Mode::Replace => store.replace(&b.items)?,
         Mode::Merge => {
@@ -557,7 +593,7 @@ pub fn apply_agent(
         let step_id = u.step_id.clone();
         let mut u = u;
         let mem = u.memory.take();
-        for w in std::mem::take(&mut u.memory_warnings) {
+        for w in std::mem::take(&mut u.item_warnings) {
             let m = format!("{id}: {w}");
             rejected.push(warn(m.clone()));
             warnings.push(m);
@@ -584,6 +620,14 @@ pub fn apply_agent(
         }
         crate::agent::apply_reply_guards(store, &crate::providers::mail_me(store), &mut r);
         store.put_agent_result(&id, &serde_json::to_string(&r)?, now.timestamp())?;
+        // A request that needed the user and is now finished: its row is "Answered later".
+        if before
+            .as_ref()
+            .is_some_and(|b| b.status == daily_core::ResultStatus::NeedsYou)
+            && r.status.is_final()
+        {
+            crate::agent::note_answered(store, &id, now)?;
+        }
         // Memory: the result's matter, else the request's (an approve's: its proposal's).
         if let Some(c) = mem.filter(|c| !c.is_empty()) {
             let matter = r
@@ -627,8 +671,8 @@ pub fn apply_agent(
                     .ok()
                     .and_then(|b| {
                         b.approve
-                            .map(|a| a.request_id)
-                            .or(b.dismiss.map(|d| d.request_id))
+                            .and_then(|a| a.request_id)
+                            .or(b.dismiss.and_then(|d| d.request_id))
                     })
                     .and_then(|oid| {
                         store
@@ -637,19 +681,24 @@ pub fn apply_agent(
                             .flatten()
                             .and_then(|j| serde_json::from_str::<AgentResult>(&j).ok())
                     });
-            if let Some(o) = crate::agent::propagate(store, &sent, &r)? {
-                if matter.is_none() && crate::agent::newly_done(orig_before.as_ref(), &o) {
-                    matter = crate::agent::advance_matter(
-                        store,
-                        &sent,
-                        r.matter_id.as_deref().or(o.matter_id.as_deref()),
-                        step_id.as_deref(),
-                        now,
-                    )?;
+            match crate::agent::propagate(store, &sent, &r, now)? {
+                Some(crate::agent::Moved::Result(o)) => {
+                    if matter.is_none() && crate::agent::newly_done(orig_before.as_ref(), &o) {
+                        matter = crate::agent::advance_matter(
+                            store,
+                            &sent,
+                            r.matter_id.as_deref().or(o.matter_id.as_deref()),
+                            step_id.as_deref(),
+                            now,
+                        )?;
+                    }
+                    crate::agent::note_thread(&o);
+                    ids.push(o.request_id.clone());
+                    events.push(SyncEvent::AgentResult(o));
                 }
-                crate::agent::note_thread(&o);
-                ids.push(o.request_id.clone());
-                events.push(SyncEvent::AgentResult(o));
+                // A matter action moved: the matter is re-emitted below.
+                Some(crate::agent::Moved::Matter(m)) => matter = Some(*m),
+                None => {}
             }
         }
         if let Some(m) = matter {

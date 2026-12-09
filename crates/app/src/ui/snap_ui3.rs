@@ -114,7 +114,8 @@ pub fn answer_ask(a: &mut App, p: &ActionPlan) {
 /// Fabricated fix proposal. `stage` 0 = all proposed, 1 = done / sent /
 /// failed, 2 = running / sending / proposed.
 pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
-    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use super::fix::{Action, ActionStatus as S, Update};
+    use daily_core::ProposalActionType as T;
     use daily_core::Recipient;
     let ext = |s: &str| {
         if long {
@@ -137,7 +138,7 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
     let mut a = vec![
         Action {
             action_id: "a1".into(),
-            kind: T::StartAgents,
+            legacy_type: Some(T::StartAgents),
             title: ext("Start an agent to fix the failing staging check"),
             preview: ext(
                 "Starts one coding agent on the PR branch. It reruns the migration test, fixes the timeout and pushes a commit",
@@ -154,10 +155,11 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         },
         Action {
             action_id: "a2".into(),
-            kind: T::ReplyMail,
+            legacy_type: Some(T::ReplyMail),
             title: ext("Tell Maya the review lands after the fix"),
             preview: "Replies in the thread \"Postgres bump\" with the text below.".into(),
             editable_text: Some(ext(
@@ -180,10 +182,11 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         },
         Action {
             action_id: "a3".into(),
-            kind: T::ArcNote,
+            legacy_type: Some(T::ArcNote),
             title: ext("Note the delay on the Northwind pilot"),
             preview: ext("Adds a note to the Arc project: database upgrade slips one day"),
             editable_text: None,
@@ -199,6 +202,7 @@ pub fn fix_update(rid: &str, long: bool, stage: u8) -> super::fix::Update {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         },
     ];
     if stage == 0 && !long {
@@ -398,6 +402,7 @@ pub fn matter() -> daily_core::matters::Matter {
         updated_at: chrono::Utc::now(),
         sources: vec![],
         tags: vec![],
+        actions: vec![],
     }
 }
 
@@ -412,7 +417,9 @@ pub fn replied_app() -> App {
     let rid = a.fixes.list[0].request_id.clone();
     let mut u = fix_update(&rid, false, 0);
     for x in &mut u.actions {
-        if x.kind.replies() {
+        if x.legacy_type
+            .is_some_and(daily_core::ProposalActionType::replies)
+        {
             x.reply_guard = Some(daily_core::ReplyGuard::RepliedByYou);
         }
     }
@@ -509,6 +516,41 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "tray-needs-you",
             "Activity tray: a proposal needs you, one failed",
             tray_app(true, true),
+        ),
+        (
+            "tray-rows-actions",
+            "Activity: hovered row shows Dismiss, an older needs-you reads 'Answered later', Clear finished on top",
+            with(base(), |a| {
+                use daily_core::AgentKind as K;
+                use daily_core::matters::ActivityState as A;
+                let act = super::tray::tests::activity;
+                let m = Some("m-example-contract");
+                let mut rows = vec![
+                    act("act-1", K::Act, A::NeedsYou, m, 71),
+                    act("act-2", K::Act, A::Done, m, 50),
+                    act("ask-3", K::Ask, A::Done, m, 40),
+                    act("act-9", K::Act, A::NeedsYou, Some("m-other"), 12),
+                    act("approve-old", K::Approve, A::Failed, None, 17 * 60),
+                ];
+                let titles = [
+                    "Northwind pilot contract: ask legal for the redline",
+                    "Northwind pilot contract: send the signed annex",
+                    "Asked: what is still open on the Northwind contract?",
+                    "Harbor Street: confirm the meter swap date",
+                    "Approved: reply to Maya",
+                ];
+                for (r, t) in rows.iter_mut().zip(titles) {
+                    r.title = t.into();
+                }
+                rows[4].summary = Some("The webhook answered HTTP 502".into());
+                // dd-link: answered by the later requests on the same matter.
+                rows[0].state = A::Done;
+                rows[0].answered_later = true;
+                a.agent_name = Some("Master Chief".into());
+                a.tray.load(rows, std::time::Instant::now());
+                a.tray.hover = a.tray.list.iter().position(|e| e.request_id == "act-9");
+                a.modal = Some(Modal::Tray);
+            }),
         ),
         (
             "ongoing-step-struck-long",
@@ -631,7 +673,20 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             "fix-proposal-edit",
             "Fix: editing the reply text before approving",
             with(fix_app(false, Some(0)), |a| {
-                let _ = a.update(Message::Fix(super::fix::Msg::Edit(0, 1)));
+                // The editor opens with the draft the card shows.
+                let body = match a.fixes.list.first().map(|f| &f.state) {
+                    Some(super::fix::State::Proposal { actions, .. }) => actions
+                        .get(1)
+                        .and_then(|x| x.fields.iter().find(|f| f.name == "body"))
+                        .map(|f| f.value.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let _ = a.update(Message::Fix(super::fix::Msg::Edit(
+                    super::fix::Slot::Fix(0, 1),
+                    "body".into(),
+                    body,
+                )));
             }),
         ),
         (

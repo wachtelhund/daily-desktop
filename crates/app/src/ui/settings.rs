@@ -59,7 +59,9 @@ fn source_row<'a>(app: &'a App, d: &Declared) -> Element<'a, Message> {
             .width(Length::Fixed(layout::SOURCE_LABEL)),
         row![
             dot(status_color),
-            text(d.status.label()).size(size::SMALL).color(status_color)
+            text(super::sources::status_label(d.status))
+                .size(size::SMALL)
+                .color(status_color)
         ]
         .spacing(space::SM)
         .align_y(Alignment::Center)
@@ -107,7 +109,7 @@ fn sources(app: &App) -> Element<'_, Message> {
             .spacing(space::XS),
         );
     }
-    for d in &declared {
+    for d in declared {
         col = col.push(source_row(app, d));
     }
     if !declared.is_empty() {

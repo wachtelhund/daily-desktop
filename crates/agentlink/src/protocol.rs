@@ -65,6 +65,10 @@ pub enum Request {
     IngestAgent { batch: Value },
     /// What is going on: matters abstracted by the agent (schema `v1`).
     IngestMatters { batch: Value },
+    /// Declare which sources exist (schema `v1`, Nod >= 0.6.0).
+    IngestSources { batch: Value },
+    /// Generic evidence items of one declared source (schema `v1`, Nod >= 0.6.0).
+    IngestItems { batch: Value },
     /// Agent webhook config, secret presence and outbox counts (never the URL or secret).
     AgentStatus,
 }
@@ -179,7 +183,7 @@ fn ingest_arc_params() -> Value {
 fn ingest_matters_params() -> Value {
     json!({
         "type": "object",
-        "description": "Schema v1 matters: {schema:\"v1\", source?: \"agent\", mode?: merge|replace, generated_at?, items: [{id, title, status, state: active|waiting|blocked|done, priority (1 = most important), phase?, progress? (0..1), blocking?, waiting_on?, next_steps?: [{id, text, done, do_it?}], do_it?: {label, preview}, due?, updated_at, sources?: [{type: mail|thread|pr|issue|arc|event|discord|doc|other, ref, label, url?}], tags?}], deleted?: [id]}",
+        "description": "Schema v1 matters: {schema:\"v1\", source?: \"agent\", mode?: merge|replace, generated_at?, items: [{id, title, status, state: active|waiting|blocked|done, priority (1 = most important), phase?, progress? (0..1), blocking?, waiting_on?, next_steps?: [{id, text, done, do_it?}], do_it?: {label, preview}, due?, updated_at, sources?: [{source_id, id, label?} | legacy {type: mail|thread|pr|issue|arc|event|discord|doc|other, ref, label, url?}], tags?}], deleted?: [id]}",
         "properties": {
             "schema": { "const": "v1" },
             "source": { "type": "string" },
@@ -189,6 +193,36 @@ fn ingest_matters_params() -> Value {
             "deleted": { "type": "array", "items": { "type": "string" } }
         },
         "required": ["schema", "items"]
+    })
+}
+
+fn ingest_sources_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 source declaration: {schema:\"v1\", source?: \"agent\", mode?: replace|merge, sources: [{id ([a-z0-9._-]{1,40}), label (<= 40), kind (free text; mail and calendar get special views), icon?: mail|calendar|code|ticket|folder|doc|chat|people|bolt|dot, status?: ok|error|stale, item_count?, synced_at? (RFC 3339), error? (<= 300), url? (https)}], deleted?: [id] (merge only)}. replace = the full list; sources not listed disappear from Settings.",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source": { "type": "string" },
+            "mode": { "type": "string", "enum": ["replace", "merge"] },
+            "sources": { "type": "array", "items": { "type": "object" } },
+            "deleted": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["schema", "sources"]
+    })
+}
+
+fn ingest_items_params() -> Value {
+    json!({
+        "type": "object",
+        "description": "Schema v1 evidence items of one declared source: {schema:\"v1\", source_id, mode?: merge|replace, items: [{id (<= 200), title (<= 300), subtitle? (<= 300), url? (https), timestamp? (RFC 3339), fields?: {name: value} (<= 20, values <= 500), body? (plain text, <= 20000)}], deleted?: [id]}. Updates the source's item_count and synced_at.",
+        "properties": {
+            "schema": { "const": "v1" },
+            "source_id": { "type": "string" },
+            "mode": { "type": "string", "enum": ["merge", "replace"] },
+            "items": { "type": "array", "items": { "type": "object" } },
+            "deleted": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["schema", "source_id", "items"]
     })
 }
 
@@ -236,7 +270,7 @@ pub const METHODS: &[Method] = &[
         cmd: "sources",
         fixed: None,
         wrap: None,
-        description: "List the sources (mail, calendar, github, ai) with enabled flag, state, last sync and item count.",
+        description: "List the declared sources (id, label, kind, icon, status, item_count, synced_at, error, url, origin) and the local sources Nod can read itself (enabled flag, state, last sync).",
         params_schema: no_params,
     },
     Method {
@@ -326,6 +360,22 @@ pub const METHODS: &[Method] = &[
         wrap: Some("batch"),
         description: "Push what is going on: matters abstracted from your research (title, one-line status, state, priority, next steps for the user, Do it for me, source references). Nod's home shows these instead of raw mails or issues. replace = the whole set.",
         params_schema: ingest_matters_params,
+    },
+    Method {
+        name: "ingest.sources",
+        cmd: "ingest_sources",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Declare which sources exist (Settings > Sources and matter chips show only these): id, label, kind, icon, status, item_count, synced_at, error, url. replace = the full list. Declare every source you deliver, including mail and calendar.",
+        params_schema: ingest_sources_params,
+    },
+    Method {
+        name: "ingest.items",
+        cmd: "ingest_items",
+        fixed: None,
+        wrap: Some("batch"),
+        description: "Push generic evidence items (title, subtitle, fields, body, url) of one declared source; matters reference them with sources: [{source_id, id}]. Upserts by id; replace = all items of that source.",
+        params_schema: ingest_items_params,
     },
     Method {
         name: "agent.status",
@@ -458,6 +508,8 @@ impl Request {
             Request::IngestArc { .. } => "ingest.arc",
             Request::IngestAgent { .. } => "ingest.agent",
             Request::IngestMatters { .. } => "ingest.matters",
+            Request::IngestSources { .. } => "ingest.sources",
+            Request::IngestItems { .. } => "ingest.items",
             Request::AgentStatus => "agent.status",
         }
     }
@@ -598,6 +650,8 @@ mod tests {
             (json!({"schema": "v1"}), "ingest.arc"),
             (json!({"schema": "v1"}), "ingest.agent"),
             (json!({"schema": "v1"}), "ingest.matters"),
+            (json!({"schema": "v1"}), "ingest.sources"),
+            (json!({"schema": "v1"}), "ingest.items"),
             (json!({}), "agent.status"),
             (json!({}), "update.status"),
             (json!({}), "update.check"),

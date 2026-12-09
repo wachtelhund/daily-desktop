@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.99"
 license = "UNLICENSED"
@@ -20,7 +20,8 @@ daily-agentlink = { path = "crates/agentlink" }
 daily-updater = { path = "crates/updater" }
 daily-notify = { path = "crates/notify" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: agent `params` keep their key order through the store and back on approve.
+serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

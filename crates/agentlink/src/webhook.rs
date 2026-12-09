@@ -255,16 +255,29 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approve {
-    /// The `fix` request the proposal answered.
-    pub request_id: String,
     pub action_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edited_text: Option<String>,
-    /// The full action object exactly as the agent proposed it (incl. `exec`, minus
-    /// status/link/error), so this agent run can execute it without seeing the proposal.
-    /// `null` when Nod does not have it.
+    /// The action's `kind`, as the agent defined it (legacy: its `type`).
+    #[serde(default)]
+    pub kind: String,
+    /// The action's `params`, exactly as the agent sent them (`null` if it sent none).
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+    /// Final field values by `name` (`{}` when the action has no fields).
+    #[serde(default)]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+    /// The matter the action belongs to (`null` when none).
+    #[serde(default)]
+    pub matter_id: Option<String>,
+    /// The fix/act/do_it request that proposed it; `null` for a matter action.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// The full stored action object (as the agent sent it), so this agent run can execute it
+    /// without seeing the proposal. `null` when Nod does not have it.
     #[serde(default)]
     pub action: Option<serde_json::Value>,
+    /// Legacy actions only: the edited body (also in `inputs.body`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_text: Option<String>,
 }
 
 /// Largest `approve.action` (the agent's own action object, incl. `exec`).
@@ -274,9 +287,33 @@ pub const MAX_APPROVE_ACTION: usize = 128 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dismiss {
-    pub request_id: String,
+    /// One action; absent = the whole proposal (`request_id` needed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub matter_id: Option<String>,
+    /// The user's short "why not" (<= 500 chars); omitted when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Longest dismiss comment.
+pub const MAX_DISMISS_COMMENT: usize = 500;
+/// Most `previous_dismissed` entries on a request.
+pub const MAX_PREVIOUS_DISMISSED: usize = 20;
+
+/// One action the user dismissed on the matter (`previous_dismissed[]` on do_it / matter act),
+/// so the agent proposes something new instead of the same thing again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousDismissed {
+    /// The request that proposed it.
+    pub proposal_id: String,
+    pub action_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// The JSON body POSTed to the webhook.
@@ -321,6 +358,10 @@ pub struct RequestBody {
     /// act/ask/do_it/fix on a matter: its decisions and facts (newest 50 each, newest last).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<daily_core::matters::Memory>,
+    /// do_it / act on a matter: actions dismissed on that matter in the last 7 days (max 20,
+    /// newest last); omitted when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_dismissed: Option<Vec<PreviousDismissed>>,
 }
 
 /// Longest request title.
@@ -346,6 +387,7 @@ impl RequestBody {
             matter_id: None,
             thread: None,
             memory: None,
+            previous_dismissed: None,
         }
     }
 
@@ -428,6 +470,16 @@ impl RequestBody {
             }
         } else if self.thread.is_some() {
             return bad("thread is only for act on a matter");
+        }
+        if let Some(p) = &self.previous_dismissed {
+            let ok_kind =
+                self.kind == AgentKind::DoIt || (self.kind == AgentKind::Act && concerns.is_some());
+            if !ok_kind {
+                return bad("previous_dismissed is only for do_it and act on a matter");
+            }
+            if p.is_empty() || p.len() > MAX_PREVIOUS_DISMISSED {
+                return bad("previous_dismissed: 1 to 20 entries (omit it when none)");
+            }
         }
         match self.kind {
             AgentKind::Sync => {
@@ -514,8 +566,21 @@ impl RequestBody {
                 let Some(a) = &self.approve else {
                     return bad("approve is required");
                 };
-                if a.request_id.is_empty() || a.action_id.is_empty() {
-                    return bad("approve needs request_id and action_id");
+                if a.action_id.is_empty() {
+                    return bad("approve needs action_id");
+                }
+                if a.request_id.as_deref().is_none_or(str::is_empty)
+                    && a.matter_id.as_deref().is_none_or(str::is_empty)
+                {
+                    return bad(
+                        "approve needs request_id (a proposal) or matter_id (a matter action)",
+                    );
+                }
+                if a.inputs.values().any(|v| !v.is_string()) {
+                    return bad("approve.inputs values are strings");
+                }
+                if a.params.as_ref().is_some_and(|p| !p.is_object()) {
+                    return bad("approve.params must be the action's params object");
                 }
                 if a.edited_text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
                     return bad("edited_text too long");
@@ -532,12 +597,19 @@ impl RequestBody {
                 }
             }
             AgentKind::Dismiss => {
-                if self
-                    .dismiss
+                let Some(d) = &self.dismiss else {
+                    return bad("dismiss is required");
+                };
+                let req = d.request_id.as_deref().is_some_and(|r| !r.is_empty());
+                let matter = d.matter_id.as_deref().is_some_and(|m| !m.is_empty());
+                if !req && !(matter && d.action_id.is_some()) {
+                    return bad("dismiss needs request_id, or matter_id and action_id");
+                }
+                if d.comment
                     .as_ref()
-                    .is_none_or(|d| d.request_id.is_empty())
+                    .is_some_and(|c| c.trim().is_empty() || c.chars().count() > MAX_DISMISS_COMMENT)
                 {
-                    return bad("dismiss needs request_id");
+                    return bad("dismiss.comment: 1 to 500 characters (omit it when empty)");
                 }
                 if marks || draft || approve || self.item.is_some() || self.prompt.is_some() {
                     return bad("only dismiss");
@@ -701,10 +773,14 @@ mod tests {
 
         let mut a = RequestBody::new(id(), AgentKind::Approve);
         a.approve = Some(Approve {
-            request_id: "fix-1".into(),
             action_id: "a1".into(),
-            edited_text: Some("Hi".into()),
+            kind: "reply_mail".into(),
+            params: None,
+            inputs: Default::default(),
+            matter_id: None,
+            request_id: Some("fix-1".into()),
             action: None,
+            edited_text: Some("Hi".into()),
         });
         a.validate().unwrap();
         // Without a stored action the body still says so explicitly.
@@ -713,8 +789,10 @@ mod tests {
         assert!(v["approve"].as_object().unwrap().contains_key("action"));
         let mut d = RequestBody::new(id(), AgentKind::Dismiss);
         d.dismiss = Some(Dismiss {
-            request_id: "fix-1".into(),
             action_id: None,
+            request_id: Some("fix-1".into()),
+            matter_id: None,
+            comment: None,
         });
         d.validate().unwrap();
         let mut r = RequestBody::new(id(), AgentKind::DraftReply);

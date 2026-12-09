@@ -137,7 +137,7 @@ impl Control {
             .unwrap_or(UpdateState::Idle);
         match req {
             Request::Status => status_json(&store, &update, true),
-            Request::Sources => Ok(serde_json::to_value(store.source_statuses()?)?),
+            Request::Sources => crate::ingest::sources_json(&store),
             Request::SetSource {
                 source,
                 enabled,
@@ -162,6 +162,7 @@ impl Control {
                     }
                 }
                 self.emit(SyncEvent::SourceStatus(s.clone()));
+                self.emit(crate::ingest::declared_event(&store)?);
                 if enabled {
                     let _ = self.handles.sync.send(SyncRequest::One(source));
                 }
@@ -201,6 +202,12 @@ impl Control {
             }
             Request::IngestMatters { batch } => {
                 crate::ingest::ingest_matters(&mut store, &batch, &|e| self.emit(e))
+            }
+            Request::IngestSources { batch } => {
+                crate::ingest::ingest_sources(&mut store, &batch, &|e| self.emit(e))
+            }
+            Request::IngestItems { batch } => {
+                crate::ingest::ingest_items(&mut store, &batch, &|e| self.emit(e))
             }
             Request::AgentStatus => {
                 let mut v = crate::agent::status_json(&store)?;

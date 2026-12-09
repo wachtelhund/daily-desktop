@@ -104,11 +104,38 @@ pub fn actionable(app: &App, m: &Matter) -> bool {
     }
     m.do_it.is_some()
         || (0..m.next_steps.len()).any(|i| !step_done(app, m, i))
+        || m.actions
+            .iter()
+            .any(|a| app.fixes.matter_status_of(&m.id, a) == super::fix::ActionStatus::Proposed)
         || app.fixes.list.iter().any(|f| {
             f.target.kind == super::fix::Kind::Matter
                 && f.target.id == m.id
                 && matches!(f.state, super::fix::State::Proposal { .. })
         })
+}
+
+/// The matter's own actions (`actions[]` of the matter push) as generic
+/// action cards; dismissed ones are left out. `None` when there are none.
+pub fn action_cards(app: &App, mi: u32) -> Option<Element<'_, Message>> {
+    use super::fix::{ActionStatus, Slot, action_card};
+    let m = app.snap.matters.get(mi as usize)?;
+    let mut c = Column::new().spacing(space::SM);
+    let mut any = false;
+    for (ai, a) in m.actions.iter().enumerate() {
+        if app.fixes.matter_status_of(&m.id, a) == ActionStatus::Dismissed {
+            continue;
+        }
+        any = true;
+        c = c.push(action_card(
+            &app.fixes,
+            Slot::Matter(mi, ai),
+            &m.id,
+            a,
+            app.clock.boot,
+            app.clock.now,
+        ));
+    }
+    any.then(|| c.into())
 }
 
 /// Home split: (actionable, the rest), both in display order.
@@ -700,7 +727,11 @@ fn source_chip<'a>(app: &App, mi: u32, si: usize, r: &Ref) -> Element<'a, Messag
     if let Some(d) = super::sources::source_of(app, r) {
         row_ = row_
             .push(super::icons::icon(d.icon, color::TEXT_MUTED))
-            .push(text(d.label).size(size::SMALL).color(color::TEXT_MUTED));
+            .push(
+                text(d.label.clone())
+                    .size(size::SMALL)
+                    .color(color::TEXT_MUTED),
+            );
     }
     row_ = row_.push(
         text(r.label.clone())
@@ -762,6 +793,20 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         );
     }
 
+    // The agent's actions on this matter: approve, edit, dismiss here.
+    if let Some(cards) = action_cards(app, mi) {
+        let waiting = m
+            .actions
+            .iter()
+            .filter(|a| app.fixes.matter_status_of(&m.id, a) == super::fix::ActionStatus::Proposed)
+            .count();
+        col = col.push(super::widgets::section(
+            "ACTIONS",
+            (waiting > 0).then(|| faint(format!("{waiting} to approve")).into()),
+            cards,
+        ));
+    }
+
     // Next steps, the full checklist.
     let mut steps = Column::new().spacing(space::SM);
     if m.next_steps.is_empty() {
@@ -780,7 +825,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     ));
 
     // Sources: collapsed by default; reference chips only.
-    let refs = super::sources::refs_of(app, &m.id, &m.sources);
+    let refs = super::sources::refs_of(&m.sources);
     if !refs.is_empty() {
         let open = app.sources_open;
         let toggle = button(

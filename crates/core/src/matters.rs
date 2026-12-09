@@ -57,15 +57,34 @@ pub enum MatterSourceType {
 }
 
 /// A reference behind a matter: a label and maybe a link, never the content itself.
+///
+/// Two wire forms (`nod ingest matters`): `{source_id, id, label?}` (0.6.0, points at an item of
+/// a declared source) and the legacy `{type, ref, label, url?}`, whose source id is derived
+/// from `type` ([`crate::sources::legacy_source_id`]). Stored matters from before 0.6.0 have
+/// no `source_id` and resolve the same way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatterSource {
     #[serde(rename = "type")]
     pub kind: MatterSourceType,
+    /// The item id (new form) or the legacy reference.
     #[serde(rename = "ref")]
     pub reference: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The declared source this ref points into (new form).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+}
+
+impl MatterSource {
+    /// The source this ref belongs to: explicit, else mapped from the legacy type. `None` is
+    /// a url-only chip.
+    pub fn source_id(&self) -> Option<&str> {
+        self.source_id
+            .as_deref()
+            .or_else(|| crate::sources::legacy_source_id(self.kind))
+    }
 }
 
 /// One matter, as the agent described it.
@@ -92,6 +111,13 @@ pub struct Matter {
     /// Absent = no "Do it for me" button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub do_it: Option<DoIt>,
+    /// Agent-defined actions on the matter itself (v0.5.3), upserted by action id.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::normalized_actions"
+    )]
+    pub actions: Vec<crate::ProposalAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -316,6 +342,40 @@ pub struct ActivityEntry {
     /// The latest result for this request that Nod rejected or ignored (shown, never silent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// It needed the user, but a later result answered it (the same request finished, or a later
+    /// act/ask/do_it/fix on the same matter): shown muted as "Answered later" in the done group;
+    /// `state` is then `Done` and it no longer counts as needs-you.
+    #[serde(default)]
+    pub answered_later: bool,
+    /// What clicking (or Enter on) the row opens.
+    #[serde(default)]
+    pub target: RowTarget,
+}
+
+/// What an activity row opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RowTarget {
+    /// The matter's Act chat, scrolled to this request's turn (`request_id`).
+    MatterChat {
+        matter_id: String,
+        request_id: Option<String>,
+    },
+    /// The item's evidence/result card for this request.
+    Item { item: AgentItem, request_id: String },
+    /// The request's own result card (a free question).
+    Request { request_id: String },
+    /// Settings > Sync health.
+    SyncHealth,
+}
+
+impl Default for RowTarget {
+    /// Unknown (lists saved before v0.5.3): the request's own card, resolved by id.
+    fn default() -> Self {
+        Self::Request {
+            request_id: String::new(),
+        }
+    }
 }
 
 /// Counts for the tray pill and the dock badge.
@@ -383,6 +443,7 @@ mod tests {
             updated_at: Utc::now() - chrono::Duration::hours(hours_ago),
             sources: Vec::new(),
             tags: Vec::new(),
+            actions: Vec::new(),
         }
     }
 

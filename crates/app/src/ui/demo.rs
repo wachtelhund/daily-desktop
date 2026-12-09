@@ -726,7 +726,14 @@ fn long_matters() -> Vec<daily_core::matters::Matter> {
     v
 }
 
+/// The demo agent declares three neutral sources (one failing) and pushes
+/// generic items; the first matter cites one of them in the new ref form.
 fn base_snapshot() -> Snapshot {
+    use super::sources::fixtures;
+    let mut matters = matters();
+    if let Some(m) = matters.first_mut() {
+        m.sources.push(fixtures::tracker_ref());
+    }
     Snapshot {
         setup_complete: true,
         mail: mail(),
@@ -737,7 +744,9 @@ fn base_snapshot() -> Snapshot {
         brief: Some(brief()),
         sources: sources(|_| SourceState::Ok),
         arc: arc(),
-        matters: matters(),
+        matters,
+        declared: fixtures::sources(),
+        evidence: fixtures::items(),
     }
 }
 

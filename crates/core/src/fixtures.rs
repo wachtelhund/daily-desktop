@@ -258,8 +258,31 @@ pub fn snapshot() -> Snapshot {
         issues: issues(),
         insights: insights(),
         brief: Some(brief()),
+        declared: declared_for(&sources),
         sources,
         arc: Vec::new(),
         matters: Vec::new(),
+        evidence: Vec::new(),
     }
+}
+
+/// The declared sources an install with these local statuses shows (fixture data).
+pub fn declared_for(statuses: &[SourceStatus]) -> Vec<crate::sources::DeclaredSource> {
+    statuses
+        .iter()
+        .filter(|s| s.enabled)
+        .filter_map(|s| {
+            let mut d = crate::sources::DeclaredSource::for_kind(
+                s.kind,
+                crate::sources::DeclOrigin::Adapter,
+            )?;
+            d.absorb(s);
+            Some(d)
+        })
+        .enumerate()
+        .map(|(i, mut d)| {
+            d.order = i as u32;
+            d
+        })
+        .collect()
 }

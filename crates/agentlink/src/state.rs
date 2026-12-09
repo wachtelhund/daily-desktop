@@ -92,9 +92,22 @@ fn counted(sources: &[SourceStatus]) -> Vec<SourceKind> {
         .collect()
 }
 
-/// Sources only some users have (Arc): never a setup step until enabled.
+/// Sources only some users have: never a setup step until enabled. Arc, and
+/// the optional local sources ([`is_local`]).
 pub fn is_optional(kind: SourceKind) -> bool {
-    kind == SourceKind::Arc
+    kind == SourceKind::Arc || is_local(kind)
+}
+
+/// Optional *local* sources Nod reads itself on this Mac: `github` (the `gh`
+/// CLI) and `ai` (the `claude` CLI for local badges). Off on new installs;
+/// an install that enabled one keeps it. Everything else comes from the agent.
+pub fn is_local(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::Github | SourceKind::Ai)
+}
+
+/// Whether a source row belongs in Settings: local sources only once enabled.
+pub fn shown_in_settings(s: &SourceStatus) -> bool {
+    !is_local(s.kind) || s.enabled
 }
 
 /// Every source is enabled and synced.
@@ -178,6 +191,38 @@ mod tests {
     }
 
     #[test]
+    fn local_sources_are_optional_and_hidden_until_enabled() {
+        // A fresh install: every source off. GitHub and AI are neither setup
+        // steps nor counted, and Settings does not list them.
+        let fresh: Vec<SourceStatus> = SourceKind::ALL
+            .iter()
+            .map(|k| SourceStatus::off(*k))
+            .collect();
+        let (_, total) = progress(&fresh);
+        assert_eq!(total, 2, "mail + calendar only");
+        let steps = next_steps(&fresh, false, "nod").join("\n");
+        assert!(
+            !steps.contains("github") && !steps.contains(" ai"),
+            "{steps}"
+        );
+        for s in &fresh {
+            assert_eq!(shown_in_settings(s), !is_local(s.kind), "{:?}", s.kind);
+        }
+        // An existing install that uses gh keeps it: counted and shown.
+        let mut kept = fresh.clone();
+        let gh = kept
+            .iter_mut()
+            .find(|s| s.kind == SourceKind::Github)
+            .unwrap();
+        gh.enabled = true;
+        gh.state = SourceState::Ok;
+        assert!(shown_in_settings(gh));
+        assert_eq!(progress(&kept).1, 3);
+        assert!(is_local(SourceKind::Ai) && is_optional(SourceKind::Ai));
+        assert!(!is_local(SourceKind::Mail) && !is_optional(SourceKind::Calendar));
+    }
+
+    #[test]
     fn complete_is_sticky_until_reset() {
         let p = P::initial(true);
         assert_eq!(p, P::Complete);
@@ -225,11 +270,12 @@ mod tests {
     #[test]
     fn progress_and_next_steps() {
         let mut v: Vec<SourceStatus> = SourceKind::ALL.map(SourceStatus::off).to_vec();
-        assert_eq!(progress(&v), (0, 4));
+        // GitHub and AI are optional local sources: not counted until enabled.
+        assert_eq!(progress(&v), (0, 2));
         let steps = next_steps(&v, false, "nod");
-        assert_eq!(steps.len(), 5);
+        assert_eq!(steps.len(), 3, "{steps:?}");
         assert_eq!(steps[0], "nod sources enable mail");
-        assert_eq!(steps[4], "nod setup --complete");
+        assert_eq!(steps[2], "nod setup --complete");
 
         v[0] = status(
             SourceKind::Mail,
