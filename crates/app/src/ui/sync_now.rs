@@ -111,28 +111,25 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
             ),
         ),
     };
-    // Just finished: spinner -> check for a moment (it pops in).
-    let check = app.sync_now.finished.and_then(|t| {
-        let since = app.clock.now.saturating_duration_since(t);
-        (since < motion::dur::DONE_HOLD && gate != Gate::Running).then(|| {
-            motion::Tween::new(t, motion::dur::CHECK, motion::ease::out_back).at(app.clock.now)
-        })
+    // Just finished: spinner -> check for a moment.
+    let check = app.sync_now.finished.filter(|&t| {
+        app.clock.now.saturating_duration_since(t) < motion::dur::DONE_HOLD && gate != Gate::Running
     });
     let ready = matches!(gate, Gate::Ready | Gate::Failed) && check.is_none();
     let c = if gate == Gate::Running {
-        color::CYAN
+        color::ACCENT
     } else if gate == Gate::Failed {
-        color::ORANGE
+        color::URGENT
     } else if ready {
-        color::VIOLET_LIGHT
+        color::ACCENT
     } else {
         color::TEXT_FAINT
     };
     let (glyph, label, c): (Element<'_, Message>, String, iced::Color) = match check {
-        Some(p) => (
-            super::anim::pop(mono("✓").size(size::SMALL).color(color::CYAN), p),
+        Some(_) => (
+            mono("✓").size(size::SMALL).color(color::OK).into(),
             "Synced just now".to_owned(),
-            color::CYAN,
+            color::OK,
         ),
         None => (mono(glyph).size(size::SMALL).color(c).into(), label, c),
     };
@@ -152,8 +149,8 @@ pub fn button_view(app: &App) -> Element<'_, Message> {
     .style(theme::activity_pill(c))
     .on_press_maybe(ready.then_some(Message::SyncNow));
     tooltip(
-        super::press::press(b),
-        container(text(tip).size(size::CAPTION))
+        b,
+        container(text(tip).size(size::SMALL))
             .padding([space::XS, space::SM])
             .style(theme::tooltip),
         tooltip::Position::Bottom,

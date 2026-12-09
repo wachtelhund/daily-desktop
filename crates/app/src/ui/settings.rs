@@ -65,9 +65,9 @@ fn source_row<'a>(app: &'a App, s: &'a SourceStatus) -> Element<'a, Message> {
         ))
         .width(Length::Fill),
         mono(format!("{} items", s.item_count))
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .color(color::TEXT_FAINT),
-        mono(last).size(size::CAPTION).color(color::TEXT_FAINT),
+        mono(last).size(size::SMALL).color(color::TEXT_FAINT),
     ]
     .spacing(space::LG)
     .align_y(Alignment::Center)
@@ -86,7 +86,7 @@ fn sources(app: &App) -> Element<'_, Message> {
         faint(
             "Raw mail, calendar, GitHub and Arc data is evidence: open it from a matter's Sources.",
         )
-        .size(size::CAPTION),
+        .size(size::SMALL),
     );
     card("SOURCES", col)
 }
@@ -94,24 +94,24 @@ fn sources(app: &App) -> Element<'_, Message> {
 fn agent(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.agent_missing {
         column![
-            row![dot(color::MAGENTA), text("Not connected").size(size::BODY)]
+            row![dot(color::ACCENT), text("Not connected").size(size::BODY)]
                 .spacing(space::LG)
                 .align_y(Alignment::Center),
             faint(
                 "Ask your agent to save its webhook in ~/.nod/agent.json. Nod signs every \
                  request; mail is sent only when you approve.",
             )
-            .size(size::CAPTION),
+            .size(size::SMALL),
         ]
         .spacing(space::SM)
         .into()
     } else {
         let name = app.agent_name.as_deref().unwrap_or("your agent");
         row![
-            dot(color::CYAN),
+            dot(color::OK),
             text(name).size(size::BODY).width(Length::Fill),
             mono("webhook configured")
-                .size(size::CAPTION)
+                .size(size::SMALL)
                 .color(color::TEXT_FAINT),
         ]
         .spacing(space::LG)

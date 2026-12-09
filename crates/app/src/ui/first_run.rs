@@ -9,10 +9,10 @@
 
 use super::Message;
 use super::widgets::{mono, muted};
-use crate::theme::{self, color, layout, radius, size, space};
+use crate::theme::{self, color, layout, size, space};
 use daily_agentlink::{AgentOpened, AgentTarget, SetupEvent, SetupPhase};
 use daily_core::{Snapshot, SourceState};
-use iced::widget::{Space, button, column, container, row, stack, text};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 
 pub type HandshakeResult = Result<daily_agentlink::Handshake, String>;
@@ -173,13 +173,13 @@ pub struct Mark {
 /// hot orange only for errors.
 pub fn checklist_mark(s: &SourceState) -> Mark {
     let (color, filled, active) = match s {
-        SourceState::Ok => (color::CYAN, true, false),
-        SourceState::Syncing => (color::CYAN, true, true),
-        SourceState::Off => (color::MAGENTA, false, false),
+        SourceState::Ok => (color::OK, true, false),
+        SourceState::Syncing => (color::OK, true, true),
+        SourceState::Off => (color::ACCENT, false, false),
         SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => {
-            (color::MAGENTA, true, false)
+            (color::ACCENT, true, false)
         }
-        SourceState::Error { .. } => (color::ORANGE, true, false),
+        SourceState::Error { .. } => (color::URGENT, true, false),
     };
     Mark {
         color,
@@ -194,12 +194,12 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
     let mut col = column![
         row![
             text("Your agent is setting up Nod")
-                .size(size::TITLE)
+                .size(size::BODY)
                 .font(theme::SANS_SEMIBOLD)
                 .width(Length::Fill),
             container(
                 mono(format!("{green}/{total}"))
-                    .size(size::TITLE)
+                    .size(size::BODY)
                     .font(theme::MONO_BOLD)
             )
             .padding([space::XXS, space::MD])
@@ -221,8 +221,8 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
             state.describe()
         };
         let detail_color = match state {
-            SourceState::Error { .. } => color::ORANGE,
-            _ if state.needs_action() => color::MAGENTA,
+            SourceState::Error { .. } => color::URGENT,
+            _ if state.needs_action() => color::ACCENT,
             _ => color::TEXT_MUTED,
         };
         col = col.push(
@@ -275,7 +275,7 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
                 "Drafts and \"Let AI fix it\" go to your agent. Ask it to save its webhook in \
                  ~/.nod/agent.json; Nod signs every request.",
             )
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .color(color::TEXT_FAINT),
         );
     }
@@ -286,59 +286,47 @@ fn setup_checklist(snap: &Snapshot, webhook: bool) -> Element<'_, Message> {
         .into()
 }
 
-/// Centre `el` in the sky above the horizon (the horizon frames it).
-fn above_horizon<'a>(el: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let sky = (super::horizon::HORIZON * 1000.0) as u16;
-    column![
-        container(el)
-            .center(Length::Fill)
-            .padding(space::LG)
-            .height(Length::FillPortion(sky)),
-        Space::new().height(Length::FillPortion(1000 - sky)),
-    ]
-    .into()
+/// Centre `el` on the plain window background (v0.5.2: no backdrop art).
+fn centred<'a>(el: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(el)
+        .center(Length::Fill)
+        .padding(space::LG)
+        .style(theme::app_bg)
+        .into()
 }
 
-/// The first-run hero: logo, tagline and the ONE button over the horizon.
-/// `clock` drives the boot reveal, grid drift and the button's flowing edge.
+/// The first-run hero: logo, tagline and the ONE button.
+/// `clock` drives the boot reveal.
 pub fn view<'a>(
     state: &'a State,
     snap: &'a Snapshot,
     clock: &crate::motion::Clock,
 ) -> Element<'a, Message> {
     use super::anim;
-    use crate::motion::{self, dur};
-    let phase = motion::cycle(clock.boot, dur::DRIFT, clock.now);
-    let bg = super::horizon::view(phase);
+    use crate::motion;
     if state.phase == SetupPhase::AgentConnected {
-        let content = above_horizon(setup_checklist(snap, state.webhook));
-        return stack![bg, content].into();
+        return centred(setup_checklist(snap, state.webhook));
     }
     let reveal = |i: usize| motion::stagger(clock.boot, i + 2, clock.now);
-    let logo = container(text("◆").size(size::HEADLINE).color(color::TEXT_ON_ACCENT))
+    let logo = container(text("◆").size(size::BODY).color(color::TEXT_ON_ACCENT))
         .center(Length::Fixed(layout::HERO_LOGO))
         .style(theme::logo_hero);
     let title = column![
-        text("nod").size(size::DISPLAY).font(theme::SANS_BOLD),
+        text("nod").size(size::PAGE).font(theme::SANS_BOLD),
         text("Mail, calendar and code, triaged by your own local AI.")
-            .size(size::SUBTITLE)
+            .size(size::BODY)
             .color(color::TEXT_MUTED),
     ]
     .spacing(space::SM)
     .align_x(Alignment::Center);
-    let flow = motion::cycle(clock.boot, dur::FLOW, clock.now);
-    let cta = container(
-        button(
-            text("Connect your local agent")
-                .size(size::TITLE)
-                .font(theme::SANS_SEMIBOLD),
-        )
-        .padding([space::MD, space::XXL])
-        .style(theme::button_primary)
-        .on_press(Message::ConnectAgent),
+    let cta = button(
+        text("Connect your local agent")
+            .size(size::BODY)
+            .font(theme::SANS_SEMIBOLD),
     )
-    .padding(1.5)
-    .style(theme::edge_flow(flow, radius::MD + 1.5));
+    .padding([space::MD, space::XL])
+    .style(theme::button_primary)
+    .on_press(Message::ConnectAgent);
     let mut col = column![
         anim::rise(logo, reveal(0)),
         Space::new().height(Length::Fixed(space::XL)),
@@ -373,7 +361,7 @@ pub fn view<'a>(
         }
         Some(Err(e)) => {
             col = col.push(Space::new().height(Length::Fixed(space::MD)));
-            col = col.push(text(e.as_str()).size(size::SMALL).color(color::ORANGE));
+            col = col.push(text(e.as_str()).size(size::SMALL).color(color::URGENT));
         }
         _ => {}
     }
@@ -385,12 +373,11 @@ pub fn view<'a>(
                 "Your agent also saves its webhook in ~/.nod/agent.json, \
                  so drafts and Fix go to it.",
             )
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .color(color::TEXT_FAINT),
         );
     }
-    let content = above_horizon(col);
-    stack![bg, content].into()
+    centred(col)
 }
 
 #[cfg(test)]
@@ -400,20 +387,20 @@ mod tests {
 
     #[test]
     fn checklist_palette() {
-        assert_eq!(checklist_mark(&SourceState::Ok).color, color::CYAN);
+        assert_eq!(checklist_mark(&SourceState::Ok).color, color::OK);
         let syncing = checklist_mark(&SourceState::Syncing);
-        assert!(syncing.active && syncing.color == color::CYAN);
+        assert!(syncing.active && syncing.color == color::OK);
         let waiting = checklist_mark(&SourceState::Off);
-        assert!(!waiting.filled && waiting.color == color::MAGENTA);
+        assert!(!waiting.filled && waiting.color == color::ACCENT);
         let perm = SourceState::PermissionNeeded {
             permission: Permission::Calendar,
             binary: String::new(),
         };
-        assert_eq!(checklist_mark(&perm).color, color::MAGENTA);
+        assert_eq!(checklist_mark(&perm).color, color::ACCENT);
         let err = SourceState::Error {
             message: "x".into(),
         };
-        assert_eq!(checklist_mark(&err).color, color::ORANGE);
+        assert_eq!(checklist_mark(&err).color, color::URGENT);
         // Only the syncing row is active.
         assert!(!checklist_mark(&perm).active && !checklist_mark(&err).active);
     }

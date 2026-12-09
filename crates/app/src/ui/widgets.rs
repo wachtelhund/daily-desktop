@@ -31,13 +31,13 @@ pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 }
 
 pub fn faint<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(size::CAPTION).color(color::TEXT_FAINT)
+    text(s).size(size::SMALL).color(color::TEXT_FAINT)
 }
 
 /// Small-caps section label ("TODAY IN BRIEF"). Pass the text in capitals.
 pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s)
-        .size(size::LABEL)
+        .size(size::SMALL)
         .font(theme::SANS_SEMIBOLD)
         .color(color::TEXT_FAINT)
 }
@@ -141,13 +141,29 @@ pub fn fit_owned<'a>(s: String, size: f32, c: Color) -> Element<'a, Message> {
 
 /// Up to `lines` lines of wrapped text, the last ending in "…" when cut.
 pub fn clamp<'a>(s: &'a str, size: f32, c: Color, lines: usize) -> Element<'a, Message> {
+    clamp_in(s, size, theme::SANS, c, lines)
+}
+
+/// [`clamp`] in `font` (titles: semibold at body size).
+pub fn clamp_in<'a>(
+    s: &'a str,
+    size: f32,
+    font: iced::Font,
+    c: Color,
+    lines: usize,
+) -> Element<'a, Message> {
     let h = (size * LINE * lines as f32).ceil();
     container(
         iced::widget::responsive(move |area| {
             // Wrapping loses up to ~15 % per line to word breaks.
             let per_line = (chars_for(area.width, size, false) as f32 * 0.85) as usize;
             let t = ellipsize(s, per_line * lines).into_owned();
-            text(t).size(size).color(c).line_height(LINE).into()
+            text(t)
+                .size(size)
+                .font(font)
+                .color(c)
+                .line_height(LINE)
+                .into()
         })
         .height(Length::Shrink),
     )
@@ -225,9 +241,9 @@ pub fn dot<'a>(c: Color) -> Element<'a, Message> {
 pub fn ci_dot<'a>(ci: &daily_core::CiState) -> Element<'a, Message> {
     use daily_core::CiState;
     match ci {
-        CiState::Passing => dot(color::CYAN),
-        CiState::Failing => dot(color::ORANGE),
-        CiState::Pending => dot(color::MAGENTA),
+        CiState::Passing => dot(color::OK),
+        CiState::Failing => dot(color::URGENT),
+        CiState::Pending => dot(color::ACCENT),
         CiState::None => container(Space::new())
             .width(Length::Fixed(layout::DOT))
             .height(Length::Fixed(layout::DOT))
@@ -237,7 +253,7 @@ pub fn ci_dot<'a>(ci: &daily_core::CiState) -> Element<'a, Message> {
 }
 
 pub fn pill<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
-    container(text(label).size(size::CAPTION).font(theme::SANS_SEMIBOLD))
+    container(text(label).size(size::SMALL).font(theme::SANS_SEMIBOLD))
         .padding([space::XXS, space::SM])
         .style(theme::pill(c))
         .into()
@@ -247,7 +263,7 @@ pub fn pill<'a>(label: &'a str, c: Color) -> Element<'a, Message> {
 pub fn stat<'a>(value: String, label_text: &'a str, accent: Color) -> Element<'a, Message> {
     column![
         mono(value)
-            .size(size::KPI)
+            .size(size::PAGE)
             .font(theme::MONO_BOLD)
             .color(accent),
         container(Space::new())
@@ -265,7 +281,7 @@ pub fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
     let mut r = row![].spacing(space::XXS);
     for k in combo.split(' ').filter(|k| !k.is_empty()) {
         r = r.push(
-            container(mono(k).size(size::CAPTION).color(color::TEXT_MUTED))
+            container(mono(k).size(size::SMALL).color(color::TEXT_MUTED))
                 .padding([0.0, space::XS])
                 .style(theme::kbd),
         );
@@ -276,25 +292,25 @@ pub fn keys<'a>(combo: &'a str) -> Element<'a, Message> {
 // --- Actions ---------------------------------------------------------------------------
 
 pub fn primary<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    let b = button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
+    button(text(label_text).size(size::BODY).font(theme::SANS_SEMIBOLD))
         .padding([space::SM, space::LG])
         .style(theme::button_primary)
-        .on_press_maybe(on_press);
-    super::press::press(b)
+        .on_press_maybe(on_press)
+        .into()
 }
 
 pub fn ghost<'a>(label_text: &'a str, on_press: Option<Message>) -> Element<'a, Message> {
-    let b = button(text(label_text).size(size::SMALL))
+    button(text(label_text).size(size::SMALL))
         .padding([space::XS + space::XXS, space::MD])
         .style(theme::button_ghost)
-        .on_press_maybe(on_press);
-    super::press::press(b)
+        .on_press_maybe(on_press)
+        .into()
 }
 
 pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> {
     button(
         text(label_text)
-            .size(size::CAPTION)
+            .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD),
     )
     .padding(0)
@@ -303,11 +319,10 @@ pub fn link<'a>(label_text: &'a str, on_press: Message) -> Element<'a, Message> 
     .into()
 }
 
-/// The magenta "Let AI fix it" call to action.
+/// The "Let AI fix it" call to action.
 pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
-    let b = button(
+    button(
         row![
-            text("✦").size(size::SMALL),
             text("Let AI fix it")
                 .size(size::SMALL)
                 .font(theme::SANS_SEMIBOLD)
@@ -317,8 +332,8 @@ pub fn ai_button<'a>(on_press: Message) -> Element<'a, Message> {
     )
     .padding([space::XS + space::XXS, space::MD])
     .style(theme::button_primary)
-    .on_press(on_press);
-    super::press::press(b)
+    .on_press(on_press)
+    .into()
 }
 
 // --- Lists ------------------------------------------------------------------------------
@@ -390,7 +405,7 @@ pub fn skeleton_rows<'a>(n: usize) -> Element<'a, Message> {
                     Space::new().width(Length::FillPortion(((1.0 - w) * 100.0) as u16))
                 ],
                 row![
-                    bar(w * 0.6, size::CAPTION),
+                    bar(w * 0.6, size::SMALL),
                     Space::new().width(Length::FillPortion(((1.0 - w * 0.6) * 100.0) as u16))
                 ],
             ]

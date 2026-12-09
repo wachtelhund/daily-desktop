@@ -97,7 +97,7 @@ pub fn header(app: &App) -> Option<Header<'_>> {
             super::ellipsize(&dec(&m.title), 260.0, size::SMALL, theme::SANS)
         ))
         .size(size::SMALL)
-        .color(color::CYAN),
+        .color(color::ACCENT),
     )
     .padding([space::XS, space::MD])
     .style(theme::chip(false))
@@ -186,7 +186,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 label(kind_label(s.kind)),
                 iced::widget::space::horizontal(),
                 mono(s.reference.as_str())
-                    .size(size::CAPTION)
+                    .size(size::SMALL)
                     .color(color::TEXT_FAINT),
             ]
             .align_y(Alignment::Center),
@@ -212,7 +212,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 fn fields<'a>(title: &str, rows: Vec<(&'static str, String)>) -> Element<'a, Message> {
     let mut c = Column::new().spacing(space::SM).push(
         text(dec(title).into_owned())
-            .size(size::TITLE)
+            .size(size::BODY)
             .font(theme::SANS_SEMIBOLD),
     );
     for (k, v) in rows.into_iter().filter(|(_, v)| !v.trim().is_empty()) {
@@ -258,7 +258,7 @@ fn mail(app: &App, i: usize) -> Element<'_, Message> {
         avatar(&m.from_name, layout::AVATAR_LG),
         column![
             fit(&m.from_name, size::BODY, theme::SANS_SEMIBOLD, color::TEXT),
-            fit(&m.from_addr, size::CAPTION, theme::MONO, color::TEXT_MUTED),
+            fit(&m.from_addr, size::SMALL, theme::MONO, color::TEXT_MUTED),
         ]
         .spacing(space::XXS)
         .width(Length::Fill),
@@ -268,7 +268,7 @@ fn mail(app: &App, i: usize) -> Element<'_, Message> {
                 .format("%a %-d %b %H:%M")
                 .to_string()
         )
-        .size(size::CAPTION)
+        .size(size::SMALL)
         .color(color::TEXT_MUTED),
     ]
     .spacing(space::MD)
@@ -282,7 +282,7 @@ fn mail(app: &App, i: usize) -> Element<'_, Message> {
     };
     column![
         text(dec(&m.subject).into_owned())
-            .size(size::TITLE)
+            .size(size::BODY)
             .font(theme::SANS_SEMIBOLD),
         head,
         body,
@@ -301,7 +301,7 @@ fn para_view(p: &[Seg], c: iced::Color) -> Element<'_, Message> {
                 .font(theme::SANS_BOLD)
                 .color(c),
             Seg::Link { label, url } => iced::widget::span(label.as_str())
-                .color(color::CYAN)
+                .color(color::ACCENT)
                 .underline(true)
                 .link(url.clone()),
         })

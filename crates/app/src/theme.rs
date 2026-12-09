@@ -3,21 +3,23 @@
 //! size or line weight; use these tokens, the style functions below and the
 //! widgets in `ui/widgets.rs`.
 //!
-//! Rules encoded here (v0.5.1 "calm", replacing the v0.2.0 synthwave glow):
-//! - Dark only: near-black purple base, panels a step lighter, flat surfaces
-//!   with 1 px hairline borders ([`stroke`]). Hot orange only for urgent/errors.
-//! - No glow: no box shadows, no neon or gradient borders. Accent colours
-//!   carry meaning only (state, urgency) and tint at most [`tone::EDGE`] /
-//!   [`tone::FILL`]. The only lit accents: the selected nav item's bar and the
-//!   focus ring.
-//! - Hover is a discreet colour/border change. No lift, no scale, no stagger.
+//! Rules encoded here (v0.5.2 "calm"; Linear / Things / Raycast restraint):
+//! - Dark only, neutral greys (no hue cast). Flat surfaces, 1 px hairline
+//!   borders ([`stroke`]). No gradients, no glow, no shadows: ever, for any
+//!   widget status (`scripts/check-calm.sh` and the tests below enforce it).
+//! - ONE accent ([`color::ACCENT`], violet): primary action, selection, links,
+//!   focus. State colours ([`color::OK`], [`color::URGENT`]) only as small
+//!   text and pill tints ([`tone`]).
+//! - Hover: a small lightness step (`SURFACE_HOVER`) and/or a lighter neutral
+//!   border (`BORDER_HOVER`). Press: a tint. Nothing moves, grows or lifts.
+//! - Three type sizes ([`size`]): hierarchy by weight and colour. One radius
+//!   scale 4 / 6 / 8 ([`radius`]). Spacing on the 4 px scale ([`space`]).
+//! - No decorative glyphs or icons; only functional marks (disclosure, check).
 //! - Numbers, times, dates, counters and shortcuts use [`MONO`]; UI text [`SANS`].
 //! - Text meets WCAG AA (>= 4.5:1) on every surface (tested below).
-//! - 8 px grid: spacing 4/8/12/16/24/32/48; card radius 14.
 
-use iced::gradient::Linear;
 use iced::widget::{button, container};
-use iced::{Background, Border, Color, Font, Gradient, Radians, Shadow, Theme, font};
+use iced::{Background, Border, Color, Font, Shadow, Theme, font};
 
 // ---------------------------------------------------------------------------
 // Colour tokens
@@ -49,53 +51,43 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
 pub mod color {
     use super::*;
 
-    /// Window background (near-black purple).
-    pub const BG: Color = hex(0x0a0414);
+    /// Window background (near-black neutral grey).
+    pub const BG: Color = hex(0x0e0e11);
     /// Sidebar, top bar, sheets.
-    pub const BG_RAISED: Color = hex(0x100620);
+    pub const BG_RAISED: Color = hex(0x131316);
     /// Cards and panels.
-    pub const SURFACE: Color = hex(0x170a2e);
+    pub const SURFACE: Color = hex(0x18181c);
     /// Insets inside a panel, inputs, raised rows.
-    pub const SURFACE_2: Color = hex(0x1d0f3a);
-    /// Hovered rows / buttons.
-    pub const SURFACE_HOVER: Color = hex(0x241347);
+    pub const SURFACE_2: Color = hex(0x1e1e23);
+    /// Hovered rows / buttons (about +2-3 % lightness over `SURFACE_2`).
+    pub const SURFACE_HOVER: Color = hex(0x232328);
     /// Selected rows / pressed.
-    pub const SURFACE_ACTIVE: Color = hex(0x2b1756);
+    pub const SURFACE_ACTIVE: Color = hex(0x28282e);
     /// Hairline borders and dividers.
-    pub const BORDER: Color = hex(0x2a1a4d);
-    pub const BORDER_HOVER: Color = hex(0x4a2f85);
+    pub const BORDER: Color = hex(0x2a2a30);
+    /// Hovered hairline: a slightly lighter neutral.
+    pub const BORDER_HOVER: Color = hex(0x3a3a42);
 
     /// Primary text.
-    pub const TEXT: Color = hex(0xf2eaff);
+    pub const TEXT: Color = hex(0xededf0);
     /// Secondary text (AA on every surface).
-    pub const TEXT_MUTED: Color = hex(0xb9a8d9);
+    pub const TEXT_MUTED: Color = hex(0xa0a0ab);
     /// Tertiary labels (small caps, hints); still AA on every surface.
-    pub const TEXT_FAINT: Color = hex(0x9a88bf);
-    /// Text on a magenta/cyan fill.
-    pub const TEXT_ON_ACCENT: Color = hex(0x0a0414);
+    pub const TEXT_FAINT: Color = hex(0x8e8e99);
+    /// Text on an accent fill.
+    pub const TEXT_ON_ACCENT: Color = hex(0x0e0e11);
 
-    /// Magenta: primary action, key accent, "needs you".
-    pub const MAGENTA: Color = hex(0xff2bd6);
-    /// Cyan: numbers, focus, ok/live.
-    pub const CYAN: Color = hex(0x00f0ff);
-    /// Electric violet: selection, secondary accent (never text).
-    pub const VIOLET: Color = hex(0x8a2bff);
-    /// Hot orange: urgent and errors only.
-    pub const ORANGE: Color = hex(0xff7a1a);
-    /// Lighter violet usable as text/fills on dark (calendar colours).
-    pub const VIOLET_LIGHT: Color = hex(0xb18cff);
-    /// Mint (calendar colours only).
-    pub const MINT: Color = hex(0x5cffb0);
+    /// THE accent (v0.5.2: one accent, violet): primary action, selection,
+    /// links, focus, "needs you". AA as text on every surface and as a fill
+    /// under `TEXT_ON_ACCENT`.
+    pub const ACCENT: Color = hex(0x9d8cff);
+    /// State: ok / active / done / synced. Small text and pill tints only.
+    pub const OK: Color = hex(0x56c596);
+    /// State: blocked / urgent / errors. Small text and pill tints only.
+    pub const URGENT: Color = hex(0xe5884a);
 
     /// Dimmed backdrop behind modal sheets (palette, AI sheet, help).
     pub const BACKDROP: Color = alpha(BG, 0.78);
-
-    /// Per-calendar / per-sender accents (event blocks, avatars). Picked by a
-    /// stable hash of the calendar or sender name; orange is never used here
-    /// (reserved for urgent).
-    pub const ACCENTS: [Color; 5] = [VIOLET_LIGHT, MAGENTA, ROSE, SKY, CYAN];
-    pub const SKY: Color = hex(0x5ea8ff);
-    pub const ROSE: Color = hex(0xff7eb6);
 }
 
 /// Fixed layout metrics (virtualised lists and the week grid rely on them).
@@ -128,7 +120,7 @@ pub mod layout {
     /// Underline under big stat numbers.
     pub const STAT_BAR_W: f32 = 28.0;
     pub const STAT_BAR_H: f32 = 3.0;
-    /// Gradient edge thickness of panels.
+    /// Edge thickness of panels.
     pub const EDGE: f32 = 1.0;
     /// Matter progress bar height.
     pub const PROGRESS_H: f32 = 4.0;
@@ -138,8 +130,6 @@ pub mod layout {
     pub const EMPTY_W: f32 = 460.0;
     /// First-run logo tile.
     pub const HERO_LOGO: f32 = 64.0;
-    /// Boot scanline thickness.
-    pub const SCANLINE: f32 = 2.0;
     /// Dot ring: resting gap and burst growth.
     pub const RING_MIN: f32 = 3.0;
     pub const RING_GROW: f32 = 7.0;
@@ -149,15 +139,17 @@ pub mod layout {
 // Size tokens
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // complete token set; not every token is used yet
+/// One radius scale (v0.5.2): 4 / 6 / 8. `ROUND` is for circles only
+/// (status dots, rings, avatars, progress caps), never for buttons or badges.
 pub mod radius {
-    pub const SM: f32 = 6.0;
-    pub const MD: f32 = 10.0;
-    /// Cards and panels.
-    pub const LG: f32 = 14.0;
-    /// Sheets.
-    pub const XL: f32 = 18.0;
-    pub const PILL: f32 = 999.0;
+    /// Badges, pills, key caps, small tiles.
+    pub const SM: f32 = 4.0;
+    /// Buttons, chips, inputs, rows.
+    pub const MD: f32 = 6.0;
+    /// Cards, panels, sheets.
+    pub const LG: f32 = 8.0;
+    /// Circles only.
+    pub const ROUND: f32 = 999.0;
 }
 
 #[allow(dead_code)]
@@ -178,29 +170,15 @@ pub mod space {
     pub const CHECKLIST_LABEL: f32 = 96.0;
 }
 
-#[allow(dead_code)]
+/// Type scale (v0.5.2): three sizes. Hierarchy comes from weight and
+/// colour, not from more sizes; a view uses at most these three.
 pub mod size {
-    /// Small-caps section labels.
-    pub const LABEL: f32 = 11.0;
-    pub const CAPTION: f32 = 12.0;
-    pub const SMALL: f32 = 13.0;
+    /// Labels, captions, metadata, timestamps, badges.
+    pub const SMALL: f32 = 12.0;
+    /// Body text, rows, card titles (titles are semibold).
     pub const BODY: f32 = 14.0;
-    pub const SUBTITLE: f32 = 16.0;
-    pub const TITLE: f32 = 18.0;
-    pub const HEADLINE: f32 = 22.0;
     /// Page titles.
-    pub const PAGE: f32 = 30.0;
-    pub const DISPLAY: f32 = 40.0;
-    /// Big stat numbers (mono).
-    pub const KPI: f32 = 36.0;
-}
-
-#[allow(dead_code)]
-pub mod size_extra {
-    /// Small-caps section labels ("WHY IT MATTERS").
-    pub const LABEL: f32 = 11.0;
-    /// Big mono day number in the week header.
-    pub const DAY_NUM: f32 = 22.0;
+    pub const PAGE: f32 = 24.0;
 }
 
 /// Accent restraint (v0.5.1): how strongly a state colour may tint a
@@ -269,10 +247,10 @@ pub fn theme() -> Theme {
         iced::theme::Palette {
             background: color::BG,
             text: color::TEXT,
-            primary: color::MAGENTA,
-            success: color::CYAN,
-            warning: color::ORANGE,
-            danger: color::ORANGE,
+            primary: color::ACCENT,
+            success: color::OK,
+            warning: color::URGENT,
+            danger: color::URGENT,
         },
     )
 }
@@ -317,65 +295,12 @@ pub fn edge_flow(_phase: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-// --- First-run horizon ------------------------------------------------------------
+// --- First run -------------------------------------------------------------------
 
-/// Top to bottom (gradient stops run from offset 0 at the top).
-const DOWN: Radians = Radians(std::f32::consts::PI);
-
-/// First-run backdrop tokens (v0.5.1: a quiet violet haze, no neon).
-pub mod horizon {
-    use super::*;
-    /// Floor grid line colour.
-    pub const GRID: Color = color::VIOLET;
-    /// Scales the grid's per-line alphas (1.0 was the v0.2.0 neon grid).
-    pub const GRID_ALPHA: f32 = 0.45;
-    /// The horizon line.
-    pub const LINE: Color = alpha(color::VIOLET, 0.45);
-}
-
-/// Sky above the horizon: base at the top, a faint violet haze at the horizon.
-pub fn horizon_sky(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(DOWN)
-                .add_stop(0.0, color::BG)
-                .add_stop(0.55, hex(0x110724))
-                .add_stop(0.85, hex(0x190c32))
-                .add_stop(1.0, hex(0x23103f)),
-        ))),
-        ..Default::default()
-    }
-}
-
-/// Floor below the horizon: a faint wash that fades into the base.
-pub fn horizon_floor(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(DOWN)
-                .add_stop(0.0, hex(0x160a26))
-                .add_stop(0.5, hex(0x0f061c))
-                .add_stop(1.0, color::BG),
-        ))),
-        ..Default::default()
-    }
-}
-
-/// The horizon line: a thin, muted violet line (first run; no glow).
-pub fn horizon_line(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(horizon::LINE)),
-        ..Default::default()
-    }
-}
-
-/// The large logo tile on the first-run screen.
+/// The large logo tile on the first-run screen: solid accent.
 pub fn logo_hero(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(std::f32::consts::FRAC_PI_4 * 3.0))
-                .add_stop(0.0, color::MAGENTA)
-                .add_stop(1.0, color::VIOLET),
-        ))),
+        background: Some(Background::Color(color::ACCENT)),
         border: none(radius::LG),
         shadow: Shadow::default(),
         ..Default::default()
@@ -394,14 +319,6 @@ pub fn veil(c: Color, a: f32, r: f32) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The boot scanline: a thin cyan line (no glow).
-pub fn scanline(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::CYAN)),
-        shadow: Shadow::default(),
-        ..Default::default()
-    }
-}
-
 /// Decaying hairline ring around a streamed-in item; `a` 0..1.
 pub fn pulse_ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -421,7 +338,7 @@ pub fn ring(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: alpha(c, tone::EDGE_LIVE * a),
             width: stroke::HAIRLINE,
-            radius: radius::PILL.into(),
+            radius: radius::ROUND.into(),
         },
         shadow: Shadow::default(),
         ..Default::default()
@@ -464,14 +381,10 @@ pub fn divider(_: &Theme) -> container::Style {
     }
 }
 
-/// The logo mark: a small magenta tile.
+/// The logo mark: a small solid accent tile.
 pub fn logo_mark(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(std::f32::consts::FRAC_PI_4 * 3.0))
-                .add_stop(0.0, color::MAGENTA)
-                .add_stop(1.0, color::VIOLET),
-        ))),
+        background: Some(Background::Color(color::ACCENT)),
         border: none(radius::SM),
         shadow: Shadow::default(),
         ..Default::default()
@@ -482,7 +395,7 @@ pub fn logo_mark(_: &Theme) -> container::Style {
 pub fn accent_bar(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(c)),
-        border: none(radius::PILL),
+        border: none(radius::ROUND),
         shadow: Shadow::default(),
         ..Default::default()
     }
@@ -587,12 +500,7 @@ pub fn inset(_: &Theme) -> container::Style {
 /// Skeleton placeholder bar (loading state; no spinner).
 pub fn skeleton(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(
-            Linear::new(Radians(0.0))
-                .add_stop(0.0, color::SURFACE_2)
-                .add_stop(0.5, color::SURFACE_HOVER)
-                .add_stop(1.0, color::SURFACE_2),
-        ))),
+        background: Some(Background::Color(color::SURFACE_2)),
         border: none(radius::SM),
         ..Default::default()
     }
@@ -604,7 +512,7 @@ pub fn skeleton(_: &Theme) -> container::Style {
 pub fn pill(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, tone::FILL))),
-        border: border(alpha(c, tone::EDGE), radius::PILL),
+        border: border(alpha(c, tone::EDGE), radius::SM),
         text_color: Some(c),
         ..Default::default()
     }
@@ -617,7 +525,7 @@ pub fn status_dot(c: Color, filled: bool) -> impl Fn(&Theme) -> container::Style
         border: Border {
             color: c,
             width: stroke::HAIRLINE,
-            radius: radius::PILL.into(),
+            radius: radius::ROUND.into(),
         },
         shadow: Shadow::default(),
         ..Default::default()
@@ -628,9 +536,9 @@ pub fn status_dot(c: Color, filled: bool) -> impl Fn(&Theme) -> container::Style
 pub fn counter(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color::SURFACE_2)),
-        border: border(color::BORDER, radius::PILL),
+        border: border(color::BORDER, radius::SM),
         shadow: Shadow::default(),
-        text_color: Some(color::CYAN),
+        text_color: Some(color::ACCENT),
         ..Default::default()
     }
 }
@@ -652,10 +560,10 @@ pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
     // Flat fill; hover/press only shift the fill a little (no glow, no
     // white outline).
     let bg = match status {
-        button::Status::Active => color::MAGENTA,
-        button::Status::Hovered => mix(color::MAGENTA, color::TEXT, 0.12),
-        button::Status::Pressed => mix(color::MAGENTA, color::BG, 0.15),
-        button::Status::Disabled => alpha(color::MAGENTA, 0.35),
+        button::Status::Active => color::ACCENT,
+        button::Status::Hovered => mix(color::ACCENT, color::TEXT, 0.12),
+        button::Status::Pressed => mix(color::ACCENT, color::BG, 0.15),
+        button::Status::Disabled => alpha(color::ACCENT, 0.35),
     };
     let edge = bg;
     button::Style {
@@ -675,8 +583,8 @@ pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
 pub fn button_ghost(_: &Theme, status: button::Status) -> button::Style {
     let (bg, edge, text) = match status {
         button::Status::Active => (color::SURFACE_2, color::BORDER_HOVER, color::TEXT),
-        button::Status::Hovered => (color::SURFACE_HOVER, color::VIOLET, color::TEXT),
-        button::Status::Pressed => (color::SURFACE_ACTIVE, color::VIOLET, color::TEXT),
+        button::Status::Hovered => (color::SURFACE_HOVER, color::ACCENT, color::TEXT),
+        button::Status::Pressed => (color::SURFACE_ACTIVE, color::ACCENT, color::TEXT),
         button::Status::Disabled => (color::SURFACE, color::BORDER, color::TEXT_FAINT),
     };
     button::Style {
@@ -699,10 +607,10 @@ pub fn strike(c: Color) -> impl Fn(&Theme) -> container::Style {
 /// Next-step checkbox: outlined; filled magenta when done.
 pub fn checkbox(done: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: done.then_some(Background::Color(color::MAGENTA)),
+        background: done.then_some(Background::Color(color::ACCENT)),
         border: Border {
             color: if done {
-                color::MAGENTA
+                color::ACCENT
             } else {
                 color::BORDER_HOVER
             },
@@ -719,11 +627,11 @@ pub fn button_fix(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: Some(Background::Color(alpha(
-            color::MAGENTA,
+            color::ACCENT,
             if hovered { 0.18 } else { tone::FILL },
         ))),
-        text_color: color::MAGENTA,
-        border: border(alpha(color::MAGENTA, tone::EDGE), radius::PILL),
+        text_color: color::ACCENT,
+        border: border(alpha(color::ACCENT, tone::EDGE), radius::MD),
         shadow: Shadow::default(),
         snap: true,
     }
@@ -735,7 +643,7 @@ pub fn button_link(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: None,
         text_color: if hovered {
-            color::CYAN
+            color::ACCENT
         } else {
             color::TEXT_MUTED
         },
@@ -800,7 +708,7 @@ pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: text,
-            border: border(edge, radius::PILL),
+            border: border(edge, radius::MD),
             shadow,
             snap: true,
         }
@@ -823,13 +731,13 @@ pub fn backdrop(_: &Theme) -> container::Style {
 
 fn field_border(focused: bool, hovered: bool) -> (Border, Color) {
     let edge = if focused {
-        color::CYAN
+        color::ACCENT
     } else if hovered {
         color::BORDER_HOVER
     } else {
         color::BORDER
     };
-    (border(edge, radius::MD), alpha(color::VIOLET, 0.45))
+    (border(edge, radius::MD), alpha(color::ACCENT, 0.45))
 }
 
 /// The palette's search field: borderless, sits inside the glass sheet.
@@ -843,7 +751,7 @@ pub fn input_bare(
         icon: color::TEXT_MUTED,
         placeholder: color::TEXT_FAINT,
         value: color::TEXT,
-        selection: alpha(color::VIOLET, 0.45),
+        selection: alpha(color::ACCENT, 0.45),
     }
 }
 
@@ -875,14 +783,14 @@ pub fn scrollbar(
     let active = matches!(status, Status::Dragged { .. } | Status::Hovered { .. });
     let rail = Rail {
         background: None,
-        border: none(radius::PILL),
+        border: none(radius::ROUND),
         scroller: Scroller {
             background: Background::Color(if active {
-                alpha(color::VIOLET, 0.6)
+                alpha(color::ACCENT, 0.6)
             } else {
                 alpha(color::BORDER_HOVER, 0.6)
             }),
-            border: none(radius::PILL),
+            border: none(radius::ROUND),
         },
     };
     Style {
@@ -892,7 +800,7 @@ pub fn scrollbar(
         gap: None,
         auto_scroll: AutoScroll {
             background: Background::Color(color::SURFACE_2),
-            border: border(color::BORDER, radius::PILL),
+            border: border(color::BORDER, radius::ROUND),
             shadow: Shadow::default(),
             icon: color::TEXT_MUTED,
         },
@@ -904,9 +812,9 @@ pub fn scrollbar(
 /// Accent colour for an AI priority.
 pub fn priority_color(p: daily_core::Priority) -> Color {
     match p {
-        daily_core::Priority::Urgent => color::ORANGE,
-        daily_core::Priority::High => color::MAGENTA,
-        daily_core::Priority::Normal => color::CYAN,
+        daily_core::Priority::Urgent => color::URGENT,
+        daily_core::Priority::High => color::ACCENT,
+        daily_core::Priority::Normal => color::TEXT_MUTED,
         daily_core::Priority::Low => color::TEXT_MUTED,
     }
 }
@@ -921,9 +829,9 @@ pub mod overlay {
 
     /// Panel fill for the palette and AI sheet: fully OPAQUE. iced has no
     /// backdrop blur, so any alpha lets the page behind bleed through.
-    pub const GLASS: Color = hex(0x170a2e);
+    pub const GLASS: Color = color::BG_RAISED;
     /// Inner field of the palette input.
-    pub const FIELD: Color = alpha(hex(0x0a0414), 0.85);
+    pub const FIELD: Color = color::BG;
     /// Edge alpha (kept for callers; the edge is a flat hairline).
     pub const EDGE_ALPHA: f32 = 1.0;
     /// Width of the panel edge.
@@ -936,8 +844,6 @@ pub mod overlay {
     pub const SIDE_SHEET_W: f32 = 520.0;
     /// Height of the AI prompt editor.
     pub const PROMPT_H: f32 = 84.0;
-    /// Width of the tab count badge column.
-    pub const ICON_W: f32 = 28.0;
     /// Palette panel width.
     pub const PALETTE_W: f32 = 680.0;
     /// Top offset of the palette from the window edge.
@@ -978,11 +884,11 @@ pub fn glass(r: f32) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// The palette's search field: focused, so it carries the focus ring (a
-/// thin cyan hairline; the one accent besides the selected nav item).
+/// thin accent hairline; the one accent besides the selected nav item).
 pub fn input_focus(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(overlay::FIELD)),
-        border: border(alpha(color::CYAN, 0.6), radius::MD),
+        border: border(alpha(color::ACCENT, 0.6), radius::MD),
         shadow: Shadow::default(),
         text_color: Some(color::TEXT),
         ..Default::default()
@@ -1001,7 +907,7 @@ pub fn section_rule(_: &Theme) -> container::Style {
 pub fn empty_ring(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, 0.08))),
-        border: border(alpha(c, tone::EDGE), radius::PILL),
+        border: border(alpha(c, tone::EDGE), radius::ROUND),
         text_color: Some(c),
         ..Default::default()
     }
@@ -1013,7 +919,7 @@ pub fn result_panel(active: bool) -> impl Fn(&Theme) -> container::Style {
         background: Some(Background::Color(alpha(color::BG, 0.65))),
         border: border(
             if active {
-                alpha(color::MAGENTA, tone::EDGE_LIVE)
+                alpha(color::ACCENT, tone::EDGE_LIVE)
             } else {
                 color::BORDER
             },
@@ -1078,22 +984,11 @@ pub fn button_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style
 // Mail & Calendar pages
 // ---------------------------------------------------------------------------
 
-/// Stable accent for a name (sender, calendar): same name, same colour.
-pub fn accent_for(name: &str) -> Color {
-    // FNV-1a: tiny, stable across runs and platforms.
-    let mut h: u32 = 0x811c_9dc5;
-    for b in name.bytes() {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    color::ACCENTS[(h as usize) % color::ACCENTS.len()]
-}
-
-/// Initials avatar: tinted disc with an accent hairline.
+/// Initials avatar: neutral tinted disc with a hairline.
 pub fn avatar(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, 0.16))),
-        border: border(alpha(c, tone::EDGE), radius::PILL),
+        border: border(alpha(c, tone::EDGE), radius::ROUND),
         text_color: Some(c),
         ..Default::default()
     }
@@ -1102,9 +997,9 @@ pub fn avatar(c: Color) -> impl Fn(&Theme) -> container::Style {
 /// Quoted history in the reader: a violet hairline on the left only.
 pub fn quote_rail(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::VIOLET, 0.06))),
+        background: Some(Background::Color(alpha(color::ACCENT, 0.06))),
         border: Border {
-            color: alpha(color::VIOLET, 0.4),
+            color: alpha(color::ACCENT, 0.4),
             width: 1.0,
             radius: radius::SM.into(),
         },
@@ -1155,7 +1050,7 @@ pub fn fix_card(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style {
 pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(alpha(c, a))),
-        border: border(Color::TRANSPARENT, radius::PILL),
+        border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
 }
@@ -1163,8 +1058,8 @@ pub fn progress_fill(c: Color, a: f32) -> impl Fn(&Theme) -> container::Style {
 /// An action's progress track at opacity `a` (fades out once done).
 pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(alpha(color::VIOLET, 0.18 * a))),
-        border: border(Color::TRANSPARENT, radius::PILL),
+        background: Some(Background::Color(alpha(color::ACCENT, 0.18 * a))),
+        border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
 }
@@ -1172,8 +1067,8 @@ pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
 /// The agent "working" track and its travelling segment.
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::VIOLET, 0.18))),
-        border: border(Color::TRANSPARENT, radius::PILL),
+        background: Some(Background::Color(alpha(color::ACCENT, 0.18))),
+        border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
 }
@@ -1181,8 +1076,8 @@ pub fn agent_track(_: &Theme) -> container::Style {
 /// Progress / working fill: one flat, calm accent (no neon sweep).
 pub fn agent_segment(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::VIOLET)),
-        border: border(Color::TRANSPARENT, radius::PILL),
+        background: Some(Background::Color(color::ACCENT)),
+        border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
 }
@@ -1207,7 +1102,7 @@ pub fn activity_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Sty
                 if hovered { 0.16 } else { tone::FILL },
             ))),
             text_color: color::TEXT,
-            border: border(alpha(c, tone::EDGE), radius::PILL),
+            border: border(alpha(c, tone::EDGE), radius::MD),
             shadow: Shadow::default(),
             snap: true,
         }
@@ -1227,18 +1122,10 @@ pub fn tooltip(_: &Theme) -> container::Style {
 /// Unseen-count badge on the activity pill.
 pub fn activity_badge(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(color::MAGENTA)),
-        border: none(radius::PILL),
+        background: Some(Background::Color(color::ACCENT)),
+        border: none(radius::ROUND),
         text_color: Some(color::TEXT_ON_ACCENT),
         ..Default::default()
-    }
-}
-
-/// The soft glow under a hovered card.
-pub fn hover_glow() -> Color {
-    Color {
-        a: 0.28,
-        ..color::MAGENTA
     }
 }
 
@@ -1276,11 +1163,11 @@ mod tests {
                 color::TEXT,
                 color::TEXT_MUTED,
                 color::TEXT_FAINT,
-                color::CYAN,
-                color::MAGENTA,
-                color::ORANGE,
-                color::VIOLET_LIGHT,
-                color::MINT,
+                color::ACCENT,
+                color::ACCENT,
+                color::URGENT,
+                color::ACCENT,
+                color::OK,
             ] {
                 assert!(
                     contrast(fg, bg) >= 4.5,
@@ -1289,22 +1176,36 @@ mod tests {
                 );
             }
         }
-        assert!(contrast(color::TEXT_ON_ACCENT, color::MAGENTA) >= 4.5);
-        assert!(contrast(color::TEXT_ON_ACCENT, color::CYAN) >= 4.5);
+        assert!(contrast(color::TEXT_ON_ACCENT, color::ACCENT) >= 4.5);
     }
 
     #[test]
     fn palette_matches_brief() {
-        assert_eq!(color::BG, hex(0x0a0414));
-        assert_eq!(color::SURFACE, hex(0x170a2e));
-        assert_eq!(color::MAGENTA, hex(0xff2bd6));
-        assert_eq!(color::CYAN, hex(0x00f0ff));
-        assert_eq!(color::TEXT, hex(0xf2eaff));
+        assert_eq!(color::BG, hex(0x0e0e11));
+        assert_eq!(color::SURFACE, hex(0x18181c));
+        assert_eq!(color::ACCENT, hex(0x9d8cff));
+        assert_eq!(color::TEXT, hex(0xededf0));
     }
 
+    /// v0.5.2: the base is neutral grey (no hue cast) and hover is a small
+    /// lightness step, not a colour jump.
     #[test]
-    fn accent_colours_are_stable() {
-        assert_eq!(accent_for("Work"), accent_for("Work"));
+    fn surfaces_are_neutral_and_hover_is_subtle() {
+        for c in [
+            color::BG,
+            color::BG_RAISED,
+            color::SURFACE,
+            color::SURFACE_2,
+            color::SURFACE_HOVER,
+            color::SURFACE_ACTIVE,
+            color::BORDER,
+            color::BORDER_HOVER,
+        ] {
+            let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+            assert!(spread <= 0.04, "{c:?} is not neutral");
+        }
+        let step = lum(color::SURFACE_HOVER) - lum(color::SURFACE_2);
+        assert!(step > 0.0 && step < 0.01, "hover step {step}");
     }
 
     #[test]
@@ -1313,17 +1214,98 @@ mod tests {
         const { assert!(tone::FILL <= 0.12) };
         // State styles draw no shadow.
         let t = theme();
-        assert_eq!(pill(color::ORANGE)(&t).shadow, Shadow::default());
+        assert_eq!(pill(color::URGENT)(&t).shadow, Shadow::default());
         assert_eq!(card(&t).shadow, Shadow::default());
         let b = button_primary(&t, button::Status::Hovered);
         assert_eq!(b.shadow, Shadow::default());
         // Every border is a hairline; motion rings never outshine a live edge.
         assert_eq!(card(&t).border.width, stroke::HAIRLINE);
-        assert!(pulse_ring(color::MAGENTA, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
-        assert!(ring(color::CYAN, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
+        assert!(pulse_ring(color::ACCENT, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
+        assert!(ring(color::ACCENT, 1.0)(&t).border.color.a <= tone::EDGE_LIVE);
         assert!(matches!(
             card_accent(&t).background,
             Some(Background::Color(_))
         ));
+    }
+
+    /// v0.5.2 calm: no button style draws a shadow in ANY status, and hover /
+    /// press only shift colour (never more than a small lightness step).
+    #[test]
+    fn no_status_draws_a_shadow() {
+        let t = theme();
+        let all = [
+            button::Status::Active,
+            button::Status::Hovered,
+            button::Status::Pressed,
+            button::Status::Disabled,
+        ];
+        type ButtonStyle = Box<dyn Fn(&Theme, button::Status) -> button::Style>;
+        let styles: Vec<ButtonStyle> = vec![
+            Box::new(nav_item(false)),
+            Box::new(nav_item(true)),
+            Box::new(search_trigger),
+            Box::new(button_primary),
+            Box::new(button_ghost),
+            Box::new(button_fix),
+            Box::new(button_link),
+            Box::new(row_item(false)),
+            Box::new(row_item(true)),
+            Box::new(chip(false)),
+            Box::new(chip(true)),
+            Box::new(button_pill(color::OK)),
+            Box::new(thread_stub),
+            Box::new(activity_pill(color::ACCENT)),
+        ];
+        for (n, f) in styles.iter().enumerate() {
+            for st in all {
+                let b = f(&t, st);
+                assert_eq!(
+                    b.shadow,
+                    Shadow::default(),
+                    "style #{n} {st:?} has a shadow"
+                );
+                assert!(
+                    b.border.width <= stroke::CONTROL,
+                    "style #{n} {st:?} border {}",
+                    b.border.width
+                );
+                assert!(
+                    matches!(b.background, None | Some(Background::Color(_))),
+                    "style #{n} {st:?} is not a flat colour"
+                );
+            }
+        }
+        let st = iced::widget::scrollable::Status::Hovered {
+            is_horizontal_scrollbar_hovered: true,
+            is_vertical_scrollbar_hovered: true,
+            is_horizontal_scrollbar_disabled: false,
+            is_vertical_scrollbar_disabled: false,
+        };
+        assert_eq!(scrollbar(&t, st).container.shadow, Shadow::default());
+    }
+
+    /// One radius scale and three type sizes (v0.5.2).
+    #[test]
+    fn scales_are_tight() {
+        const { assert!(radius::SM < radius::MD && radius::MD < radius::LG && radius::LG <= 8.0) };
+        const { assert!(size::SMALL < size::BODY && size::BODY < size::PAGE) };
+    }
+
+    /// The calm source check (no shadow / transform on hover or press, no
+    /// gradients) passes and its own self-test catches each bad sample.
+    #[test]
+    fn calm_check_passes() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        for args in [vec![], vec!["--self-test"]] {
+            let out = std::process::Command::new(format!("{root}/scripts/check-calm.sh"))
+                .args(&args)
+                .output()
+                .expect("run scripts/check-calm.sh");
+            assert!(
+                out.status.success(),
+                "check-calm {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
