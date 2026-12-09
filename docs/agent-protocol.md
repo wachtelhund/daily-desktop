@@ -370,14 +370,32 @@ agent pushed (mail message id, calendar event id, `owner/repo#n`, project item i
 | `draft_reply` | `mail_id`, `thread_id`?, `instruction`?, `item`? | Read the thread and write a reply **in the thread's language**. Result `draft`. Never send. |
 | `ask` | `prompt`, `item`? | Answer the question. Result `summary` (plus optional hint `actions`). |
 | `fix` | `item`, `prompt`? | Gather context and propose 1 to 3 actions (result `proposal`). Push `running` first. |
-| `act` | `item`, `prompt` | Like `fix`, steered by what the user typed. Answer with `summary` and/or `proposal`. On a matter also `thread`. |
-| `do_it` | `matter:{"id","step_id"?}`, `prompt`? | "Do it for me" on a matter or one step. Push `running`, then a `proposal` or `done` with `link`. Use `needs_you` with a question in `summary` when the user must decide. |
+| `act` | `item`, `prompt` | Like `fix`, steered by what the user typed. Answer with `summary` and/or `proposal`. On a matter also `thread` and `previous_dismissed`?. |
+| `do_it` | `matter:{"id","step_id"?}`, `prompt`?, `previous_dismissed`? | "Do it for me" on a matter or one step. Push `running`, then a `proposal` or `done` with `link`. Use `needs_you` with a question in `summary` when the user must decide. |
 | `step_done` / `step_undone` | `matter:{"id","step_id"}` | Bookkeeping: reflect it in the next matters push. No result needed. |
 | `approve` | `approve:{…}` | Execute exactly the approved action (section 6). |
-| `dismiss` | `dismiss:{…}` | Mark the proposal or action dismissed. Do nothing else. |
+| `dismiss` | `dismiss:{…}` (optional `comment`) | Mark the proposal or action dismissed. Do nothing else. Read the `comment` for why. |
 
 Requests about a matter (`act`, `ask` or `fix` on an item of type `matter`, and every `do_it`)
 also carry `matter_id` and `memory`. A matter `act` also carries `thread` (section 7).
+
+**`previous_dismissed`** (Nod >= 0.5.3, on `do_it` and matter `act`): the actions the user
+dismissed on this matter in the last 7 days, at most 20, newest last. The field is omitted when
+there are none. Each entry is `{"proposal_id","action_id","comment"?}`: `proposal_id` is the
+request that proposed the action (`null` for a matter action), and `comment` is the user's
+optional reason. Make a **new** proposal that takes the reasons into account. Never re-propose a
+dismissed action unchanged.
+
+<!-- check: pending-request -->
+```json
+{"schema":"v1","request_id":"1f2a3b4c-5d6e-4f7a-8b9c-0d1e2f3a4b5c","kind":"do_it","title":"Do it for me: Example depot grid connection",
+ "matter":{"id":"m-depot-grid"},
+ "matter_id":"m-depot-grid",
+ "memory":{"decisions":[],"facts":[]},
+ "previous_dismissed":[
+   {"proposal_id":"3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a","action_id":"a1","comment":"Already called them"},
+   {"proposal_id":null,"action_id":"follow-up"}]}
+```
 
 <!-- check: request -->
 ```json
@@ -449,6 +467,21 @@ Push results with `nod ingest agent --json <file|->`:
 
 Results upsert by `request_id`: push again to move the status forward (`running` → `done`).
 Fields you leave out keep their earlier value. Unknown `request_id`s are ignored with a warning.
+
+**`needs_you` is resolved by later answers.** A `needs_you` result stops counting (Nod shows it
+as "Answered later") when either of these arrives:
+
+- a later result for the **same `request_id`** with another final status, or
+- a later `act`, `ask`, `do_it` or `fix` result on the **same matter** (`matter_id`) with
+  `done`, `ok` or `needs_you`.
+
+So when the user answers your question in the matter chat, you do not need to go back and close
+the old request. Nod applies this on ingest and on startup.
+
+**Nod's Activity tray** lists every request. Dismissing a finished, failed or stale row there,
+or "Clear finished", is **local bookkeeping**: it hides the row and updates the badge, and sends
+the agent nothing. The one exception is a row that still has proposed actions: dismissing it
+also sends the normal `dismiss` request for those actions (section 6.3).
 
 ---
 
@@ -555,6 +588,20 @@ A matter action's approve has `"request_id": null`:
 Dismiss carries `dismiss:{"request_id"}` for a whole proposal, `{"request_id","action_id"}` for
 one of its actions, or `{"matter_id","action_id"}` for a matter action. Mark it dismissed and do
 nothing else.
+
+The user may add a short reason (Nod >= 0.5.3): `comment`, up to 500 characters, omitted when
+empty. On a matter, Nod also adds a user turn to the matter's thread:
+`Dismissed "<action label>": <comment>` (or `Dismissed "<action label>"` without a comment).
+Dismissed actions come back in `previous_dismissed` on the next `do_it` or matter `act`
+(section 4). A dismiss never blocks the matter: the user can press Do it for me or write in the
+chat right after it.
+
+<!-- check: pending-request -->
+```json
+{"schema":"v1","request_id":"2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d","kind":"dismiss","title":"Dismissed: Reply to Robin with the meter number",
+ "dismiss":{"request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f","action_id":"a1","matter_id":"m-depot-grid",
+   "comment":"Already called him"}}
+```
 
 <!-- check: request -->
 ```json
@@ -678,6 +725,8 @@ a stateless agent run can continue it:
   `request_id` (a user turn and the agent's answer share it).
 - An agent turn's text is the result's `summary` (or `error`), plus one line per proposal action:
   `[<action id> <kind>: <status>] <label>`. `do_it` runs on the matter appear as turns too.
+- A dismiss on the matter appears as a user turn `Dismissed "<action label>": <comment>`
+  (section 6.3). Treat it as the user's answer: do not propose that action again.
 - Answer like any `act`: `running` first, then `summary` and/or `proposal`. Never re-propose an
   action the thread shows as sent or done.
 

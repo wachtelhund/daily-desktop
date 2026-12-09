@@ -45,11 +45,17 @@ deleted afterwards). A result names the request's `request_id` and `kind`.
 | `do_it` | "Do it for me" on `matter.id` (one step if `matter.step_id`). Plan it, then propose. If the user must decide something first, ask. | `running`, then `proposal`, or `needs_you` + question in `summary` |
 | `step_done` / `step_undone` | Note the tick; reflect it in the next matters push. | none |
 | `approve` | Execute **exactly** the approved action (below). | per-action status + result |
-| `dismiss` | Mark the proposal or action dismissed. Do nothing else. | `done` |
+| `dismiss` | Mark the proposal or action dismissed. Do nothing else. Note the optional `comment` (the user's reason). | `done` |
 
 Every request carries a human `title`. Requests about a matter also carry `matter_id` and
 `memory` (decisions and facts): treat those as ground truth. A matter `act` carries `thread`:
-never re-propose an action the thread shows as sent or done.
+never re-propose an action the thread shows as sent, done or dismissed. `do_it` and matter
+`act` requests may carry `previous_dismissed` (recently dismissed actions with the user's
+reasons): make a new proposal that respects them.
+
+A question you asked with `needs_you` is answered when the user writes in the matter chat: the
+next `act` arrives with the answer in `prompt`. Answer that request; Nod then marks the old
+`needs_you` as answered by itself.
 
 ### Proposals
 
