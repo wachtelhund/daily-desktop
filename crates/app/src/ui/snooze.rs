@@ -53,11 +53,21 @@ impl App {
         self.snooze.all.contains_key(id)
     }
 
-    /// The matter `z` acts on: the one open on Ongoing.
+    /// The matter `z` / `⇧Z` act on: the one open on Ongoing, else the one
+    /// with the home list's keyboard focus (j / k).
     pub(super) fn focused_matter(&self) -> Option<u32> {
-        (self.page == super::Page::Ongoing)
-            .then(|| self.open_matter())
-            .flatten()
+        if self.page != super::Page::Ongoing {
+            return None;
+        }
+        if let Some(mi) = self.open_matter() {
+            return Some(mi);
+        }
+        let id = self.find.focus.as_deref().filter(|_| self.home_list())?;
+        self.snap
+            .matters
+            .iter()
+            .position(|m| m.id == id)
+            .map(|i| i as u32)
     }
 
     /// Open matter `id` on Ongoing (a "Back from snooze" banner click).
@@ -107,12 +117,24 @@ impl App {
         self.modal = Some(Modal::Snooze(id));
     }
 
-    /// `z`: the menu for the open matter.
+    /// `⇧Z`: wake the focused (or open) matter when it is snoozed, else
+    /// show the snoozed ones.
+    pub(super) fn shift_z(&mut self) -> Task<Message> {
+        if let Some(mi) = self.focused_matter() {
+            let id = self.snap.matters[mi as usize].id.clone();
+            if self.is_snoozed(&id) {
+                return self.on_snooze(Msg::Wake(id));
+            }
+        }
+        self.show_snoozed()
+    }
+
+    /// `z`: the menu for the open (or focused) matter.
     pub(super) fn snooze_key(&mut self) -> Task<Message> {
         match self.focused_matter() {
             Some(mi) => self.on_snooze(Msg::Menu(mi)),
             None => {
-                self.notice = Some("Open a matter to snooze it");
+                self.notice = Some("Focus or open a matter to snooze it");
                 Task::none()
             }
         }
@@ -154,6 +176,7 @@ impl App {
             return;
         }
         let s = Snooze::new(m, p, &self.wall());
+        let before = self.find_order();
         self.snooze.all.insert(id.to_owned(), s);
         // From the matter's own page: back to the list, where it now sits
         // under "Snoozed".
@@ -161,6 +184,25 @@ impl App {
             let _ = self.update(Message::CloseMatter);
         }
         self.snoozes_changed();
+        // The focus ring was on it: it moves on to the card that took its
+        // place (or the last one).
+        if self.find.focus.as_deref() == Some(id) {
+            let order = self.find_order();
+            let ids = |v: &[u32]| -> Vec<String> {
+                v.iter()
+                    .map(|&i| self.snap.matters[i as usize].id.clone())
+                    .collect()
+            };
+            if !ids(&order).iter().any(|x| x == id) {
+                let at = before
+                    .iter()
+                    .position(|&i| self.snap.matters[i as usize].id == id)
+                    .unwrap_or(0);
+                self.find.focus = ids(&order)
+                    .get(at.min(order.len().saturating_sub(1)))
+                    .cloned();
+            }
+        }
         self.notice = Some("Snoozed");
     }
 
@@ -193,6 +235,8 @@ impl App {
     /// After any change: the tray's counts, the badge thread, the store.
     fn snoozes_changed(&mut self) {
         self.tray.snoozed = self.snooze.all.keys().cloned().collect();
+        // The filter's chips, counts and the Snoozed section follow.
+        self.refresh_find();
         if self.agent_live {
             sz::save(&self.snooze.all);
         }
@@ -211,6 +255,34 @@ impl App {
             .collect();
         v.sort_by_key(|&(i, u)| (u.is_none(), u, i));
         v.into_iter().map(|(i, _)| i).collect()
+    }
+
+    /// The snoozed matters that match the search and chips (all of them
+    /// when nothing is set), in [`App::snoozed_list`] order.
+    pub(super) fn snoozed_matches(&self) -> Vec<u32> {
+        let out = &self.find.out;
+        self.snoozed_list()
+            .into_iter()
+            .filter(|&i| {
+                let id = &self.snap.matters[i as usize].id;
+                out.keeps(id) || out.aside(id)
+            })
+            .collect()
+    }
+
+    /// The Snoozed section is open: by the user, or while filtering finds
+    /// snoozed matters.
+    pub(super) fn snoozed_open(&self) -> bool {
+        self.snooze.open || self.find.out.active
+    }
+
+    /// The Snoozed rows listed now (for j / k): none while it is closed.
+    pub(super) fn snoozed_rows(&self) -> Vec<u32> {
+        if self.snoozed_open() {
+            self.snoozed_matches()
+        } else {
+            Vec::new()
+        }
     }
 
     fn wakes(&self, id: &str) -> Option<String> {
@@ -353,11 +425,12 @@ pub fn menu<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
 /// "Snoozed · N" at the bottom of Ongoing: collapsed by default; open, a row
 /// per matter with when it wakes, Change and Wake now.
 pub fn section(app: &App) -> Element<'_, Message> {
-    let list = app.snoozed_list();
+    // Search and chips narrow it like the list (v0.10.0, find & filter).
+    let list = app.snoozed_matches();
     if list.is_empty() {
         return Space::new().into();
     }
-    let open = app.snooze.open;
+    let open = app.snoozed_open();
     let toggle = button(
         row![
             text(if open { "▾" } else { "▸" })
@@ -383,6 +456,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
         let wakes = app.wakes(&m.id).unwrap_or_default();
         let change = small_button("Change", theme::button_ghost, Msg::Change(m.id.clone()));
         let wake = small_button("Wake now", theme::button_ghost, Msg::Wake(m.id.clone()));
+        let focused = app.find.focus.as_deref() == Some(m.id.as_str());
         let line = row![
             button(
                 row![
@@ -403,14 +477,14 @@ pub fn section(app: &App) -> Element<'_, Message> {
             )
             .width(Length::Fill)
             .padding([space::SM, space::MD])
-            .style(theme::row_item(false))
+            .style(theme::row_item(focused))
             .on_press(Message::OpenMatter(mi)),
             change,
             wake,
         ]
         .spacing(space::SM)
         .align_y(Alignment::Center);
-        col = col.push(line);
+        col = col.push(super::find::mark(app, &m.id, line.into()));
     }
     col.into()
 }
@@ -477,7 +551,29 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
         let _ = a.update(Message::Snooze(Msg::Change(id)));
         a
     };
+    let search = {
+        let mut a = snoozed();
+        let _ = a.update(Message::Find(super::find::Msg::Query("invoice".into())));
+        a
+    };
+    let chip = {
+        let mut a = snoozed();
+        let _ = a.update(Message::Find(super::find::Msg::Toggle(
+            super::find::Chip::Extra("snoozed"),
+        )));
+        a
+    };
     vec![
+        (
+            "home-snoozed-search",
+            "Search finds a snoozed matter: the Snoozed section opens with it",
+            search,
+        ),
+        (
+            "home-snoozed-chip",
+            "The Snoozed filter chip: only snoozed matters, in their section",
+            chip,
+        ),
         (
             "home-snoozed",
             "Ongoing with matters snoozed: the Snoozed section open, when each wakes",
@@ -574,7 +670,7 @@ mod tests {
         // Nothing open: z only says so.
         let _ = a.update(Message::Key(Press::plain(K::Char('z'))));
         assert!(a.modal.is_none());
-        assert_eq!(a.notice, Some("Open a matter to snooze it"));
+        assert_eq!(a.notice, Some("Focus or open a matter to snooze it"));
         let (mi, id) = first(&a);
         let _ = a.update(Message::OpenMatter(mi));
         let _ = a.update(Message::Key(Press::plain(K::Char('z'))));
@@ -737,5 +833,139 @@ mod tests {
             crate::notify::WAKE_PREFIX
         )));
         assert_eq!(a.open_matter(), Some(mi));
+    }
+
+    // --- With find & filter (dd-ui3) -------------------------------------------
+
+    use crate::ui::find::{self, Chip, StateChip};
+
+    fn chip(a: &App, c: Chip) -> u32 {
+        a.find
+            .out
+            .chips
+            .iter()
+            .find(|(x, _)| *x == c)
+            .map_or(0, |&(_, n)| n)
+    }
+
+    fn query(a: &mut App, q: &str) {
+        let _ = a.update(Message::Find(find::Msg::Query(q.into())));
+    }
+
+    const SNOOZED: Chip = Chip::Extra("snoozed");
+
+    #[test]
+    fn filter_counts_leave_snoozed_matters_out() {
+        let mut a = app();
+        let (mi, id) = first(&a);
+        let state = a.snap.matters[mi as usize].state;
+        let sc = match state {
+            daily_core::matters::MatterState::Active => StateChip::NeedsYou,
+            daily_core::matters::MatterState::Waiting => StateChip::Waiting,
+            daily_core::matters::MatterState::Blocked => StateChip::Blocked,
+            daily_core::matters::MatterState::Done => StateChip::Done,
+        };
+        let before = chip(&a, Chip::State(sc));
+        let total = a.find.out.total;
+        assert_eq!(chip(&a, SNOOZED), 0);
+        snooze(&mut a, mi, Preset::Tomorrow);
+        assert_eq!(chip(&a, Chip::State(sc)), before - 1);
+        assert_eq!(a.find.out.total, total - 1);
+        // The Snoozed chip counts it (with the other filters applied).
+        assert_eq!(chip(&a, SNOOZED), 1);
+        // Its state chip on: the active list does not get it back.
+        let _ = a.update(Message::Find(find::Msg::Toggle(Chip::State(sc))));
+        assert!(!a.find.out.keeps(&id));
+        assert!(a.find.out.aside(&id));
+        assert!(!listed(&a, &id));
+        assert_eq!(a.snoozed_matches(), vec![mi]);
+        assert_eq!(chip(&a, SNOOZED), 1);
+    }
+
+    #[test]
+    fn snoozed_chip_shows_only_the_snoozed() {
+        let mut a = app();
+        let (mi, id) = first(&a);
+        snooze(&mut a, mi, Preset::NextWeek);
+        let _ = a.update(Message::Find(find::Msg::Toggle(SNOOZED)));
+        assert!(a.find.out.keeps(&id));
+        assert_eq!(a.find.out.shown, 1);
+        // Nothing else passes; the Snoozed section is open with it.
+        let other = a
+            .snap
+            .matters
+            .iter()
+            .find(|m| m.id != id)
+            .unwrap()
+            .id
+            .clone();
+        assert!(!a.find.out.keeps(&other));
+        assert!(a.snoozed_open());
+        assert_eq!(a.snoozed_rows(), vec![mi]);
+        // The chip is persisted like the others.
+        assert_eq!(Chip::from_key(&SNOOZED.key()), Some(SNOOZED));
+    }
+
+    #[test]
+    fn search_covers_the_snoozed_section() {
+        let mut a = app();
+        let (mi, _) = first(&a);
+        let title = a.snap.matters[mi as usize].title.clone();
+        snooze(&mut a, mi, Preset::Tomorrow);
+        let (other, _) = first(&a);
+        snooze(&mut a, other, Preset::Tomorrow);
+        assert_eq!(a.snoozed_matches().len(), 2);
+        query(&mut a, &title);
+        assert_eq!(a.snoozed_matches(), vec![mi]);
+        // Found while snoozed: listed in the open Snoozed section only.
+        assert!(a.snoozed_open());
+        assert!(!a.find_order().is_empty());
+        assert_eq!(*a.find_order().last().unwrap(), mi);
+        query(&mut a, "zzzz-nothing");
+        assert!(a.snoozed_matches().is_empty());
+        query(&mut a, "");
+        assert_eq!(a.snoozed_matches().len(), 2);
+        // Closed again once the search is cleared.
+        assert!(!a.snoozed_open());
+        assert!(a.snoozed_rows().is_empty());
+    }
+
+    #[test]
+    fn z_snoozes_the_focused_card_and_the_ring_moves_on() {
+        let mut a = app();
+        let order = a.find_order();
+        let _ = a.update(Message::Key(Press::plain(K::Char('j'))));
+        let first_id = a.snap.matters[order[0] as usize].id.clone();
+        assert_eq!(a.find.focus.as_deref(), Some(first_id.as_str()));
+        let _ = a.update(Message::Key(Press::plain(K::Char('z'))));
+        assert!(matches!(&a.modal, Some(Modal::Snooze(x)) if *x == first_id));
+        let _ = a.update(Message::Key(Press::plain(K::Char('3'))));
+        assert!(a.is_snoozed(&first_id));
+        // The ring is on the card that took its place.
+        let next = a.snap.matters[order[1] as usize].id.clone();
+        assert_eq!(a.find.focus.as_deref(), Some(next.as_str()));
+    }
+
+    #[test]
+    fn shift_z_wakes_the_focused_snoozed_row() {
+        let mut a = app();
+        let (mi, id) = first(&a);
+        snooze(&mut a, mi, Preset::Tomorrow);
+        // A focused active card: ⇧Z shows the snoozed section.
+        let _ = a.update(Message::Key(Press::plain(K::Char('j'))));
+        assert!(a.find.focus.is_some());
+        let _ = a.update(Message::Key(Press::plain(K::Char('Z'))));
+        assert!(a.snooze.open);
+        // j walks on into the Snoozed rows; ⇧Z there wakes it.
+        for _ in 0..a.find_order().len() {
+            let _ = a.update(Message::Key(Press::plain(K::Char('j'))));
+        }
+        assert_eq!(a.find.focus.as_deref(), Some(id.as_str()));
+        let _ = a.update(Message::Key(Press::plain(K::Char('Z'))));
+        assert!(!a.is_snoozed(&id));
+        assert!(listed(&a, &id));
+        // z on the same focused (now active) card opens its menu.
+        let _ = a.update(Message::Key(Press::plain(K::Char('z'))));
+        assert!(matches!(&a.modal, Some(Modal::Snooze(x)) if *x == id));
     }
 }

@@ -48,6 +48,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     v.extend(super::snap_ui3::screens());
     v.extend(super::snap_theme::screens());
     v.extend(super::snooze::screens());
+    v.extend(super::snap_find::screens());
     v
 }
 

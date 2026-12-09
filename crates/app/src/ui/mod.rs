@@ -24,6 +24,7 @@ mod connect;
 #[cfg(test)]
 mod demo;
 mod derived;
+mod find;
 mod first_run;
 mod fix;
 mod font_runs;
@@ -50,6 +51,8 @@ mod shell;
 mod shift;
 #[cfg(test)]
 mod snap;
+#[cfg(test)]
+mod snap_find;
 #[cfg(test)]
 mod snap_theme;
 #[cfg(test)]
@@ -379,6 +382,8 @@ pub struct App {
 
     /// Snoozed matters and the Snoozed section (v0.10.0).
     snooze: snooze::State,
+    /// Home list find & filter and its keyboard focus (v0.10.0).
+    find: find::Find,
 
     // Palette
     query: String,
@@ -475,6 +480,9 @@ pub enum Message {
     /// Snooze: the menu, waking, the Snoozed section (v0.10.0).
     Snooze(snooze::Msg),
 
+    /// Home list search, filter chips (v0.10.0).
+    Find(find::Msg),
+
     PaletteOpen,
     PaletteQuery(String),
     PaletteRun(usize),
@@ -548,8 +556,9 @@ fn boot() -> (App, Task<Message>) {
     app.agent_name = Some(crate::agent::agent_name());
     // No agent yet (a fresh install has none): ask for it, skippable.
     app.offer_onboarding();
+    app.find.persist = true;
     startup::mark("boot done");
-    (app, behavior::load())
+    (app, Task::batch([behavior::load(), find::load()]))
 }
 
 impl App {
@@ -560,7 +569,7 @@ impl App {
         let derived = Derived::build(&snap, now);
         let first_run = first_run::State::new(snap.setup_complete);
         let boot_t = Instant::now();
-        Self {
+        let mut app = Self {
             snap,
             derived,
             now,
@@ -621,11 +630,14 @@ impl App {
             agent_live: false,
             agent_out: Vec::new(),
             snooze: snooze::State::default(),
+            find: find::Find::default(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
             ai_seq: 0,
-        }
+        };
+        app.refresh_find();
+        app
     }
 
     /// Start motion for what changed in this update.
@@ -939,6 +951,7 @@ impl App {
         // cards), forget those of gone or done matters.
         self.sweep_snoozes();
         self.derived = Derived::build(&self.snap, self.now);
+        self.refresh_find();
     }
 
     /// Re-apply the user's own read/unread choices over (possibly stale)
@@ -2360,6 +2373,11 @@ impl App {
         if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
             return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
+        // Esc in the home search field (it already let go of the key):
+        // clear the query first, leave the field on the next.
+        if p.key == keys::K::Escape && p.captured && self.home_list() {
+            return self.find_escape();
+        }
         // Esc on the full-page matter view: close its evidence, else back
         // to Ongoing (the same slide as "← Ongoing"). Not while a field
         // has the key, and sheets keep their own Esc.
@@ -2430,7 +2448,16 @@ impl App {
                 self.tray.step_focus(action == A::Down);
                 Task::none()
             }
+            A::Up | A::Down if self.home_list() => self.find_step(action == A::Down),
             A::Up | A::Down => Task::none(),
+            A::Activate if self.home_list() => self.find_open(),
+            A::Find => self.find_focus(),
+            A::Back => {
+                if self.home_list() {
+                    self.find_back();
+                }
+                Task::none()
+            }
             A::Activate if matches!(self.modal, Some(Modal::Tray)) => match self.tray.focus {
                 Some(i) => self.open_row(i),
                 None => Task::none(),
@@ -2443,7 +2470,7 @@ impl App {
             }
             A::Activate | A::Delete | A::Digit(_) => Task::none(),
             A::Snooze => self.snooze_key(),
-            A::ShowSnoozed => self.show_snoozed(),
+            A::ShowSnoozed => self.shift_z(),
             A::CommandEnter => match &self.modal {
                 Some(Modal::Ai(_)) if self.chat.is_some() => {
                     self.update(Message::Chat(chat::Msg::Send))
@@ -2494,6 +2521,7 @@ impl App {
             }
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
+            Message::Find(m) => return self.find_update(m),
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::StepSelect(mi, si) => self.step_select(mi, si),
             Message::Resolve(mi) => self.mark_resolved(mi),
