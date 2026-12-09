@@ -27,17 +27,19 @@ offenders() {
 }
 
 if [[ "${1:-}" == "--self-test" ]]; then
+  # Built at runtime so the samples never appear as URLs in this file (the real scan reads it).
+  H="https""://"
   bad=(
-    "https://bot.example.com/automations/webhook/abc"
-    "https://hooks.example.com/services/T0/B0/x"
-    "https://api.example.com/v1/0123456789abcdef0123"
-    "https://api.example.com/run/123e4567-e89b-12d3-a456-426614174000"
+    "${H}bot.example.com/automations/webhook/abc"
+    "${H}hooks.example.com/services/T0/B0/x"
+    "${H}api.example.com/v1/0123456789abcdef0123"
+    "${H}api.example.com/run/123e4567-e89b-12d3-a456-426614174000"
   )
   good=(
-    "https://example.invalid/hook"
-    "https://agent.example.invalid/automations/webhook/0123456789abcdef0123"
-    "https://github.com/owner/repo/pull/12"
-    "https://docs.example.com/hooks/overview"
+    "${H}example.invalid/hook"
+    "${H}agent.example.invalid/automations/webhook/0123456789abcdef0123"
+    "${H}github.com/owner/repo/pull/12"
+    "${H}docs.example.com/hooks/overview"
   )
   for u in "${bad[@]}"; do
     [[ -n "$(printf 'f:1:%s\n' "$u" | offenders)" ]] || { echo "self-test: not flagged: $u" >&2; exit 1; }
