@@ -61,8 +61,14 @@ pub enum Block {
 /// Parse `src` as `format`.
 pub fn parse(src: &str, format: Format) -> Vec<Block> {
     match format {
-        Format::Markdown => markdown(&bulletize(src, true)),
-        Format::Text => text_blocks(src),
+        Format::Markdown => match one_line_list(src) {
+            Some(l) => markdown(&l.to_markdown()),
+            None => markdown(&bulletize(src, true)),
+        },
+        Format::Text => match one_line_list(src) {
+            Some(l) => l.to_blocks(),
+            None => text_blocks(src),
+        },
         Format::Html => html(src),
     }
 }
@@ -538,6 +544,137 @@ fn split_bullets(line: &str) -> Option<(Option<String>, Vec<String>)> {
         }
     }
     None
+}
+
+/// A message sent without line breaks that still is a list: an intro, then
+/// items behind inline markers.
+#[derive(Debug, PartialEq)]
+struct InlineList {
+    lead: Option<String>,
+    items: Vec<String>,
+    numbered: bool,
+}
+
+impl InlineList {
+    fn to_markdown(&self) -> String {
+        let mut out = String::new();
+        if let Some(l) = &self.lead {
+            out.push_str(l);
+            out.push_str("\n\n");
+        }
+        for (i, it) in self.items.iter().enumerate() {
+            if self.numbered {
+                out.push_str(&format!("{}. ", i + 1));
+            } else {
+                out.push_str("- ");
+            }
+            out.push_str(it);
+            out.push('\n');
+        }
+        out
+    }
+
+    fn to_blocks(&self) -> Vec<Block> {
+        let mut out = Vec::new();
+        if let Some(l) = &self.lead {
+            out.push(Block::Para(vec![lit(l)]));
+        }
+        out.push(Block::List {
+            start: self.numbered.then_some(1),
+            items: self
+                .items
+                .iter()
+                .map(|i| vec![Block::Para(vec![lit(i)])])
+                .collect(),
+        });
+        out
+    }
+}
+
+/// Where a marker stands and where its item text starts (byte offsets).
+type Cut = (usize, usize);
+
+/// Unordered markers " - ", " * ", " • " followed by text (not a space), and
+/// one at the very start. Hyphens inside words or ranges ("e-post", "2-3")
+/// have no spaces around them, so they never count.
+fn bullet_cuts(l: &str, m: char) -> Vec<Cut> {
+    let lead = format!("{m} ");
+    let pat = format!(" {m} ");
+    let starts_text = |i: usize| l[i..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let mut cuts = Vec::new();
+    if l.starts_with(&lead) && starts_text(lead.len()) {
+        cuts.push((0, lead.len()));
+    }
+    cuts.extend(
+        l.match_indices(&pat)
+            .map(|(i, _)| (i, i + pat.len()))
+            .filter(|&(_, j)| starts_text(j)),
+    );
+    cuts
+}
+
+/// A numbered run "1. … 2. … 3. …" (each number once, in order).
+fn number_cuts(l: &str) -> Vec<Cut> {
+    let mut cuts = Vec::new();
+    let mut from = 0;
+    for n in 1.. {
+        let mark = format!("{n}. ");
+        let found = if n == 1 && l.starts_with(&mark) {
+            Some((0, mark.len()))
+        } else {
+            l[from..]
+                .find(&format!(" {mark}"))
+                .map(|i| (from + i, from + i + 1 + mark.len()))
+        };
+        match found.filter(|&(_, j)| l[j..].chars().next().is_some_and(|c| !c.is_whitespace())) {
+            Some(c) => {
+                from = c.1;
+                cuts.push(c);
+            }
+            None => break,
+        }
+    }
+    cuts
+}
+
+/// A one-line message (no line break at all) with 2+ inline list markers:
+/// "Intro: - **24 nov:** a - **1 dec:** b" is an intro and two items. A
+/// single " - " is a dash, not a list.
+fn one_line_list(src: &str) -> Option<InlineList> {
+    let l = src.trim();
+    if l.contains('\n') || l.contains("```") {
+        return None;
+    }
+    let numbered = number_cuts(l);
+    let (cuts, numbered) = if numbered.len() >= 2 {
+        (numbered, true)
+    } else {
+        let best = ['-', '*', '•']
+            .into_iter()
+            .map(|m| bullet_cuts(l, m))
+            .max_by_key(Vec::len)?;
+        (best, false)
+    };
+    if cuts.len() < 2 {
+        return None;
+    }
+    let lead = Some(l[..cuts[0].0].trim())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
+    let items: Vec<String> = cuts
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, from))| {
+            let to = cuts.get(i + 1).map_or(l.len(), |c| c.0);
+            l[from..to].trim().to_owned()
+        })
+        .filter(|t| !t.is_empty())
+        .collect();
+    (items.len() >= 2).then_some(InlineList {
+        lead,
+        items,
+        numbered,
+    })
 }
 
 /// Rewrite inline bullets as markdown list lines (`for_markdown`), leaving
@@ -1266,5 +1403,98 @@ mod tests {
         let e = excerpt(&md(&"word ".repeat(100)), 40);
         let t = plain(&e);
         assert!(t.ends_with('…') && t.chars().count() <= 40, "{t}");
+    }
+
+    /// A summary with paragraphs and a list survives ingest, the store and
+    /// the renderer as paragraphs and a list (nothing collapses whitespace).
+    #[test]
+    fn line_breaks_survive_ingest_store_and_render() {
+        let mut v = daily_agentlink::ingest::sample_agent();
+        v["items"][0]["summary"] = serde_json::json!(
+            "This week:\n\n- **24 nov:** case opened\n- **1 dec:** diagram asked for\n\nNothing else."
+        );
+        let b = daily_agentlink::ingest::parse_agent(&v).unwrap();
+        let summary = b.items[0].summary.clone().unwrap();
+        let dir = std::env::temp_dir().join(format!("nod-rich-turns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = daily_store::memory::MemoryDb::open(&dir.join("memory.sqlite")).unwrap();
+        db.upsert_agent_turn(
+            "m",
+            "r1",
+            &summary,
+            Format::Markdown,
+            chrono::Utc::now(),
+            50,
+        )
+        .unwrap();
+        let t = db.turns("m").unwrap().remove(0);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(t.text, summary);
+        let blocks = parse(&t.text, t.format);
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert!(matches!(&blocks[1], Block::List { items, .. } if items.len() == 2));
+    }
+
+    /// The exact shape one agent sent: no line breaks, inline " - **date:**".
+    #[test]
+    fn one_line_dash_list_becomes_intro_and_items() {
+        let b = parse(
+            "Intro text: - **24 nov:** a - **1 dec:** b - **3 dec:** c",
+            Format::Markdown,
+        );
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert_eq!(plain(&b[..1]), "Intro text:");
+        let Block::List { start: None, items } = &b[1] else {
+            panic!("{b:?}")
+        };
+        assert_eq!(items.len(), 3);
+        // Bold stays bold inside the items.
+        let Block::Para(sp) = &items[0][0] else {
+            panic!()
+        };
+        assert!(sp[0].bold && sp[0].text == "24 nov:", "{sp:?}");
+        assert_eq!(plain(&items[2]), "3 dec: c");
+        // Plain text splits the same way.
+        let t = parse("Intro text: - a - b - c", Format::Text);
+        assert!(matches!(&t[1], Block::List { items, .. } if items.len() == 3));
+    }
+
+    #[test]
+    fn one_line_other_markers_and_numbers() {
+        let b = parse(
+            "Plan: 1. call Ada 2. send rev C 3. book the survey",
+            Format::Markdown,
+        );
+        assert!(
+            matches!(&b[1], Block::List { start: Some(1), items } if items.len() == 3),
+            "{b:?}"
+        );
+        let b = parse("Left: • the diagram • the survey", Format::Markdown);
+        assert!(
+            matches!(&b[1], Block::List { items, .. } if items.len() == 2),
+            "{b:?}"
+        );
+        let b = parse("Left: * the diagram * the survey", Format::Markdown);
+        assert!(
+            matches!(&b[1], Block::List { items, .. } if items.len() == 2),
+            "{b:?}"
+        );
+    }
+
+    #[test]
+    fn hyphens_and_single_dashes_are_not_lists() {
+        for s in [
+            "Send the e-post in 2-3 days - the operator is slow.",
+            "Pages 10-12 cover the re-test; see the follow-up.",
+            "It costs 5 - 10 kr, that is all.",
+            "Numbers 1. and nothing more",
+        ] {
+            let b = parse(s, Format::Markdown);
+            assert!(matches!(&b[..], [Block::Para(_)]), "{s}: {b:?}");
+        }
+        // With line breaks the markdown itself decides.
+        let b = parse("a - b - c\nd", Format::Markdown);
+        assert!(!b.iter().any(|b| matches!(b, Block::List { .. })), "{b:?}");
     }
 }

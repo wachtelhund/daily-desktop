@@ -216,6 +216,28 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "chat-inline-list",
+            "Act chat: an agent reply sent as one line with inline ' - **date:**' items",
+            with(chat_app(0), |a| set_turns(a, INLINE_LIST)),
+        ),
+        (
+            "act-summary-long",
+            "Act summary: a long 'Latest from your agent' (excerpt)",
+            with(chat_app(0), |a| {
+                set_turns(a, LONG_REPLY);
+                let _ = a.update(Message::ToggleSummary);
+            }),
+        ),
+        (
+            "act-summary-expanded",
+            "Act summary: 'Show more' opens the whole latest text (scrolls inside)",
+            with(chat_app(0), |a| {
+                set_turns(a, LONG_REPLY);
+                let _ = a.update(Message::ToggleSummary);
+                let _ = a.update(Message::ToggleLatest);
+            }),
+        ),
+        (
             "act-chat-memory",
             "Act chat: Decisions & facts, one fact in edit mode",
             with(chat_app(1), |a| {
@@ -1200,4 +1222,50 @@ fn steps_select_app() -> App {
     let _ = a.update(Message::OpenMatter(mi as u32));
     a.page_since = a.clock.boot;
     a
+}
+
+/// An agent reply exactly as one agent sent it: no line breaks, inline
+/// " - **date:**" items (fabricated content).
+const INLINE_LIST: &str = "Here is where the grid connection stands after this week's calls: \
+    - **24 nov:** Westbrook Grid confirmed they received the application and opened case 1182. \
+    - **1 dec:** They asked for the single-line diagram again with the new 1.2 MW inverter. \
+    - **3 dec:** The depot owner agreed to a site visit, but only on a weekday morning. \
+    - **7 dec:** The revised diagram (rev C) went out; no reply yet. \
+    - **8 dec:** Lena Ortiz asked whether the transformer survey can move to next week. \
+    The open question is the capacity confirmation; nothing else blocks the offer.";
+
+/// A long agent reply in markdown (over the summary's excerpt length).
+const LONG_REPLY: &str = "**Short version:** the application is accepted and one document is missing.\n\n\
+    ### What happens next\n\
+    1. Send the revised single-line diagram (`rev C`) to Westbrook Grid\n\
+    2. Confirm the 1.2 MW capacity with the depot owner before Thursday\n\
+    3. Book the transformer survey once the owner gives a date\n\n\
+    The operator usually answers within five working days. If they ask for a new load \
+    profile, the measurements from October are still valid, so nothing has to be redone. \
+    I will follow up on Monday if there is no reply by then, and I will keep the depot \
+    owner in the loop on every message that mentions the site visit.";
+
+/// The open chat's history: your question, then `reply` from the agent.
+fn set_turns(a: &mut App, reply: &str) {
+    use super::chat::{Role, Turn};
+    let at = |m: i64| (demo::now() - chrono::Duration::minutes(m)).with_timezone(&chrono::Utc);
+    let Some(c) = a.chat.as_mut() else {
+        return;
+    };
+    c.history = vec![
+        Turn {
+            role: Role::User,
+            text: "What happened with the grid connection this week?".into(),
+            ts: at(6),
+            request_id: "req-long".into(),
+            format: Default::default(),
+        },
+        Turn {
+            role: Role::Agent,
+            text: reply.into(),
+            ts: at(5),
+            request_id: "req-long".into(),
+            format: Default::default(),
+        },
+    ];
 }
