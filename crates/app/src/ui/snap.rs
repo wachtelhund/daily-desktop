@@ -589,7 +589,8 @@ fn every_screen_builds() {
 /// message the agent is still working on.
 fn chat_app(stage: u8) -> App {
     use super::chat::{Role, Turn};
-    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use super::fix::{Action, ActionStatus as S, Update};
+    use daily_core::ProposalActionType as T;
     use daily_core::Recipient;
     let mut a = demo_app(demo::snapshot());
     a.agent_missing = false;
@@ -642,7 +643,7 @@ fn chat_app(stage: u8) -> App {
     );
     let action = |id: &str, kind, title: &str, preview: &str, status| Action {
         action_id: id.into(),
-        kind,
+        legacy_type: Some(kind),
         title: title.into(),
         preview: preview.into(),
         editable_text: None,
@@ -657,6 +658,7 @@ fn chat_app(stage: u8) -> App {
         exec: None,
         wire: None,
         reply_guard: None,
+        ..Default::default()
     };
     let mut sent = action(
         "a1",
