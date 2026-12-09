@@ -121,7 +121,7 @@ const MAIL: &[M] = &[
     },
     M {
         from: "Figma",
-        subject: "Sofia mentioned you in Nod v2",
+        subject: "Sofia mentioned you in Roadmap v2",
         snippet: "\"@you does this sidebar density work for the 13-inch layout?\"",
         ago: 1500,
         unread: false,

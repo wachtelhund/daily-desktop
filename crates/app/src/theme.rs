@@ -449,7 +449,7 @@ pub const HEADING: FontTok = FontTok {
 
 pub fn theme() -> Theme {
     Theme::custom(
-        "Nod Dark",
+        "Quest! Dark",
         iced::theme::Palette {
             background: color::BG.get(),
             text: color::TEXT.get(),

@@ -264,7 +264,7 @@ pub fn sheet<'a>(pair: &'a super::pair::Pair) -> Element<'a, Message> {
                 .font(theme::SANS_BOLD),
             muted(
                 "Copy the link and paste it to your agent (Grok Bot, Claude, …). It sets \
-                 itself up. Nothing happens outside Nod until you approve it."
+                 itself up. Nothing happens outside Quest! until you approve it."
             )
             .size(size::BODY),
         ]

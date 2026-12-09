@@ -11,6 +11,8 @@ mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;
+#[cfg(test)]
+mod app_name;
 mod appearance;
 mod aura;
 mod behavior;
