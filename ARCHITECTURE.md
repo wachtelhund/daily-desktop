@@ -753,6 +753,12 @@ Owned by the `daily-update` agent: crate `daily-updater` (`lib.rs` versions/sour
   `Daily-<ver>-aarch64.zip` (legacy id `dev.wachtelhund.daily`: the only name and id the installed 0.4.x
   updater accepts), each with `.sha256` and, with `DAILY_MINISIGN_KEY`, `.minisig`. It prints the
   `gh release create` command for the operator. The repo stays `wachtelhund/daily-desktop`.
+- **Developer ID (v0.7.1)**: with `NOD_SIGN_IDENTITY` each bundle (Nod, Daily) is signed (inner `daily`
+  first, hardened runtime, `packaging/Nod.entitlements`), notarized (`notarytool --keychain-profile
+  ${NOD_NOTARY_PROFILE:-nod-notary}`), stapled and verified before zipping; the dmg likewise; any failure
+  fails the release. `NOD_SIGN_DRYRUN=1` prints the Apple commands (`scripts/test-release-sign.sh`).
+  Once the installed app has a Team ID, `stage()` refuses an update not signed by that team
+  (`install::check_signature`); ad-hoc installs skip the check. Details: `docs/UPDATING-SIGNED.md`.
 - **Daily → Nod (v0.5.0)**: the 0.4.x updater installs the `Daily-<ver>` asset by renaming the staged
   `Nod.app` to `~/Applications/Daily.app`, then its watchdog launches it. Once Nod is healthy it moves
   itself: `Daily.app` → `Nod.app`, `Daily.app.previous` → `Nod.app.previous`, and `Daily.app` becomes a
