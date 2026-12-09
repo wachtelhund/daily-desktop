@@ -328,6 +328,10 @@ pub mod layout {
     pub const EMPTY_W: f32 = 460.0;
     /// First-run logo tile.
     pub const HERO_LOGO: f32 = 64.0;
+    /// The search field in the Ongoing header (v0.10.0).
+    pub const FIND_W: f32 = 280.0;
+    /// The keyboard focus ring around an Ongoing card (v0.10.0).
+    pub const FOCUS_RING: f32 = 2.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1525,6 +1529,53 @@ pub fn focus_ring(_: &Theme) -> container::Style {
     container::Style {
         border: border(alpha(color::ACCENT.get(), 0.6), radius::MD),
         ..Default::default()
+    }
+}
+
+/// The keyboard focus ring around an Ongoing card (v0.10.0): a 2 px accent
+/// edge drawn over the card, no fill and no glow. Quest: gold (the card is
+/// a window in a dark frame, where the red accent does not read), with the
+/// Quest corner.
+pub fn focus_card(_: &Theme) -> container::Style {
+    let (c, r) = if quest() {
+        (quest::GOLD, quest_style::R)
+    } else {
+        (color::ACCENT.get(), radius::LG)
+    };
+    container::Style {
+        border: Border {
+            color: c,
+            width: layout::FOCUS_RING,
+            radius: r.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// A home filter chip tinted with a colour (the rarity chips, v0.10.0): the
+/// name in the colour; selected = a low tint of it and an edge in it.
+/// Untinted chips use [`chip`]. Quest: a stone plate like the rarity badge,
+/// gold-edged when selected.
+pub fn tint_chip(c: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        if quest() {
+            return quest_style::tint_chip(c, selected, hovered);
+        }
+        let (bg, edge) = if selected {
+            (alpha(c, 0.18), c)
+        } else if hovered {
+            (alpha(c, 0.08), alpha(c, 0.7))
+        } else {
+            (color::SURFACE_2.get(), alpha(c, 0.4))
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: c,
+            border: border(edge, radius::MD),
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }
 
