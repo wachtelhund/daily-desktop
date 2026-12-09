@@ -464,7 +464,7 @@ People, domains and projects in `mute` are never above `common`. Rarity is not `
 `priority` orders the list, rarity marks the few that stand out. Most matters stay `common`;
 if everything glows, nothing does.
 
-<!-- check: pending-matters -->
+<!-- check: matters -->
 ```json
 {"schema":"v1","source":"agent","mode":"merge",
  "items":[
@@ -734,8 +734,9 @@ Results upsert by `request_id`: push again to move the status forward (`running`
 Fields you leave out keep their earlier value. Unknown `request_id`s are ignored with a warning.
 
 **Always send `status`.** Nod 0.8.2 tolerates a result without one: it derives `needs_you`
-when the result has a `proposal`, `draft` or `actions`, and `done` otherwise, and records an
-ingest warning. Older Nod versions reject the whole result ("missing field `status`"). In the
+when the result has a `proposal`, `draft` or `actions`, and `done` when it has only a
+`summary`, and records an ingest warning. A result with no status and none of those is still
+rejected. Older Nod versions reject the whole result ("missing field `status`"). In the
 same way, the envelope holds only `schema`, `source` and `items` (plus `mode` for matters):
 `kind` and `request_id` belong **inside** each item. Nod 0.8.2 ignores extra top-level fields
 with a warning; older versions reject the payload.
@@ -755,7 +756,7 @@ panel's "Latest from your agent" and in Activity details:
 
 Keep messages short: a sentence or two, then a short list if there are several points.
 
-<!-- check: pending-agent -->
+<!-- check: agent -->
 ```json
 {"schema":"v1","source":"agent","items":[
   {"request_id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","kind":"ask","status":"done","format":"markdown",
@@ -1017,8 +1018,9 @@ a stateless agent run can continue it:
 - `thread`: the last 20 turns or fewer **before** this message, oldest first. It is `[]` on the
   first message. The new message is only in `prompt`.
 - Turn: `role` `user` or `agent`, `text` up to 4000 chars (longer is cut with "…"), `ts`, and
-  `request_id` (a user turn and the agent's answer share it). From Nod 0.8.2 a turn may carry
-  `format` (`markdown`, the default, `text` or `html`): the format the text was written in.
+  `request_id` (a user turn and the agent's answer share it). From Nod 0.8.2 an agent turn may
+  carry `format` (`markdown`, the default, `text` or `html`): the format its result used. User
+  turns are plain text.
 - An agent turn's text is the result's `summary` (or `error`), plus one line per proposal action:
   `[<action id> <kind>: <status>] <label>`. `do_it` runs on the matter appear as turns too.
 - A dismiss on the matter appears as a user turn `Dismissed "<action label>": <comment>`
