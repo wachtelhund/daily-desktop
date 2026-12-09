@@ -222,7 +222,14 @@ fn answer<'a>(app: &'a App, fi: usize) -> Element<'a, Message> {
                 c = c.push(plain(summary));
             }
             for (ai, a) in actions.iter().enumerate() {
-                c = c.push(fix::action_card(fixes, fi, ai, a, f.since, now));
+                c = c.push(fix::action_card(
+                    fixes,
+                    fix::Slot::Fix(fi, ai),
+                    &f.request_id,
+                    a,
+                    f.since,
+                    now,
+                ));
             }
             c.into()
         }
@@ -318,7 +325,14 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
     .align_y(Alignment::Start);
 
     let list = entries(&app.fixes, c);
-    let body: Element<'a, Message> = if list.is_empty() {
+    // The matter's own actions follow the conversation (newest at the bottom).
+    let actions = app
+        .snap
+        .matters
+        .iter()
+        .position(|m| m.id == c.matter_id)
+        .and_then(|mi| super::ongoing::action_cards(app, mi as u32));
+    let body: Element<'a, Message> = if list.is_empty() && actions.is_none() {
         empty(name)
     } else {
         let mut col = Column::new().spacing(space::LG);
@@ -361,6 +375,12 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
                 app.note_turn(rid, b);
                 Some(iced::Vector::ZERO)
             }));
+        }
+        if let Some(cards) = actions {
+            col = col.push(
+                column![faint("Actions on this matter").size(size::SMALL), cards]
+                    .spacing(space::SM),
+            );
         }
         let content = super::shift::shift(
             container(col).padding(iced::Padding {

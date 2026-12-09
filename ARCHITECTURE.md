@@ -359,6 +359,21 @@ local `claude -p` path only keeps priority/insight badges.
   step the matter's `updated_at` becomes now. Matters accept `merge` pushes (`deleted` removes).
 - **Sync state**: `agent::sync_state() -> Idle | Running{since} | Done{at} | Failed{at, error}` from the
   store, so the button and the tray survive restarts; no answer within 30 min counts as failed.
+- **Agent-defined actions (v0.5.3)**: `ProposalAction` is the agent's own action: `id` (Rust
+  `action_id`), free `kind`, `label`, `description`, `params` (opaque, returned unchanged), `fields`
+  (`ActionField`, max 5), `confirm_text`, `danger`, status/link/error/error_code. Nod never branches on `kind`.
+  `ingest::parse_actions` reads both shapes for `proposal.actions[]` and matters' `actions[]` (a bad action is
+  a warning, the rest kept; mixing legacy and new keys is refused); `upsert_action` merges by id (status-only
+  pushes allowed; never back to proposed). Legacy actions keep `legacy_type`/`title`/`preview`/... and
+  `ProposalAction::normalize` (core, the only place that reads legacy types) derives the new fields; it runs on
+  ingest and on every read (`normalized_actions` on `Proposal.actions` / `Matter.actions`), so stored
+  proposals keep working. Legacy-only behaviour: "Already replied", approve done -> `sent` for mail types,
+  `edited_text`. Approve body `{action_id, kind, params, inputs, matter_id, request_id, action}` (+ legacy
+  `edited_text`), filled by `agent::fill_approve` from the stored action (required fields checked); dismiss
+  `{action_id, request_id, matter_id}`. `Request::ApproveAction {owner: ActionOwner::{Request, Matter},
+  action_id, inputs}` and `Request::DismissMatterAction`; optimistic state and approve/dismiss results
+  move the action wherever it lives (`agent::Moved`). serde_json runs with `preserve_order`, so `params` keep
+  the agent's key order byte for byte (numbers are re-printed by serde_json).
 - **Act chat and matter memory (v0.5.2)**: `daily_store::memory::MemoryDb` is a separate SQLite file,
   `<NOD_HOME or ~/.nod>/memory.sqlite` (dir 0700, file 0600, WAL, own `user_version` migrations), with
   tables `turns`, `decisions`, `facts` keyed by `matter_id` (memory may exist for a matter not pushed yet);

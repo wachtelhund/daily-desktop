@@ -25,9 +25,9 @@ use daily_core::matters::{
 };
 use daily_core::text::decode_entities;
 use daily_core::{
-    ActionStatus, AgentAction, AgentItem, AgentKind, AgentResult, ArcItem, ArcKind, Attendance,
-    CalendarEvent, MailItem, Proposal, ProposalAction, ProposalActionType, Recipient, ResultStatus,
-    Window,
+    ActionField, ActionStatus, AgentAction, AgentItem, AgentKind, AgentResult, ArcItem, ArcKind,
+    Attendance, CalendarEvent, FieldType, MailItem, Proposal, ProposalAction, ProposalActionType,
+    Recipient, ResultStatus, Window,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1006,6 +1006,9 @@ struct MatterV1 {
     sources: Vec<MatterSourceV1>,
     #[serde(default)]
     tags: Vec<String>,
+    /// Agent-defined actions, upserted by id over the stored ones (absent = keep them).
+    #[serde(default)]
+    actions: Option<Vec<Value>>,
 }
 
 /// A validated matters payload.
@@ -1017,6 +1020,9 @@ pub struct MattersBatch {
     pub items: Vec<Matter>,
     pub deleted: Vec<String>,
     pub warnings: Vec<String>,
+    /// Matter id -> action updates (`items[].actions`), merged over the stored actions by id
+    /// (the matters in `items` carry `actions: []`).
+    pub actions: std::collections::BTreeMap<String, Vec<ActionUpdate>>,
 }
 
 /// One-line text: entities decoded, whitespace collapsed; error when longer than `max` chars
@@ -1083,6 +1089,8 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
             });
     let mut ids = HashSet::new();
     let mut items = Vec::with_capacity(env.items.len().min(MAX_MATTERS));
+    let mut warnings = Vec::new();
+    let mut actions = std::collections::BTreeMap::new();
     for (i, raw) in env.items.into_iter().enumerate().take(MAX_MATTERS) {
         let m: MatterV1 = match serde_json::from_value(raw) {
             Ok(m) => m,
@@ -1198,7 +1206,20 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
             .map(|t| one_line(t))
             .filter(|t| !t.is_empty() && t.chars().count() <= 40)
             .collect();
+        if let Some(raw) = &m.actions {
+            if raw.len() > MAX_MATTER_ACTIONS {
+                e.push(
+                    p("actions"),
+                    format!("at most {MAX_MATTER_ACTIONS} actions"),
+                );
+            }
+            actions.insert(
+                m.id.clone(),
+                parse_actions(&p("actions"), raw, &mut warnings),
+            );
+        }
         items.push(Matter {
+            actions: Vec::new(),
             title,
             status,
             state: m.state,
@@ -1226,7 +1247,8 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
         generated_at,
         items,
         deleted,
-        warnings: Vec::new(),
+        warnings,
+        actions,
     })
 }
 
@@ -1272,6 +1294,8 @@ pub fn sample_matters() -> Value {
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
 /// Most actions in one proposal.
 pub const MAX_PROPOSAL_ACTIONS: usize = 3;
+/// Most actions on one matter.
+pub const MAX_MATTER_ACTIONS: usize = 10;
 /// Most hint actions in an `ask` answer.
 pub const MAX_HINTS: usize = 10;
 
@@ -1340,8 +1364,10 @@ struct ActionV1 {
 struct ProposalV1 {
     #[serde(default)]
     summary: Option<String>,
+    /// Parsed one by one by [`parse_actions`] (a bad action is a warning).
     #[serde(default)]
-    actions: Vec<ActionV1>,
+    #[allow(dead_code, reason = "read from the raw payload")]
+    actions: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1375,11 +1401,19 @@ struct AgentV1 {
     memory_remove: Option<Value>,
 }
 
-/// One action update: fields the agent sent (absent = keep what Nod has).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One action update: fields the agent sent (absent = keep what Nod has). New-shape actions
+/// fill `kind`..`danger`; legacy ones `legacy_type`..`exec` (normalized when merged).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionUpdate {
     pub action_id: String,
-    pub kind: Option<ProposalActionType>,
+    pub kind: Option<String>,
+    pub label: Option<String>,
+    pub description: Option<String>,
+    pub params: Option<Value>,
+    pub fields: Option<Vec<ActionField>>,
+    pub confirm_text: Option<String>,
+    pub danger: Option<bool>,
+    pub legacy_type: Option<ProposalActionType>,
     pub title: Option<String>,
     pub preview: Option<String>,
     pub editable_text: Option<String>,
@@ -1387,11 +1421,11 @@ pub struct ActionUpdate {
     pub cc: Option<Vec<Recipient>>,
     pub subject: Option<String>,
     pub target: Option<AgentItem>,
+    pub exec: Option<Value>,
     pub status: Option<ActionStatus>,
     pub link: Option<String>,
     pub error: Option<String>,
     pub error_code: Option<String>,
-    pub exec: Option<Value>,
     /// The action object as received, minus status/link/error/error_code.
     pub wire: Map<String, Value>,
 }
@@ -1415,8 +1449,8 @@ pub struct AgentUpdate {
     pub error_code: Option<String>,
     /// `memory_add` / `memory_remove` (absent = keep everything).
     pub memory: Option<daily_core::matters::MemoryChange>,
-    /// Memory entries that were skipped or cut (the rest of the result is kept).
-    pub memory_warnings: Vec<String>,
+    /// Actions and memory entries that were skipped or cut (the rest of the result is kept).
+    pub item_warnings: Vec<String>,
 }
 
 /// A validated `nod ingest agent` payload.
@@ -1513,7 +1547,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
     let mut ids = HashSet::new();
     let mut items = Vec::new();
     for (i, raw) in env.items.into_iter().enumerate() {
-        let mut memory_warnings = Vec::new();
+        let mut item_warnings = Vec::new();
         let raw_actions: Vec<Value> = raw
             .pointer("/proposal/actions")
             .and_then(Value::as_array)
@@ -1545,79 +1579,23 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
         let (mut proposal_summary, mut proposal_actions) = (None, None);
         if let Some(pr) = a.proposal {
             if !a.kind.proposes() {
-                e.push(p("proposal"), "only for kinds \"fix\" and \"act\"");
+                e.push(
+                    p("proposal"),
+                    "only for kinds \"fix\", \"act\" and \"do_it\"",
+                );
             }
-            if pr.actions.len() > MAX_PROPOSAL_ACTIONS {
+            if raw_actions.len() > MAX_PROPOSAL_ACTIONS {
                 e.push(
                     p("proposal.actions"),
                     format!("at most {MAX_PROPOSAL_ACTIONS} actions"),
                 );
             }
             proposal_summary = short(pr.summary, MAX_TEXT_CHARS);
-            let mut seen = HashSet::new();
-            let mut out = Vec::new();
-            for (j, x) in pr.actions.into_iter().enumerate() {
-                let q = format!("items[{i}].proposal.actions[{j}]");
-                check_id(&mut e, &format!("{q}.action_id"), &x.action_id, &mut seen);
-                check_link(&mut e, &format!("{q}.link"), &x.link);
-                let mut people = |field: &str, v: Option<Vec<RecipientV1>>| {
-                    v.map(|v| {
-                        v.into_iter()
-                            .enumerate()
-                            .map(|(k, r)| {
-                                let email = r.email.trim().to_owned();
-                                if !email.contains('@') || email.len() > 320 {
-                                    e.push(
-                                        format!("{q}.{field}[{k}].email"),
-                                        "not an email address",
-                                    );
-                                }
-                                Recipient {
-                                    name: short(r.name, 200),
-                                    email,
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                };
-                let to = people("to", x.to);
-                let cc = people("cc", x.cc);
-                if let Some(ex) = &x.exec {
-                    check_exec(&mut e, &format!("{q}.exec"), ex);
-                }
-                let mut wire = raw_actions
-                    .get(j)
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                for k in ["status", "link", "error", "error_code"] {
-                    wire.remove(k);
-                }
-                out.push(ActionUpdate {
-                    action_id: x.action_id,
-                    kind: x.kind,
-                    title: short(x.title, 200),
-                    preview: x
-                        .preview
-                        .map(|t| cut_chars(decode_entities(&t).trim(), MAX_SNIPPET_CHARS * 10).0),
-                    editable_text: long_text(
-                        &mut e,
-                        &format!("{q}.editable_text"),
-                        x.editable_text,
-                    ),
-                    to,
-                    cc,
-                    subject: short(x.subject, MAX_TEXT_CHARS),
-                    target: x.target,
-                    status: x.status,
-                    link: x.link,
-                    error: short(x.error, MAX_TEXT_CHARS),
-                    error_code: code(&mut e, &format!("{q}.error_code"), x.error_code),
-                    exec: x.exec,
-                    wire,
-                });
-            }
-            proposal_actions = Some(out);
+            proposal_actions = Some(parse_actions(
+                &p("proposal.actions"),
+                &raw_actions,
+                &mut item_warnings,
+            ));
         }
         items.push(AgentUpdate {
             request_id: a.request_id,
@@ -1642,10 +1620,10 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                     &p(""),
                     a.memory_add.as_ref(),
                     a.memory_remove.as_ref(),
-                    &mut memory_warnings,
+                    &mut item_warnings,
                 )
             }),
-            memory_warnings,
+            item_warnings,
         });
     }
     e.finish()?;
@@ -1653,6 +1631,428 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
         items,
         warnings: Vec::new(),
     })
+}
+
+/// Limits of an agent-defined action (v0.5.3).
+pub const MAX_ACTION_LABEL: usize = 120;
+pub const MAX_ACTION_KIND: usize = 64;
+pub const MAX_ACTION_DESCRIPTION: usize = 2000;
+pub const MAX_ACTION_FIELDS: usize = 5;
+pub const MAX_CONFIRM_TEXT: usize = 60;
+/// Keys of the new action shape and of the legacy one (an action may not mix them).
+const NEW_KEYS: &[&str] = &[
+    "id",
+    "label",
+    "kind",
+    "description",
+    "params",
+    "fields",
+    "confirm_text",
+    "danger",
+];
+const LEGACY_KEYS: &[&str] = &[
+    "action_id",
+    "type",
+    "title",
+    "preview",
+    "exec",
+    "editable_text",
+    "subject",
+    "to",
+    "cc",
+    "target",
+];
+const STATUS_KEYS: &[&str] = &["status", "link", "error", "error_code"];
+
+/// Parse `proposal.actions[]` / a matter's `actions[]`: each action in the new shape or the
+/// legacy one. A bad action is skipped with a warning; the rest are kept.
+pub fn parse_actions(path: &str, raw: &[Value], warnings: &mut Vec<String>) -> Vec<ActionUpdate> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (j, v) in raw.iter().enumerate() {
+        let q = format!("{path}[{j}]");
+        let mut e = Errs(Vec::new());
+        let u = parse_action(&mut e, &q, v, warnings);
+        if let Some(u) = &u
+            && !seen.insert(u.action_id.clone())
+        {
+            e.push(format!("{q}.id"), "duplicate id");
+        }
+        match (u, e.0.is_empty()) {
+            (Some(u), true) => out.push(u),
+            _ => warnings.extend(e.0.into_iter().map(|m| format!("{m}; action skipped"))),
+        }
+    }
+    out
+}
+
+fn status_fields(e: &mut Errs, q: &str, o: &Map<String, Value>, u: &mut ActionUpdate) {
+    if let Some(v) = o.get("status").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<ActionStatus>(v.clone()) {
+            Ok(s) => u.status = Some(s),
+            Err(_) => e.push(
+                format!("{q}.status"),
+                "use proposed|approved|running|sending|sent|done|failed|dismissed",
+            ),
+        }
+    }
+    let text = |e: &mut Errs, k: &str| -> Option<String> {
+        match o.get(k) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                e.push(format!("{q}.{k}"), "must be a string");
+                None
+            }
+        }
+    };
+    u.link = text(e, "link");
+    check_link(e, &format!("{q}.link"), &u.link);
+    u.error = short(text(e, "error"), MAX_TEXT_CHARS);
+    let c = text(e, "error_code");
+    u.error_code = code(e, &format!("{q}.error_code"), c);
+}
+
+fn parse_action(
+    e: &mut Errs,
+    q: &str,
+    v: &Value,
+    warnings: &mut Vec<String>,
+) -> Option<ActionUpdate> {
+    let Some(o) = v.as_object() else {
+        e.push(q, "must be an object");
+        return None;
+    };
+    let has = |keys: &[&str]| keys.iter().any(|k| o.contains_key(*k));
+    let (new, legacy) = (has(NEW_KEYS), has(LEGACY_KEYS));
+    if new && legacy {
+        e.push(
+            q,
+            "mixes legacy keys (action_id, type, title, ...) and new ones (id, label, kind, ...)",
+        );
+        return None;
+    }
+    let mut wire = o.clone();
+    for k in STATUS_KEYS {
+        wire.remove(*k);
+    }
+    if legacy || !new {
+        return parse_legacy_action(e, q, v, wire);
+    }
+    let mut u = ActionUpdate {
+        wire,
+        ..ActionUpdate::default()
+    };
+    for k in o.keys() {
+        if !NEW_KEYS.contains(&k.as_str()) && !STATUS_KEYS.contains(&k.as_str()) {
+            warnings.push(format!("{q}.{k}: unknown field; ignored"));
+        }
+    }
+    let str_of = |e: &mut Errs, k: &str| -> Option<String> {
+        match o.get(k) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                e.push(format!("{q}.{k}"), "must be a string");
+                None
+            }
+        }
+    };
+    match str_of(e, "id") {
+        Some(id) if !id.trim().is_empty() && id.len() <= MAX_ID_LEN => u.action_id = id,
+        _ => e.push(format!("{q}.id"), "required: a short unique string"),
+    }
+    if let Some(l) = str_of(e, "label") {
+        let l = one_line(&decode_entities(&l));
+        if l.is_empty() || l.chars().count() > MAX_ACTION_LABEL {
+            e.push(
+                format!("{q}.label"),
+                format!("1 to {MAX_ACTION_LABEL} characters"),
+            );
+        }
+        u.label = Some(l);
+    }
+    if let Some(k) = str_of(e, "kind") {
+        if k.is_empty()
+            || k.len() > MAX_ACTION_KIND
+            || !k
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+        {
+            e.push(
+                format!("{q}.kind"),
+                format!("1 to {MAX_ACTION_KIND} characters of [a-z0-9._-], e.g. \"mail.reply\""),
+            );
+        }
+        u.kind = Some(k);
+    }
+    if let Some(d) = str_of(e, "description") {
+        let d = decode_entities(&d).trim().to_owned();
+        if d.chars().count() > MAX_ACTION_DESCRIPTION {
+            e.push(
+                format!("{q}.description"),
+                format!("longer than {MAX_ACTION_DESCRIPTION} characters"),
+            );
+        }
+        u.description = Some(d);
+    }
+    if let Some(p) = o.get("params").filter(|v| !v.is_null()) {
+        check_exec(e, &format!("{q}.params"), p);
+        u.params = Some(p.clone());
+    }
+    if let Some(f) = o.get("fields").filter(|v| !v.is_null()) {
+        u.fields = Some(parse_fields(e, &format!("{q}.fields"), f));
+    }
+    if let Some(c) = str_of(e, "confirm_text") {
+        let c = one_line(&c);
+        if c.is_empty() || c.chars().count() > MAX_CONFIRM_TEXT {
+            e.push(
+                format!("{q}.confirm_text"),
+                format!("1 to {MAX_CONFIRM_TEXT} characters"),
+            );
+        }
+        u.confirm_text = Some(c);
+    }
+    match o.get("danger") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(b)) => u.danger = Some(*b),
+        Some(_) => e.push(format!("{q}.danger"), "must be true or false"),
+    }
+    status_fields(e, q, o, &mut u);
+    Some(u)
+}
+
+fn parse_fields(e: &mut Errs, q: &str, v: &Value) -> Vec<ActionField> {
+    let Some(a) = v.as_array() else {
+        e.push(q, "must be an array");
+        return Vec::new();
+    };
+    if a.len() > MAX_ACTION_FIELDS {
+        e.push(q, format!("at most {MAX_ACTION_FIELDS} fields"));
+    }
+    let mut names = HashSet::new();
+    let mut out = Vec::new();
+    for (k, f) in a.iter().enumerate() {
+        let p = format!("{q}[{k}]");
+        let Some(o) = f.as_object() else {
+            e.push(&p, "must be an object");
+            continue;
+        };
+        let s = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);
+        let name = s("name").unwrap_or_default();
+        if name.trim().is_empty() || name.len() > 64 || !names.insert(name.clone()) {
+            e.push(
+                format!("{p}.name"),
+                "required, unique, at most 64 characters",
+            );
+        }
+        let label = one_line(&decode_entities(
+            &s("label").unwrap_or_else(|| name.clone()),
+        ));
+        if label.chars().count() > MAX_ACTION_LABEL {
+            e.push(
+                format!("{p}.label"),
+                format!("longer than {MAX_ACTION_LABEL} characters"),
+            );
+        }
+        let kind = match o.get("type").and_then(Value::as_str) {
+            None | Some("text") => FieldType::Text,
+            Some("textarea") => FieldType::Textarea,
+            Some(_) => {
+                e.push(format!("{p}.type"), "use \"text\" or \"textarea\"");
+                FieldType::Text
+            }
+        };
+        let value = match o.get("value") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(v)) => decode_entities(v).into_owned(),
+            Some(_) => {
+                e.push(format!("{p}.value"), "must be a string");
+                String::new()
+            }
+        };
+        if value.len() > MAX_DRAFT_BYTES {
+            e.push(
+                format!("{p}.value"),
+                format!("longer than {} KiB", MAX_DRAFT_BYTES / 1024),
+            );
+        }
+        let required = match o.get("required") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                e.push(format!("{p}.required"), "must be true or false");
+                false
+            }
+        };
+        out.push(ActionField {
+            name,
+            label,
+            kind,
+            value,
+            required,
+        });
+    }
+    out
+}
+
+/// A legacy action (`action_id`, `type`, `title`, `preview`, `exec`, ...).
+fn parse_legacy_action(
+    e: &mut Errs,
+    q: &str,
+    v: &Value,
+    wire: Map<String, Value>,
+) -> Option<ActionUpdate> {
+    let x: ActionV1 = match serde_json::from_value(v.clone()) {
+        Ok(x) => x,
+        Err(err) => {
+            e.push(q, err);
+            return None;
+        }
+    };
+    if x.action_id.trim().is_empty() || x.action_id.len() > MAX_ID_LEN {
+        e.push(format!("{q}.action_id"), "required: a short unique string");
+    }
+    check_link(e, &format!("{q}.link"), &x.link);
+    let mut people = |field: &str, v: Option<Vec<RecipientV1>>| {
+        v.map(|v| {
+            v.into_iter()
+                .enumerate()
+                .map(|(k, r)| {
+                    let email = r.email.trim().to_owned();
+                    if !email.contains('@') || email.len() > 320 {
+                        e.push(format!("{q}.{field}[{k}].email"), "not an email address");
+                    }
+                    Recipient {
+                        name: short(r.name, 200),
+                        email,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let to = people("to", x.to);
+    let cc = people("cc", x.cc);
+    if let Some(ex) = &x.exec {
+        check_exec(e, &format!("{q}.exec"), ex);
+    }
+    Some(ActionUpdate {
+        action_id: x.action_id,
+        legacy_type: x.kind,
+        title: short(x.title, 200),
+        preview: x
+            .preview
+            .map(|t| cut_chars(decode_entities(&t).trim(), MAX_SNIPPET_CHARS * 10).0),
+        editable_text: long_text(e, &format!("{q}.editable_text"), x.editable_text),
+        to,
+        cc,
+        subject: short(x.subject, MAX_TEXT_CHARS),
+        target: x.target,
+        status: x.status,
+        link: x.link,
+        error: short(x.error, MAX_TEXT_CHARS),
+        error_code: code(e, &format!("{q}.error_code"), x.error_code),
+        exec: x.exec,
+        wire,
+        ..ActionUpdate::default()
+    })
+}
+
+/// Apply an update to a known action: present fields win; a later agent status wins, but
+/// nothing goes back to `proposed` once the user acted (or the agent moved it). Then normalized.
+pub fn update_action(a: &mut ProposalAction, x: ActionUpdate) {
+    macro_rules! set {
+        ($($f:ident),*) => {$(
+            if let Some(v) = x.$f {
+                a.$f = v;
+            }
+        )*};
+    }
+    macro_rules! set_opt {
+        ($($f:ident),*) => {$(
+            if x.$f.is_some() {
+                a.$f = x.$f;
+            }
+        )*};
+    }
+    set!(kind, label, fields, danger, title, preview, to, cc);
+    set_opt!(
+        description,
+        params,
+        confirm_text,
+        editable_text,
+        subject,
+        target,
+        exec,
+        link,
+        error,
+        error_code
+    );
+    if x.legacy_type.is_some() {
+        a.legacy_type = x.legacy_type;
+    }
+    if let Some(v) = x.status
+        && !(v == ActionStatus::Proposed && a.status != ActionStatus::Proposed)
+    {
+        a.status = v;
+    }
+    let w = a.wire.get_or_insert_with(Map::new);
+    for (k, v) in x.wire {
+        w.insert(k, v);
+    }
+    a.normalize();
+}
+
+/// A new action from its first push: new shape needs `kind` and `label`; legacy needs `type`,
+/// `title` and `preview` (and a `send_mail` needs `to` and `editable_text`).
+pub fn new_action(x: ActionUpdate) -> Result<ProposalAction, String> {
+    if x.legacy_type.is_none() {
+        if x.kind.is_none() || x.label.is_none() {
+            return Err(format!(
+                "new action {:?} needs kind and label (legacy: type, title and preview)",
+                x.action_id
+            ));
+        }
+    } else {
+        if x.title.is_none() || x.preview.is_none() {
+            return Err(format!(
+                "new action {:?} needs type, title and preview",
+                x.action_id
+            ));
+        }
+        if x.legacy_type == Some(ProposalActionType::SendMail)
+            && (x.to.as_ref().is_none_or(Vec::is_empty) || x.editable_text.is_none())
+        {
+            return Err(format!(
+                "send_mail action {:?} needs to and editable_text",
+                x.action_id
+            ));
+        }
+    }
+    let mut a = ProposalAction {
+        action_id: x.action_id.clone(),
+        ..ProposalAction::default()
+    };
+    update_action(&mut a, x);
+    Ok(a)
+}
+
+/// Upsert an update into a list of actions (by id). Err = a warning: the update is ignored.
+pub fn upsert_action(
+    list: &mut Vec<ProposalAction>,
+    x: ActionUpdate,
+    max: usize,
+) -> Result<(), String> {
+    match list.iter_mut().find(|a| a.action_id == x.action_id) {
+        Some(a) => update_action(a, x),
+        None => {
+            if list.len() >= max {
+                return Err(format!("at most {max} actions"));
+            }
+            list.push(new_action(x)?);
+        }
+    }
+    Ok(())
 }
 
 fn memory_ts(v: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -1964,98 +2364,9 @@ pub fn merge_result(
             p.summary = s;
         }
         for x in u.proposal_actions.into_iter().flatten() {
-            match p.actions.iter_mut().find(|a| a.action_id == x.action_id) {
-                Some(a) => {
-                    if let Some(v) = x.kind {
-                        a.kind = v;
-                    }
-                    if let Some(v) = x.title {
-                        a.title = v;
-                    }
-                    if let Some(v) = x.preview {
-                        a.preview = v;
-                    }
-                    if x.editable_text.is_some() {
-                        a.editable_text = x.editable_text;
-                    }
-                    if let Some(v) = x.to {
-                        a.to = v;
-                    }
-                    if let Some(v) = x.cc {
-                        a.cc = v;
-                    }
-                    if x.subject.is_some() {
-                        a.subject = x.subject;
-                    }
-                    if x.target.is_some() {
-                        a.target = x.target;
-                    }
-                    // A later agent status wins, but an action never goes back to proposed once
-                    // the user acted on it (optimistic approve/dismiss, or the agent moved it).
-                    if let Some(v) = x.status
-                        && !(v == ActionStatus::Proposed && a.status != ActionStatus::Proposed)
-                    {
-                        a.status = v;
-                    }
-                    if x.link.is_some() {
-                        a.link = x.link;
-                    }
-                    if x.error.is_some() {
-                        a.error = x.error;
-                    }
-                    if x.error_code.is_some() {
-                        a.error_code = x.error_code;
-                    }
-                    if x.exec.is_some() {
-                        a.exec = x.exec;
-                    }
-                    let w = a.wire.get_or_insert_with(Map::new);
-                    for (k, v) in x.wire {
-                        w.insert(k, v);
-                    }
-                }
-                None => {
-                    let (Some(kind), Some(title), Some(preview)) = (x.kind, x.title, x.preview)
-                    else {
-                        return Err(format!(
-                            "{}: new action {:?} needs type, title and preview",
-                            u.request_id, x.action_id
-                        ));
-                    };
-                    if kind == ProposalActionType::SendMail
-                        && (x.to.as_ref().is_none_or(Vec::is_empty) || x.editable_text.is_none())
-                    {
-                        return Err(format!(
-                            "{}: send_mail action {:?} needs to and editable_text",
-                            u.request_id, x.action_id
-                        ));
-                    }
-                    if p.actions.len() >= MAX_PROPOSAL_ACTIONS {
-                        return Err(format!(
-                            "{}: a proposal has at most {MAX_PROPOSAL_ACTIONS} actions",
-                            u.request_id
-                        ));
-                    }
-                    p.actions.push(ProposalAction {
-                        action_id: x.action_id,
-                        kind,
-                        title,
-                        preview,
-                        editable_text: x.editable_text,
-                        to: x.to.unwrap_or_default(),
-                        cc: x.cc.unwrap_or_default(),
-                        subject: x.subject,
-                        target: x.target,
-                        exec: x.exec,
-                        status: x.status.unwrap_or(ActionStatus::Proposed),
-                        link: x.link,
-                        error: x.error,
-                        error_code: x.error_code,
-                        wire: Some(x.wire),
-                        reply_guard: None,
-                    });
-                }
-            }
+            let id = x.action_id.clone();
+            upsert_action(&mut p.actions, x, MAX_PROPOSAL_ACTIONS)
+                .map_err(|w| format!("{}: action {id:?}: {w}", u.request_id))?;
         }
         r.proposal = Some(p);
     }
@@ -2064,6 +2375,34 @@ pub fn merge_result(
 
 /// Fabricated example: the agent answers a `fix` request with a proposal.
 pub fn sample_agent() -> Value {
+    serde_json::json!({
+        "schema": "v1",
+        "source": "agent",
+        "items": [{
+            "request_id": "6f1c2a9e-3b4d-4e5f-8a7b-0c1d2e3f4a5b",
+            "kind": "fix",
+            "status": "done",
+            "summary": "The supplier asks for a delivery date; Ada handles deliveries.",
+            "proposal": {
+                "summary": "Forward to Ada and confirm receipt to the sender.",
+                "actions": [{
+                    "id": "a1",
+                    "label": "Forward to Ada",
+                    "kind": "mail.forward",
+                    "description": "Forwards \"Delivery date?\" to ada@example.com with the note below.",
+                    "params": {"thread_id": "thr-77", "message_id": "msg-18c2f0a1", "to": ["ada@example.com"]},
+                    "fields": [{"name": "body", "label": "Note", "type": "textarea",
+                                "value": "Hi Ada, could you confirm the delivery date? Thanks!", "required": true}],
+                    "confirm_text": "Approve & send",
+                    "status": "proposed"
+                }]
+            }
+        }]
+    })
+}
+
+/// The same answer with a legacy (Nod < 0.5.3) action: still accepted, normalized on ingest.
+pub fn sample_agent_legacy() -> Value {
     serde_json::json!({
         "schema": "v1",
         "source": "agent",
@@ -2098,6 +2437,19 @@ mod tests {
         r.unwrap_err().errors
     }
 
+    /// Payload errors, or (a bad action is not one) the warnings of the kept items.
+    fn problems(v: &Value) -> String {
+        match parse_agent(v) {
+            Err(e) => e.errors.join("\n"),
+            Ok(b) => b
+                .items
+                .iter()
+                .flat_map(|u| u.item_warnings.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
+
     const BASE: &str = "https://arc.example.invalid/";
 
     /// Addendum 2: act proposals, mail sends through approve (cc, subject, sending -> sent).
@@ -2117,8 +2469,9 @@ mod tests {
         let u = parse_agent(&v).unwrap().items.remove(0);
         let r = merge_result(None, u, now).unwrap();
         let a = &r.proposal.as_ref().unwrap().actions[0];
-        assert_eq!(a.kind, ProposalActionType::SendMail);
-        assert!(a.kind.sends_mail());
+        assert_eq!(a.legacy_type, Some(ProposalActionType::SendMail));
+        assert_eq!(a.kind, "send_mail");
+        assert!(a.legacy_sends_mail());
         assert_eq!(a.cc[0].email, "bo@example.com");
         assert_eq!(a.subject.as_deref(), Some("Re: Delivery & dates"));
 
@@ -2153,7 +2506,11 @@ mod tests {
         // cc addresses are checked; proposals stay limited to fix and act.
         let mut bad = v.clone();
         bad["items"][0]["proposal"]["actions"][0]["cc"] = json!([{"email": "nobody"}]);
-        assert!(errs(parse_agent(&bad)).join("\n").contains("cc[0].email"));
+        let w = problems(&bad);
+        assert!(
+            w.contains("cc[0].email") && w.contains("action skipped"),
+            "{w}"
+        );
         bad["items"][0]["kind"] = json!("ask");
         assert!(
             errs(parse_agent(&bad))
@@ -2199,7 +2556,7 @@ mod tests {
 
     #[test]
     fn agent_results_validate_strictly() {
-        let b = parse_agent(&sample_agent()).unwrap();
+        let b = parse_agent(&sample_agent_legacy()).unwrap();
         let u = &b.items[0];
         assert_eq!(u.kind, AgentKind::Fix);
         assert_eq!(
@@ -2208,9 +2565,9 @@ mod tests {
         );
 
         let bad = |patch: &dyn Fn(&mut Value)| {
-            let mut v = sample_agent();
+            let mut v = sample_agent_legacy();
             patch(&mut v);
-            errs(parse_agent(&v)).join("\n")
+            problems(&v)
         };
         assert!(bad(&|v| v["items"][0]["status"] = json!("maybe")).contains("items[0]"));
         assert!(
@@ -2231,7 +2588,7 @@ mod tests {
         );
         assert!(
             bad(&|v| v["items"][0]["kind"] = json!("ask"))
-                .contains("only for kinds \"fix\" and \"act\"")
+                .contains("only for kinds \"fix\", \"act\" and \"do_it\"")
         );
         assert!(bad(&|v| v["source"] = json!("gmail")).contains("source"));
         assert!(bad(&|v| v["mode"] = json!("replace")).contains("$"));
@@ -2256,7 +2613,7 @@ mod tests {
     #[test]
     fn results_merge_by_request_and_action() {
         let now = Utc::now();
-        let first = parse_agent(&sample_agent()).unwrap().items.remove(0);
+        let first = parse_agent(&sample_agent_legacy()).unwrap().items.remove(0);
         let r = merge_result(None, first, now).unwrap();
         let p = r.proposal.as_ref().unwrap();
         assert_eq!(p.actions[0].status, ActionStatus::Proposed);
@@ -2301,11 +2658,8 @@ mod tests {
             "proposal": {"actions": [{"action_id": "a2", "status": "proposed"}]}
         }]});
         let u = parse_agent(&v).unwrap().items.remove(0);
-        assert!(
-            merge_result(Some(prev.clone()), u, now)
-                .unwrap_err()
-                .contains("needs type")
-        );
+        let w = merge_result(Some(prev.clone()), u, now).unwrap_err();
+        assert!(w.contains("needs kind and label"), "{w}");
         let v = json!({"schema": "v1", "items": [{"request_id": prev.request_id, "kind": "ask", "status": "ok"}]});
         let u = parse_agent(&v).unwrap().items.remove(0);
         assert!(
@@ -2648,7 +3002,7 @@ mod tests {
         assert_eq!(x.exec, Some(json!({"any": {"shape": [1, 2, {"x": null}]}})));
         assert!(x.wire.contains_key("exec") && !x.wire.contains_key("error_code"));
         assert_eq!(ok.items[0].error_code.as_deref(), Some("proposal_expired"));
-        let err = |v: Value| parse_agent(&v).unwrap_err().errors.join("; ");
+        let err = |v: Value| problems(&v);
         assert!(err(with(json!([1]), "x")).contains("exec: must be a JSON object"));
         let mut deep = json!(1);
         for _ in 0..9 {

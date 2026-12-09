@@ -96,6 +96,21 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "action-legacy-mail",
+            "A legacy reply_mail action, normalized into the generic action card",
+            legacy_mail_app(),
+        ),
+        (
+            "action-generic",
+            "Agent-defined actions: three kinds, one with a textarea, one danger",
+            generic_actions_app(),
+        ),
+        (
+            "matter-actions",
+            "Matter detail: the matter's own actions (proposed, running, done)",
+            matter_actions_app(),
+        ),
+        (
             "act-chat-empty",
             "Act on a matter: a new chat thread",
             chat_app(0),
@@ -589,7 +604,8 @@ fn every_screen_builds() {
 /// message the agent is still working on.
 fn chat_app(stage: u8) -> App {
     use super::chat::{Role, Turn};
-    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use super::fix::{Action, ActionStatus as S, Update};
+    use daily_core::ProposalActionType as T;
     use daily_core::Recipient;
     let mut a = demo_app(demo::snapshot());
     a.agent_missing = false;
@@ -642,7 +658,7 @@ fn chat_app(stage: u8) -> App {
     );
     let action = |id: &str, kind, title: &str, preview: &str, status| Action {
         action_id: id.into(),
-        kind,
+        legacy_type: Some(kind),
         title: title.into(),
         preview: preview.into(),
         editable_text: None,
@@ -657,6 +673,7 @@ fn chat_app(stage: u8) -> App {
         exec: None,
         wire: None,
         reply_guard: None,
+        ..Default::default()
     };
     let mut sent = action(
         "a1",
@@ -697,5 +714,161 @@ fn chat_app(stage: u8) -> App {
             fresh,
         );
     }
+    a
+}
+
+/// A Fix on a PR whose (fabricated) proposal uses the legacy action shape.
+fn legacy_mail_app() -> App {
+    let mut a = demo_app(demo::snapshot());
+    a.agent_missing = false;
+    let _ = a.fix_for(FixSubject::Item(Sel::Pr(0)));
+    a.agent_name = Some("Atlas".into());
+    a.modal_since = a.clock.boot;
+    let rid = a
+        .fixes
+        .list
+        .last()
+        .map(|f| f.request_id.clone())
+        .unwrap_or_default();
+    a.fixes.apply(super::snap_ui3::fix_update(&rid, false, 0));
+    a
+}
+
+/// Fabricated agent-defined actions (v0.5.3 shape).
+fn agent_action(
+    id: &str,
+    kind: &str,
+    label: &str,
+    description: &str,
+    fields: Vec<daily_core::ActionField>,
+) -> super::fix::Action {
+    super::fix::Action {
+        action_id: id.into(),
+        kind: kind.into(),
+        label: label.into(),
+        description: Some(description.into()),
+        params: Some(serde_json::json!({ "ref": format!("demo-{id}") })),
+        fields,
+        status: super::fix::ActionStatus::Proposed,
+        ..Default::default()
+    }
+}
+
+fn field(name: &str, label: &str, multi: bool, value: &str) -> daily_core::ActionField {
+    daily_core::ActionField {
+        name: name.into(),
+        label: label.into(),
+        kind: if multi {
+            daily_core::FieldType::Textarea
+        } else {
+            daily_core::FieldType::Text
+        },
+        value: value.into(),
+        required: multi,
+    }
+}
+
+/// A Fix whose proposal has three agent-defined actions of different kinds.
+fn generic_actions_app() -> App {
+    let mut a = legacy_mail_app();
+    let rid = a
+        .fixes
+        .list
+        .last()
+        .map(|f| f.request_id.clone())
+        .unwrap_or_default();
+    if let Some(f) = a.fixes.list.last_mut() {
+        f.state = super::fix::State::Pending;
+    }
+    let mut reply = agent_action(
+        "a1",
+        "mail.reply",
+        "Reply to Lena with the survey slot",
+        "Replies in the thread \"Harbor Street survey\" to Lena Ortiz <lena@example.invalid> with the message below.",
+        vec![field(
+            "body",
+            "Message",
+            true,
+            "Hi Lena, Thursday 10:00 works for the transformer survey. It takes about 90 minutes; could someone bring the gate key?",
+        )],
+    );
+    reply.confirm_text = Some("Approve & send".into());
+    let note = agent_action(
+        "a2",
+        "arc.note",
+        "Note the survey date on the Harbor Street project",
+        "Adds a note to the Harbor Street project: transformer survey Thu 10 Dec, 10:00, on site.",
+        vec![],
+    );
+    let mut restart = agent_action(
+        "a3",
+        "site.restart",
+        "Restart the depot charger controller",
+        "Power-cycles the charger controller at Harbor Street. All 12 chargers stop for about two minutes; sessions in progress end.",
+        vec![field(
+            "reason",
+            "Reason (logged)",
+            false,
+            "Firmware 3.1 stuck after update",
+        )],
+    );
+    restart.danger = true;
+    restart.confirm_text = Some("Restart now".into());
+    a.fixes.apply(super::fix::Update {
+        request_id: rid,
+        working: false,
+        failed: None,
+        summary: Some(
+            "Three things would move this along. The restart interrupts charging, so it asks twice."
+                .into(),
+        ),
+        actions: vec![reply, note, restart],
+    });
+    a
+}
+
+/// The Harbor Street matter's detail with its own actions.
+fn matter_actions_app() -> App {
+    use super::fix::ActionStatus as S;
+    let mut a = demo_app(demo::snapshot());
+    let mi = a
+        .snap
+        .matters
+        .iter()
+        .position(|m| m.title.starts_with("Harbor Street"))
+        .unwrap_or(0);
+    let mut send = agent_action(
+        "ma1",
+        "mail.send",
+        "Send the signed diagram to Westbrook Grid",
+        "Sends the signed single-line diagram (PDF) to connections@example.invalid, subject \"Harbor Street: signed SLD\".",
+        vec![field(
+            "body",
+            "Message",
+            true,
+            "Hello, attached is the signed single-line diagram for Harbor Street with the 1.2 MW inverter. Best regards",
+        )],
+    );
+    send.confirm_text = Some("Approve & send".into());
+    let mut book = agent_action(
+        "ma2",
+        "calendar.book",
+        "Book the transformer survey",
+        "Creates the event Thu 10 Dec 10:00 to 11:30 at the depot and invites Lena Ortiz.",
+        vec![],
+    );
+    book.status = S::Running;
+    let mut log = agent_action(
+        "ma3",
+        "arc.note",
+        "Log the accepted application",
+        "Adds the application number to the Harbor Street project.",
+        vec![],
+    );
+    log.status = S::Done;
+    log.link = Some("https://example.invalid/arc/harbor-street".into());
+    a.snap.matters[mi].actions = vec![send, book, log];
+    let _ = a.update(Message::OpenMatter(mi as u32));
+    a.page_since = a.clock.boot;
     a
 }
