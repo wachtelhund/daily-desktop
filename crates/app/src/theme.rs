@@ -114,6 +114,8 @@ pub mod layout {
     pub const LEAD: f32 = 56.0;
     /// Source-name column in Settings > Sources.
     pub const SOURCE_LABEL: f32 = 160.0;
+    /// Tallest "Latest from your agent" text when expanded (it scrolls inside).
+    pub const LATEST_MAX: f32 = 260.0;
     /// Diameter of a status dot.
     pub const DOT: f32 = 8.0;
     /// Sidebar width.

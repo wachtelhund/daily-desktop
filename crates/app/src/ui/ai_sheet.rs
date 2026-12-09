@@ -71,6 +71,8 @@ pub struct Sheet {
     ask: Option<(String, std::time::Instant)>,
     /// The summary box: shown / hidden by the user (`None`: by the thread).
     pub summary_open: Option<bool>,
+    /// "Latest from your agent" shown whole (not the excerpt).
+    pub latest_open: bool,
 }
 
 /// What Run produced: a local offline draft, or an `ask` for the agent.
@@ -200,6 +202,7 @@ impl Sheet {
             sel: s,
             ask: None,
             summary_open: None,
+            latest_open: false,
         }
     }
 
@@ -743,6 +746,7 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
             &sum,
             super::summary::expanded(s.summary_open, !has_thread),
             has_thread,
+            s.latest_open,
         ));
     }
     if let Some(box_) = super::fix::composer(&app.fixes) {

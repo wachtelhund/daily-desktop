@@ -796,6 +796,19 @@ pub fn valid_arc_base(base: &str) -> bool {
         && !base.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// An agent's message text (result / proposal summary): entities decoded,
+/// line endings normalized, outer whitespace trimmed, cut at `max` chars.
+/// Line breaks are kept: the text is markdown by default (lists, paragraphs).
+fn message(s: Option<String>, max: usize) -> Option<String> {
+    s.map(|x| {
+        let t = decode_entities(&x)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        cut_chars(t.trim(), max).0
+    })
+    .filter(|x| !x.is_empty())
+}
+
 fn short(s: Option<String>, max: usize) -> Option<String> {
     s.map(|x| cut_chars(&one_line(&decode_entities(&x)), max).0)
         .filter(|x| !x.is_empty())
@@ -1795,7 +1808,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                     format!("at most {MAX_PROPOSAL_ACTIONS} actions"),
                 );
             }
-            proposal_summary = short(pr.summary, MAX_TEXT_CHARS);
+            proposal_summary = message(pr.summary, MAX_TEXT_CHARS);
             proposal_actions = Some(parse_actions(
                 &p("proposal.actions"),
                 &raw_actions,
@@ -1809,7 +1822,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             status_derived,
             format,
             notes,
-            summary: short(a.summary, MAX_TEXT_CHARS * 4),
+            summary: message(a.summary, MAX_TEXT_CHARS * 4),
             draft: long_text(&mut e, &p("draft"), a.draft),
             error: short(a.error, MAX_TEXT_CHARS),
             link: a.link,
@@ -3072,6 +3085,21 @@ mod tests {
         let mut v = sample_mail();
         v["window"] = json!({"from": "2026-12-01", "to": "2026-12-02"});
         assert!(errs(parse_mail(&v))[0].starts_with("window:"));
+    }
+
+    #[test]
+    fn result_text_keeps_its_line_breaks() {
+        let mut v = sample_agent();
+        let md = "Status:\r\n\r\n- **24 nov:** a\n- **1 dec:** b\n\nDone &amp; dusted.";
+        v["items"][0]["summary"] = json!(md);
+        v["items"][0]["proposal"]["summary"] = json!("One:\n- x\n- y");
+        let b = parse_agent(&v).unwrap();
+        let u = &b.items[0];
+        assert_eq!(
+            u.summary.as_deref(),
+            Some("Status:\n\n- **24 nov:** a\n- **1 dec:** b\n\nDone & dusted.")
+        );
+        assert_eq!(u.proposal_summary.as_deref(), Some("One:\n- x\n- y"));
     }
 
     #[test]

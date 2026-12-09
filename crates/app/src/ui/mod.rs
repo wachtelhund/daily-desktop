@@ -386,6 +386,8 @@ pub enum Message {
     Behavior(behavior::Msg),
     /// Show / hide the summary box of the open Act / chat view.
     ToggleSummary,
+    /// Show the whole "Latest from your agent" text / back to the excerpt.
+    ToggleLatest,
     SettingsTab(settings::Tab),
     /// "Sync now" (top bar, palette, `r`).
     SyncNow,
@@ -2624,6 +2626,13 @@ impl App {
             Message::Behavior(m) => return self.behavior.update(m),
             Message::SettingsTab(t) => self.settings_tab = t,
             Message::ToggleSummary => self.toggle_summary(),
+            Message::ToggleLatest => {
+                if let Some(c) = self.chat.as_mut() {
+                    c.latest_open = !c.latest_open;
+                } else if let Some(Modal::Ai(s)) = self.modal.as_mut() {
+                    s.latest_open = !s.latest_open;
+                }
+            }
             Message::Pair(m) => return self.pair_msg(m),
             Message::Chat(chat::Msg::Memory(m)) => {
                 let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));

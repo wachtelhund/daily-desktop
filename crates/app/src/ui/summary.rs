@@ -12,7 +12,7 @@ use super::sources::Ref;
 use super::widgets::{faint, muted};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
-use iced::widget::{Column, Row, button, column, container, row, text};
+use iced::widget::{Column, Row, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
 /// Longest title in the input placeholder before it is ellipsized.
@@ -178,6 +178,64 @@ fn toggle<'a>(open: bool) -> Element<'a, Message> {
     .into()
 }
 
+/// What "Latest from your agent" shows: the excerpt, or the whole text.
+#[derive(Debug, PartialEq)]
+pub struct Latest {
+    pub blocks: Vec<super::rich::Block>,
+    /// There is more than the excerpt: offer "Show more" / "Show less".
+    pub more: bool,
+}
+
+pub fn latest_blocks(l: &str, format: super::rich::Format, open: bool) -> Latest {
+    let full = super::rich::parse(l, format);
+    let short = super::rich::excerpt(&full, LATEST_CHARS);
+    let more = short != full;
+    Latest {
+        blocks: if open && more { full } else { short },
+        more,
+    }
+}
+
+fn latest<'a>(l: &str, format: super::rich::Format, open: bool) -> Element<'a, Message> {
+    let shown = latest_blocks(l, format, open);
+    let body = super::rich::view(&shown.blocks, size::SMALL, color::TEXT);
+    let mut head = row![
+        faint("Latest from your agent")
+            .size(size::SMALL)
+            .width(Length::Fill)
+    ]
+    .align_y(Alignment::Center);
+    if !shown.more {
+        return column![head, body].spacing(space::XXS).into();
+    }
+    head = head.push(
+        button(
+            text(if open { "Show less" } else { "Show more" })
+                .size(size::SMALL)
+                .color(color::TEXT_MUTED),
+        )
+        .padding(0)
+        .style(theme::button_link)
+        .on_press(Message::ToggleLatest),
+    );
+    let body: Element<'a, Message> = if open {
+        // Long text scrolls inside the box; the box stays put.
+        container(
+            scrollable(container(body).padding(iced::Padding::ZERO.right(space::MD)))
+                .style(theme::scrollbar),
+        )
+        .max_height(layout::LATEST_MAX)
+        .into()
+    } else {
+        // The excerpt itself opens the whole text.
+        mouse_area(body)
+            .on_press(Message::ToggleLatest)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    };
+    column![head, body].spacing(space::XXS).into()
+}
+
 fn chip<'a>(app: &App, r: &Ref) -> Element<'a, Message> {
     let mut c = row![].spacing(space::XS).align_y(Alignment::Center);
     if let Some(d) = super::sources::source_of(app, r) {
@@ -196,7 +254,14 @@ fn chip<'a>(app: &App, r: &Ref) -> Element<'a, Message> {
 }
 
 /// The box. `collapsible`: the thread has content, so it can fold away.
-pub fn view<'a>(app: &App, s: &Summary, open: bool, collapsible: bool) -> Element<'a, Message> {
+/// `latest_open`: the agent's latest text is shown whole, not as an excerpt.
+pub fn view<'a>(
+    app: &App,
+    s: &Summary,
+    open: bool,
+    collapsible: bool,
+    latest_open: bool,
+) -> Element<'a, Message> {
     let head = {
         let mut r = row![
             text(s.kind.clone())
@@ -284,17 +349,7 @@ pub fn view<'a>(app: &App, s: &Summary, open: bool, collapsible: bool) -> Elemen
         c = c.push(chips.wrap().vertical_spacing(space::XS));
     }
     if let Some(l) = &s.latest {
-        c = c.push(
-            column![
-                faint("Latest from your agent").size(size::SMALL),
-                super::rich::view(
-                    &super::rich::excerpt(&super::rich::parse(l, s.latest_format), LATEST_CHARS),
-                    size::SMALL,
-                    color::TEXT
-                ),
-            ]
-            .spacing(space::XXS),
-        );
+        c = c.push(latest(l, s.latest_format, latest_open));
     }
     container(c)
         .padding(space::MD)
@@ -494,5 +549,42 @@ mod tests {
             actions: Vec::new(),
         });
         assert_eq!(app.fixes.format_of("r9"), fix::MessageFormat::Html);
+    }
+
+    #[test]
+    fn long_latest_is_cut_with_show_more_and_toggles() {
+        let long = format!(
+            "**Short version:** accepted.\n\n{}\n\n- send rev C\n- book the survey next week",
+            "The operator usually answers within five working days. ".repeat(4)
+        );
+        let fmt = super::super::rich::Format::Markdown;
+        let full = super::super::rich::parse(&long, fmt);
+        // Collapsed: an excerpt, with more to show.
+        let cut = latest_blocks(&long, fmt, false);
+        assert!(cut.more);
+        let shown = super::super::rich::plain(&cut.blocks);
+        assert!(
+            shown.ends_with('…') && shown.chars().count() <= LATEST_CHARS + 2,
+            "{shown}"
+        );
+        // Expanded: the whole text, formatted (the list is a list).
+        let open = latest_blocks(&long, fmt, true);
+        assert_eq!(open.blocks, full);
+        assert!(
+            open.blocks
+                .iter()
+                .any(|b| matches!(b, super::super::rich::Block::List { .. }))
+        );
+        // Short text has nothing more to show.
+        let short = latest_blocks("Sent the diagram.", fmt, false);
+        assert!(!short.more);
+
+        // The toggle: per open chat, back and forth.
+        let (mut app, _) = with_chat(1);
+        assert!(!app.chat.as_ref().unwrap().latest_open);
+        let _ = app.update(Message::ToggleLatest);
+        assert!(app.chat.as_ref().unwrap().latest_open);
+        let _ = app.update(Message::ToggleLatest);
+        assert!(!app.chat.as_ref().unwrap().latest_open);
     }
 }

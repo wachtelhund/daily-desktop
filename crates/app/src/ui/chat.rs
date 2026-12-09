@@ -31,6 +31,8 @@ pub struct Chat {
     pub memory: super::memory::Panel,
     /// The summary box: shown / hidden by the user (`None`: by the thread).
     pub summary_open: Option<bool>,
+    /// "Latest from your agent" shown whole (not the excerpt).
+    pub latest_open: bool,
 }
 
 impl Chat {
@@ -44,6 +46,7 @@ impl Chat {
             content: text_editor::Content::new(),
             history,
             summary_open: None,
+            latest_open: false,
         }
     }
 
@@ -445,6 +448,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
                 &s,
                 super::summary::expanded(c.summary_open, empty),
                 !empty,
+                c.latest_open,
             )
         }
         None => Space::new().into(),
