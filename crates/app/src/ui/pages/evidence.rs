@@ -371,6 +371,7 @@ mod tests {
             reference: r.into(),
             label: "x".into(),
             url: None,
+            source_id: None,
         }
     }
 

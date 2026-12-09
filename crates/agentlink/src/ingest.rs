@@ -33,6 +33,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+pub mod sources;
+
+pub use sources::{
+    ItemsBatch, SourcesBatch, parse_items, parse_sources, sample_items, sample_sources,
+};
+
 pub const SCHEMA: &str = "v1";
 /// Largest accepted payload (the socket line limit follows it).
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
@@ -967,14 +973,21 @@ struct DoItV1 {
     preview: String,
 }
 
+/// A matter's evidence ref: `{source_id, id, label?}` (0.6.0) or the legacy
+/// `{type, ref, label, url?}`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MatterSourceV1 {
-    #[serde(rename = "type")]
-    kind: MatterSourceType,
-    #[serde(rename = "ref")]
-    reference: String,
-    label: String,
+    #[serde(default)]
+    source_id: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<MatterSourceType>,
+    #[serde(default, rename = "ref")]
+    reference: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
     #[serde(default)]
     url: Option<String>,
 }
@@ -1174,19 +1187,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
             .into_iter()
             .take(MAX_MATTER_SOURCES)
             .enumerate()
-            .map(|(j, s)| {
-                let q = |f: &str| p(&format!("sources[{j}].{f}"));
-                check_link(&mut e, &q("url"), &s.url);
-                if s.reference.trim().is_empty() || s.reference.len() > MAX_ID_LEN {
-                    e.push(q("ref"), "must be a short, non-empty reference");
-                }
-                MatterSource {
-                    kind: s.kind,
-                    label: line(&mut e, &q("label"), &s.label, MAX_MATTER_TITLE, true),
-                    reference: s.reference,
-                    url: s.url,
-                }
-            })
+            .map(|(j, s)| matter_ref(&mut e, &p(&format!("sources[{j}]")), s))
             .collect();
         if m.tags.len() > MAX_MATTER_TAGS {
             e.push(p("tags"), format!("at most {MAX_MATTER_TAGS} tags"));
@@ -1228,6 +1229,73 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
         deleted,
         warnings: Vec::new(),
     })
+}
+
+/// Validate one matter evidence ref (either wire form).
+fn matter_ref(e: &mut Errs, path: &str, s: MatterSourceV1) -> MatterSource {
+    let q = |f: &str| format!("{path}.{f}");
+    check_link(e, &q("url"), &s.url);
+    if let Some(sid) = s.source_id {
+        // New form: {source_id, id, label?}.
+        if s.kind.is_some() || s.reference.is_some() {
+            e.push(
+                path,
+                "use either {source_id, id} or the legacy {type, ref}, not both",
+            );
+        }
+        if !daily_core::sources::valid_source_id(&sid) {
+            e.push(q("source_id"), format!("{sid:?} is not a source id"));
+        }
+        let id = s.id.unwrap_or_default();
+        if id.trim().is_empty() || id.chars().count() > daily_core::sources::MAX_ITEM_ID {
+            e.push(q("id"), "required: the item id within that source");
+        }
+        let label = s
+            .label
+            .map(|l| line(e, &q("label"), &l, MAX_MATTER_TITLE, false))
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| id.clone());
+        return MatterSource {
+            kind: daily_core::sources::ref_type_for(&sid, None),
+            reference: id,
+            label,
+            url: s.url,
+            source_id: Some(sid),
+        };
+    }
+    if s.id.is_some() {
+        e.push(q("id"), "needs source_id (or use the legacy {type, ref})");
+    }
+    let Some(kind) = s.kind else {
+        e.push(
+            path,
+            "needs {source_id, id} or the legacy {type, ref, label}",
+        );
+        return MatterSource {
+            kind: MatterSourceType::Other,
+            reference: String::new(),
+            label: String::new(),
+            url: None,
+            source_id: None,
+        };
+    };
+    let reference = s.reference.unwrap_or_default();
+    if reference.trim().is_empty() || reference.len() > MAX_ID_LEN {
+        e.push(q("ref"), "must be a short, non-empty reference");
+    }
+    MatterSource {
+        kind,
+        label: line(
+            e,
+            &q("label"),
+            s.label.as_deref().unwrap_or(""),
+            MAX_MATTER_TITLE,
+            true,
+        ),
+        reference,
+        url: s.url,
+        source_id: None,
+    }
 }
 
 /// Fabricated example payload.

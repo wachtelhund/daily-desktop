@@ -738,6 +738,8 @@ fn base_snapshot() -> Snapshot {
         sources: sources(|_| SourceState::Ok),
         arc: arc(),
         matters: matters(),
+        declared: daily_core::fixtures::declared_for(&sources(|_| SourceState::Ok)),
+        evidence: Vec::new(),
     }
 }
 

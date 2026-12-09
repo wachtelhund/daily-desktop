@@ -16,6 +16,10 @@ use daily_store::{Collection, Store};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+pub mod sources;
+
+pub use sources::{declared_event, ingest_items, ingest_sources, sources_json};
+
 /// Warnings returned to the agent (the rest are counted).
 const MAX_WARNINGS: usize = 10;
 
@@ -247,6 +251,8 @@ pub fn apply_mail(
             new,
         });
     }
+    // Adapters declare their source on first use (see `daily_store` registry).
+    events.push(declared_event(store)?);
     events.push(SyncEvent::SourceStatus(status));
     if fresh_mail {
         // A reply the user just sent (or a newer message) blocks proposed replies on that thread.
@@ -333,6 +339,8 @@ pub fn apply_events(
             new,
         });
     }
+    // Adapters declare their source on first use (see `daily_store` registry).
+    events.push(declared_event(store)?);
     events.push(SyncEvent::SourceStatus(status));
     Ok((o, events))
 }
@@ -401,6 +409,8 @@ pub fn apply_arc(
             new,
         });
     }
+    // Adapters declare their source on first use (see `daily_store` registry).
+    events.push(declared_event(store)?);
     events.push(SyncEvent::SourceStatus(status));
     Ok((o, events))
 }
@@ -423,6 +433,15 @@ pub fn apply_matters(
     mut b: MattersBatch,
     now: DateTime<Utc>,
 ) -> Result<(Value, Vec<SyncEvent>)> {
+    // A `{source_id, id}` ref without a label shows its evidence item's title.
+    for src in b.items.iter_mut().flat_map(|m| m.sources.iter_mut()) {
+        if let Some(sid) = src.source_id.as_deref()
+            && src.label == src.reference
+            && let Some(e) = store.evidence(sid, &src.reference)?
+        {
+            src.label = e.title.chars().take(ingest::MAX_MATTER_TITLE).collect();
+        }
+    }
     let existing: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
     let new: Vec<String> = b
