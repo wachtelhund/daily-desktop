@@ -4,6 +4,8 @@
 //! - `⌘K` works everywhere, also while typing and with a sheet open.
 //! - Plain keys never fire while a text field has the key (`captured`).
 //! - `g` + letter navigates (`g o`, `g y`, `g s`, `g a`) within 1.2 s.
+//! - Home list (v0.10.0): `j` / `k` / `↑` / `↓` move the focus, `↵` opens,
+//!   `Esc` goes back; `⌘F` searches (also while typing, not in a sheet).
 
 use std::time::{Duration, Instant};
 
@@ -74,6 +76,10 @@ pub enum Action {
     Activate,
     /// Delete / Backspace on a sheet's focused row (Activity: dismiss it).
     Delete,
+    /// ⌘F: the home list's search field.
+    Find,
+    /// Esc with no sheet open (the home list drops its focus ring).
+    Back,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -105,6 +111,10 @@ impl Shortcuts {
                 _ => None,
             };
         }
+        if p.command && !p.other_modifier && p.key == K::Char('f') {
+            self.prefix_at = None;
+            return Some(Action::Find);
+        }
         if p.command || p.other_modifier || p.captured {
             self.prefix_at = None;
             return None;
@@ -127,10 +137,18 @@ impl Shortcuts {
                 _ => None,
             };
         }
+        // List navigation repeats while held.
+        match p.key {
+            K::Char('j') | K::Down => return Some(Action::Down),
+            K::Char('k') | K::Up => return Some(Action::Up),
+            _ => {}
+        }
         if p.repeat {
             return None;
         }
         match p.key {
+            K::Enter => Some(Action::Activate),
+            K::Escape => Some(Action::Back),
             K::Char('g') => {
                 self.prefix_at = Some(now);
                 None
@@ -162,6 +180,15 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("r", "Refresh sources"),
             ("?", "Show keyboard shortcuts"),
             ("Esc", "Close"),
+        ],
+    ),
+    (
+        "Ongoing list",
+        &[
+            ("j k ↑ ↓", "Move the focus"),
+            ("↵", "Open the focused matter"),
+            ("Esc", "Back to the list"),
+            ("⌘F", "Search and filter"),
         ],
     ),
     ("Evidence", &[("a", "Let AI fix it")]),
@@ -253,7 +280,7 @@ mod tests {
         assert_eq!(press(&mut s, K::Char('?'), t), Some(Action::Help));
         assert_eq!(press(&mut s, K::Char('r'), t), Some(Action::Refresh));
         assert_eq!(press(&mut s, K::Char('a'), t), Some(Action::Ai));
-        for c in ['j', 'k', 'u', '[', ']'] {
+        for c in ['u', '[', ']', 'z', 'n'] {
             assert_eq!(press(&mut s, K::Char(c), t), None);
         }
         let rep = Press {
@@ -261,5 +288,66 @@ mod tests {
             ..Press::plain(K::Char('r'))
         };
         assert_eq!(s.handle(rep, t, false), None);
+    }
+
+    #[test]
+    fn home_list_navigation_keys() {
+        let t = Instant::now();
+        let mut s = Shortcuts::default();
+        assert_eq!(press(&mut s, K::Char('j'), t), Some(Action::Down));
+        assert_eq!(press(&mut s, K::Down, t), Some(Action::Down));
+        assert_eq!(press(&mut s, K::Char('k'), t), Some(Action::Up));
+        assert_eq!(press(&mut s, K::Up, t), Some(Action::Up));
+        assert_eq!(press(&mut s, K::Enter, t), Some(Action::Activate));
+        assert_eq!(press(&mut s, K::Escape, t), Some(Action::Back));
+        // Held j / k keep moving; a held Enter opens once.
+        let held = |k| Press {
+            repeat: true,
+            ..Press::plain(k)
+        };
+        assert_eq!(s.handle(held(K::Char('j')), t, false), Some(Action::Down));
+        assert_eq!(s.handle(held(K::Enter), t, false), None);
+    }
+
+    #[test]
+    fn list_keys_never_fire_while_typing() {
+        let t = Instant::now();
+        let mut s = Shortcuts::default();
+        for k in [
+            K::Char('j'),
+            K::Char('k'),
+            K::Enter,
+            K::Escape,
+            K::Up,
+            K::Down,
+        ] {
+            let p = Press {
+                captured: true,
+                ..Press::plain(k)
+            };
+            assert_eq!(s.handle(p, t, false), None, "{k:?}");
+        }
+        // "g j" is no sequence: j is swallowed, not a move.
+        press(&mut s, K::Char('g'), t);
+        assert_eq!(press(&mut s, K::Char('j'), t), None);
+    }
+
+    #[test]
+    fn command_f_finds_also_while_typing_but_not_in_a_sheet() {
+        let t = Instant::now();
+        let mut s = Shortcuts::default();
+        let f = Press {
+            command: true,
+            ..Press::plain(K::Char('f'))
+        };
+        assert_eq!(s.handle(f, t, false), Some(Action::Find));
+        let typing = Press {
+            captured: true,
+            ..f
+        };
+        assert_eq!(s.handle(typing, t, false), Some(Action::Find));
+        assert_eq!(s.handle(f, t, true), None);
+        // Plain f is nothing.
+        assert_eq!(press(&mut s, K::Char('f'), t), None);
     }
 }
