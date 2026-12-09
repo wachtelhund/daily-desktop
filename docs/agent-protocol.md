@@ -419,6 +419,7 @@ home brief or matter-level priorities.
 | `updated_at` | RFC 3339 | Required. |
 | `sources` | ref[] | Up to 30 evidence references, shown as small chips. Nod >= 0.6.0: `{"source_id","id","label"?}`, pointing at an evidence item; the chip opens it. Legacy: `{"type","ref","label","url"?}` with `type` one of `mail`, `thread`, `pr`, `issue`, `arc`, `event`, `discord`, `doc`, `other`. |
 | `tags` | string[] | Up to 20, each up to 40 chars. |
+| `rarity` | string? | Nod >= 0.8.2: `common` (default; also for missing or unknown values), `rare`, `epic` or `legendary`. A soft glow in the rarity's colour around the card. See "Choosing rarity" below. |
 | `reopen` | bool? | Nod >= 0.8.0: `true` reopens a matter the user closed (see "Closed stays closed" below). Send it only with new evidence. |
 | `actions` | action[] | Up to 10 agent-defined actions on the card (section 6.2). Absent keeps the stored ones. |
 
@@ -447,6 +448,30 @@ a `status` starting with `Reopened:` reopens it.
    "status":"Reopened: new mail from the grid operator on 10 Dec asks for a revised diagram",
    "state":"active","priority":1,"updated_at":"2026-12-10T08:15:00Z",
    "next_steps":[{"id":"s4","text":"Send the revised single-line diagram","done":false,"do_it":true}]}]}
+```
+
+**Choosing rarity** (Nod >= 0.8.2). Rarity says how much a matter matters **to this user**,
+judged against their `preferences` (section 4.1): `surface`, `mute` and `instructions`.
+
+| Rarity | When |
+|---|---|
+| `legendary` | Rare: the highest stakes for this user. A deadline today, money, a customer or legal blocked, or people and projects in `surface` waiting on them. **At most 1 or 2 at a time.** |
+| `epic` | Important and needs the user soon. |
+| `rare` | Worth the user's attention this week. |
+| `common` | Routine or FYI. The default. |
+
+People, domains and projects in `mute` are never above `common`. Rarity is not `priority`:
+`priority` orders the list, rarity marks the few that stand out. Most matters stay `common`;
+if everything glows, nothing does.
+
+<!-- check: pending-matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[
+  {"id":"m-quote-acme","title":"Quote for Acme Example","status":"Customer needs the signed quote today",
+   "state":"active","priority":1,"rarity":"legendary","updated_at":"2026-12-10T08:00:00Z"},
+  {"id":"m-team-lunch","title":"Team lunch Friday","status":"Pick a place by Thursday",
+   "state":"active","priority":7,"rarity":"common","updated_at":"2026-12-10T08:00:00Z"}]}
 ```
 
 The same reopen with the explicit field:
@@ -693,9 +718,10 @@ Push results with `nod ingest agent --json <file|->`:
 
 | Field | Notes |
 |---|---|
-| `request_id`, `kind`, `status` | Required. `kind` is the request's kind. |
-| `status` | `pending`, `running`, `done`, `failed`, `ok`, `error`, `needs_you` (the user must answer a question or approve). |
-| `summary` | Plain text, shown as the agent's message. |
+| `request_id`, `kind`, `status` | **Required on every result.** `kind` is the request's kind. |
+| `status` | One of `pending`, `running`, `done`, `failed`, `ok`, `error`, `needs_you` (the user must answer a question or approve). |
+| `summary` | The agent's message, in the result's `format`. |
+| `format` | Nod >= 0.8.2: `"markdown"` (the default when absent), `"text"` or `"html"`. Applies to `summary`, `draft` and the proposal's texts. |
 | `draft` | Reply text (`draft_reply`), up to 64 KiB. |
 | `error`, `error_code` | Human error, and a short `snake_case` code (e.g. `proposal_expired`). |
 | `link` | `https://` link to the outcome (the sent thread, the created note). |
@@ -706,6 +732,36 @@ Push results with `nod ingest agent --json <file|->`:
 
 Results upsert by `request_id`: push again to move the status forward (`running` → `done`).
 Fields you leave out keep their earlier value. Unknown `request_id`s are ignored with a warning.
+
+**Always send `status`.** Nod 0.8.2 tolerates a result without one: it derives `needs_you`
+when the result has a `proposal`, `draft` or `actions`, and `done` otherwise, and records an
+ingest warning. Older Nod versions reject the whole result ("missing field `status`"). In the
+same way, the envelope holds only `schema`, `source` and `items` (plus `mode` for matters):
+`kind` and `request_id` belong **inside** each item. Nod 0.8.2 ignores extra top-level fields
+with a warning; older versions reject the payload.
+
+**Formatting (`format`, Nod >= 0.8.2).** Nod renders the agent's text in chat, in the Act
+panel's "Latest from your agent" and in Activity details:
+
+- `markdown` (default): lists (also nested), headings, bold and italic, links, inline code and
+  code blocks, tables, blockquotes. Prefer it.
+- `text`: shown as plain text. For older agents Nod still turns `•` separators and runs of
+  `- ` items into a list.
+- `html`: accepted but strictly sanitized. Only `p`, `br`, `ul`, `ol`, `li`, `strong`, `em`,
+  `b`, `i`, `code`, `pre`, `h1`-`h4`, `a` (`http`, `https` or `mailto` links only), `table`,
+  `thead`, `tbody`, `tr`, `th`, `td` and `blockquote` remain. Scripts, styles, frames, images,
+  event handlers and anything that loads external resources are removed. Links open in the
+  system browser.
+
+Keep messages short: a sentence or two, then a short list if there are several points.
+
+<!-- check: pending-agent -->
+```json
+{"schema":"v1","source":"agent","items":[
+  {"request_id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","kind":"ask","status":"done","format":"markdown",
+   "matter_id":"m-depot-grid",
+   "summary":"The grid offer is **4 days overdue**.\n\n- Last mail: 2 Dec, from the grid operator\n- Usual answer time: 2 weeks\n\nSee [the request](https://mail.example.invalid/t/2001)."}]}
+```
 
 **`needs_you` is resolved by later answers.** A `needs_you` result stops counting (Nod shows it
 as "Answered later") when either of these arrives:
@@ -961,7 +1017,8 @@ a stateless agent run can continue it:
 - `thread`: the last 20 turns or fewer **before** this message, oldest first. It is `[]` on the
   first message. The new message is only in `prompt`.
 - Turn: `role` `user` or `agent`, `text` up to 4000 chars (longer is cut with "…"), `ts`, and
-  `request_id` (a user turn and the agent's answer share it).
+  `request_id` (a user turn and the agent's answer share it). From Nod 0.8.2 a turn may carry
+  `format` (`markdown`, the default, `text` or `html`): the format the text was written in.
 - An agent turn's text is the result's `summary` (or `error`), plus one line per proposal action:
   `[<action id> <kind>: <status>] <label>`. `do_it` runs on the matter appear as turns too.
 - A dismiss on the matter appears as a user turn `Dismissed "<action label>": <comment>`
