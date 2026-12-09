@@ -641,6 +641,7 @@ fn sample_request() -> Value {
     b.thread_id = Some("thr-77".into());
     b.instruction = Some("Say yes, Thursday works".into());
     b.title = Some("Drafting reply to Example Energy".into());
+    b.preferences = Some(daily_core::preferences::Preferences::default());
     serde_json::to_value(&b).unwrap_or(Value::Null)
 }
 
