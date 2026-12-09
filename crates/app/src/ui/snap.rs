@@ -106,6 +106,55 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_app(1),
         ),
         (
+            "act-chat-memory",
+            "Act chat: Decisions & facts, one fact in edit mode",
+            with(chat_app(1), |a| {
+                use super::memory::{Editing, Entry, Kind};
+                let Some(c) = a.chat.as_mut() else {
+                    return;
+                };
+                let e = |id: &str, kind, key: Option<&str>, t: &str| Entry {
+                    id: id.into(),
+                    kind,
+                    key: key.map(Into::into),
+                    text: t.into(),
+                };
+                c.memory.entries = vec![
+                    e(
+                        "d-1",
+                        Kind::Decision,
+                        None,
+                        "Keep the 1.2 MW inverter; no second transformer.",
+                    ),
+                    e(
+                        "d-2",
+                        Kind::Decision,
+                        None,
+                        "Survey on site, not remote, with the depot owner present.",
+                    ),
+                    e(
+                        "f-1",
+                        Kind::Fact,
+                        Some("Application"),
+                        "WG-2026-0418, accepted 2 Dec",
+                    ),
+                    e(
+                        "f-2",
+                        Kind::Fact,
+                        Some("Depot owner"),
+                        "Lena Ortiz, facilities lead",
+                    ),
+                ];
+                c.memory.open = true;
+                c.memory.editing = Some(Editing {
+                    id: Some("f-1".into()),
+                    kind: Kind::Fact,
+                    key: "Application".into(),
+                    text: "WG-2026-0418, accepted 2 Dec, valid 12 months".into(),
+                });
+            }),
+        ),
+        (
             "act-chat-running",
             "Act chat: the agent is working on the latest message",
             chat_app(2),

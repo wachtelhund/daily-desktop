@@ -27,12 +27,16 @@ pub struct Chat {
     pub title: String,
     pub content: text_editor::Content,
     pub history: Vec<Turn>,
+    /// "Decisions & facts" for the matter.
+    pub memory: super::memory::Panel,
 }
 
 impl Chat {
     pub fn open(matter_id: String, title: String) -> Self {
         let history = history(&matter_id);
+        let memory = super::memory::Panel::open(&matter_id);
         Self {
+            memory,
             matter_id,
             title,
             content: text_editor::Content::new(),
@@ -57,6 +61,8 @@ pub fn history(matter_id: &str) -> Vec<Turn> {
 pub enum Msg {
     Edit(text_editor::Action),
     Send,
+    /// The "Decisions & facts" section.
+    Memory(super::memory::Msg),
 }
 
 /// One row of the conversation, oldest first.
@@ -350,6 +356,7 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
     };
     column![
         head,
+        super::memory::view(app, &c.memory),
         container(body).height(Length::Fill),
         composer(c, name)
     ]
