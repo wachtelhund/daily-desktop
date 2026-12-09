@@ -88,6 +88,8 @@ pub struct Fix {
     pub label: &'static str,
     /// For "Do it for me" on one step: its id (to re-send it).
     pub step_id: Option<String>,
+    /// For "Do it for me": the steps asked for (`params.step_ids`).
+    pub step_ids: Vec<String>,
     pub since: Instant,
     pub state: State,
 }
@@ -147,6 +149,8 @@ pub enum Outgoing {
     DoIt {
         request_id: String,
         matter: daily_core::matters::MatterRef,
+        /// The steps to do (selected, or every step not done yet).
+        step_ids: Vec<String>,
     },
     /// A free question from the AI panel, optionally about an item.
     Ask {
@@ -180,9 +184,12 @@ impl Outgoing {
                 prompt,
             },
             Outgoing::Ask { prompt, item, .. } => Request::Ask { prompt, item },
-            Outgoing::DoIt { matter, .. } => Request::DoIt {
+            Outgoing::DoIt {
+                matter, step_ids, ..
+            } => Request::DoIt {
                 matter,
                 prompt: None,
+                step_ids,
             },
             Outgoing::Act { target, prompt, .. } => Request::Act {
                 item: target,
@@ -435,6 +442,25 @@ impl Fixes {
         })
     }
 
+    /// The open "Do it for me" card asking for exactly these steps (another
+    /// selection is another request).
+    pub fn existing_do_it(
+        &self,
+        target: &Target,
+        step: Option<&str>,
+        step_ids: &[String],
+        now: Instant,
+    ) -> Option<usize> {
+        self.list.iter().rposition(|f| {
+            &f.target == target
+                && f.label == "DO IT FOR ME"
+                && f.prompt.as_deref() == step
+                && f.step_ids == step_ids
+                && now.saturating_duration_since(f.since) < REUSE
+                && !f.resolved()
+        })
+    }
+
     /// A card for a request made before this session (found by dd-link's
     /// `existing_request` after a restart): pending until its stored
     /// result is applied.
@@ -457,6 +483,7 @@ impl Fixes {
             prompt: step.as_ref().map(|s| s.1.clone()),
             label,
             step_id: step.map(|s| s.0),
+            step_ids: Vec::new(),
             since: now,
             state: State::Pending,
         });
@@ -555,6 +582,7 @@ impl Fixes {
             prompt: None,
             label: "FIX",
             step_id: None,
+            step_ids: Vec::new(),
             since: now,
             state: State::Pending,
         });
@@ -598,6 +626,7 @@ impl Fixes {
                     id: f.target.id.clone(),
                     step_id: f.step_id.clone(),
                 },
+                step_ids: f.step_ids.clone(),
             },
             ("ACT", Some(p)) => Outgoing::Act {
                 request_id,
@@ -640,12 +669,13 @@ impl Fixes {
         target: Target,
         title: String,
         step: Option<(String, String)>,
+        step_ids: Vec<String>,
         now: Instant,
     ) -> Option<Outgoing> {
         let step_id = step.as_ref().map(|s| s.0.clone());
         let step_text = step.map(|s| s.1);
         if self
-            .existing(&target, "DO IT FOR ME", step_text.as_deref(), now)
+            .existing_do_it(&target, step_text.as_deref(), &step_ids, now)
             .is_some()
         {
             return None;
@@ -658,6 +688,7 @@ impl Fixes {
             prompt: step_text,
             label: "DO IT FOR ME",
             step_id: step_id.clone(),
+            step_ids: step_ids.clone(),
             since: now,
             state: State::Pending,
         });
@@ -667,6 +698,7 @@ impl Fixes {
                 id: target.id,
                 step_id,
             },
+            step_ids,
         })
     }
 
@@ -708,6 +740,7 @@ impl Fixes {
             prompt: Some(prompt.clone()),
             label: "ACT",
             step_id: None,
+            step_ids: Vec::new(),
             since: now,
             state: State::Pending,
         });
@@ -2048,6 +2081,7 @@ mod tests {
             m,
             "Matter".into(),
             Some(("s2".into(), "Send it".into())),
+            vec!["s2".into()],
             now,
         );
         fx.list[1].state = State::Failed {
