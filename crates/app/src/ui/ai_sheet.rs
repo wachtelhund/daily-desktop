@@ -723,6 +723,9 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
 }
 
 pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
+    if let Some(c) = &app.chat {
+        return frame(super::chat::view(app, c));
+    }
     let head = row![
         container(text("✦").size(size::TITLE).color(color::MAGENTA))
             .center_x(Length::Fixed(space::XXL + space::SM))
@@ -768,15 +771,21 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
     if let Some(a) = actions_block(s) {
         c = c.push(a);
     }
+    frame(
+        scrollable(c.padding(space::XL))
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into(),
+    )
+}
+
+/// The side sheet around the panel's content.
+fn frame(body: Element<'_, Message>) -> Element<'_, Message> {
     container(
-        container(
-            scrollable(c.padding(space::XL))
-                .height(Length::Fill)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::glass(radius::LG)),
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::glass(radius::LG)),
     )
     .padding(overlay::EDGE_W)
     .width(Length::Fixed(overlay::SIDE_SHEET_W))

@@ -1,0 +1,432 @@
+//! Act on a matter: a chat thread that keeps the matter's context (v0.5.2).
+//!
+//! The conversation is the matter's stored turns (dd-link's thread store,
+//! earlier sessions) followed by this session's Act and "Do it for me"
+//! requests on the matter. Live requests render with their proposal inline
+//! (Approve / Approve & send / Dismiss as on the Fix card); stored turns are
+//! plain text. You just type the next message: there is no "Run again" or
+//! "New instruction" here.
+
+use super::fix::{self, Fixes, Kind, State};
+use super::widgets::{faint, keys, muted};
+use super::{App, Message};
+use crate::theme::{color, radius, size, space};
+use chrono::{DateTime, Local, Utc};
+use iced::widget::{Column, Space, button, column, container, row, scrollable, text, text_editor};
+use iced::{Alignment, Background, Element, Length, Theme, keyboard};
+
+pub const INPUT_ID: &str = "act-chat-input";
+pub const SCROLL_ID: &str = "act-chat-scroll";
+
+/// Who said it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "read from dd-link's thread store once it lands (v0.5.2)"
+)]
+pub enum Role {
+    User,
+    Agent,
+}
+
+/// One stored turn (mirrors dd-link's thread file entry).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub role: Role,
+    pub text: String,
+    pub ts: DateTime<Utc>,
+    pub request_id: String,
+}
+
+/// The open chat: which matter, its stored history, the message being typed.
+#[derive(Debug)]
+pub struct Chat {
+    pub matter_id: String,
+    pub title: String,
+    pub content: text_editor::Content,
+    pub history: Vec<Turn>,
+}
+
+impl Chat {
+    pub fn open(matter_id: String, title: String) -> Self {
+        let history = history(&matter_id);
+        Self {
+            matter_id,
+            title,
+            content: text_editor::Content::new(),
+            history,
+        }
+    }
+
+    pub fn target(&self) -> fix::Target {
+        fix::Target {
+            kind: Kind::Matter,
+            id: self.matter_id.clone(),
+        }
+    }
+}
+
+/// The matter's stored turns, oldest first.
+// Stub until dd-link's thread store lands (`~/.nod/threads/<matter>.json`):
+// this session's requests still show, from the live cards.
+fn history(_matter_id: &str) -> Vec<Turn> {
+    Vec::new()
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Edit(text_editor::Action),
+    Send,
+}
+
+/// One row of the conversation, oldest first.
+enum Entry<'a> {
+    Stored(&'a Turn),
+    /// A request made this session (index into `Fixes::list`).
+    Live(usize),
+}
+
+fn is_turn(f: &fix::Fix, matter_id: &str) -> bool {
+    f.target.kind == Kind::Matter
+        && f.target.id == matter_id
+        && matches!(f.label, "ACT" | "DO IT FOR ME")
+}
+
+fn entries<'a>(fixes: &'a Fixes, c: &'a Chat) -> Vec<Entry<'a>> {
+    let live: Vec<usize> = (0..fixes.list.len())
+        .filter(|&i| is_turn(&fixes.list[i], &c.matter_id))
+        .collect();
+    // A stored turn for a request that is live here renders live (statuses move).
+    let mut v: Vec<Entry<'a>> = c
+        .history
+        .iter()
+        .filter(|t| {
+            !live
+                .iter()
+                .any(|&i| fixes.list[i].request_id == t.request_id)
+        })
+        .map(Entry::Stored)
+        .collect();
+    v.extend(live.into_iter().map(Entry::Live));
+    v
+}
+
+// --- Style ------------------------------------------------------------------------------
+// Calm: neutral surfaces, no shadow, no glow, nothing moves on hover.
+
+fn user_bubble(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::SURFACE_HOVER)),
+        border: iced::Border {
+            radius: radius::MD.into(),
+            ..Default::default()
+        },
+        text_color: Some(color::TEXT),
+        ..Default::default()
+    }
+}
+
+fn composer_box(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color::SURFACE)),
+        border: iced::Border {
+            color: color::BORDER,
+            width: 1.0,
+            radius: radius::MD.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn input(_: &Theme, _: text_editor::Status) -> text_editor::Style {
+    text_editor::Style {
+        background: Background::Color(iced::Color::TRANSPARENT),
+        border: iced::Border::default(),
+        placeholder: color::TEXT_FAINT,
+        value: color::TEXT,
+        selection: iced::Color {
+            a: 0.35,
+            ..color::VIOLET
+        },
+    }
+}
+
+// --- View -------------------------------------------------------------------------------
+
+fn clock(t: DateTime<Local>) -> String {
+    t.format("%H:%M").to_string()
+}
+
+fn meta<'a>(who: String, when: String) -> Element<'a, Message> {
+    row![
+        text(who)
+            .size(size::SMALL)
+            .font(crate::theme::SANS_SEMIBOLD)
+            .color(color::TEXT_MUTED),
+        faint(when).size(size::SMALL),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn user<'a>(t: String, when: String) -> Element<'a, Message> {
+    column![
+        container(meta("You".into(), when)).align_right(Length::Fill),
+        row![
+            Space::new().width(Length::FillPortion(1)),
+            container(
+                container(
+                    text(t)
+                        .size(size::BODY)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                )
+                .padding([space::SM, space::MD])
+                .style(user_bubble)
+            )
+            .align_right(Length::FillPortion(5)),
+        ],
+    ]
+    .spacing(space::XS)
+    .into()
+}
+
+fn agent<'a>(name: &str, when: String, body: Element<'a, Message>) -> Element<'a, Message> {
+    column![meta(name.to_owned(), when), body]
+        .spacing(space::XS)
+        .width(Length::Fill)
+        .into()
+}
+
+fn plain<'a>(t: &'a str) -> Element<'a, Message> {
+    text(t)
+        .size(size::BODY)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
+}
+
+/// The agent's side of a live request: working line, proposal or failure.
+fn answer<'a>(app: &'a App, fi: usize) -> Element<'a, Message> {
+    let fixes = &app.fixes;
+    let f = &fixes.list[fi];
+    let name = fix::agent_name(app);
+    let now = app.clock.now;
+    match &f.state {
+        State::Pending => muted(format!("{name} is working… {}", fix::elapsed(f.since, now)))
+            .size(size::SMALL)
+            .into(),
+        State::Failed { error } => column![
+            text(format!("{name} could not finish this. {error}"))
+                .size(size::BODY)
+                .color(color::ORANGE)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            row![super::widgets::ghost(
+                "Try again",
+                Some(Message::Fix(fix::Msg::Retry(fi)))
+            )],
+        ]
+        .spacing(space::SM)
+        .into(),
+        State::Dismissed => muted("Proposal dismissed. Nothing was done.")
+            .size(size::SMALL)
+            .into(),
+        State::Proposal { summary, actions } => {
+            let mut c = Column::new().spacing(space::SM);
+            if !summary.is_empty() {
+                c = c.push(plain(summary));
+            }
+            for (ai, a) in actions.iter().enumerate() {
+                c = c.push(fix::action_card(fixes, fi, ai, a, f.since, now));
+            }
+            c.into()
+        }
+    }
+}
+
+/// When a live request started, on the wall clock.
+fn started(app: &App, f: &fix::Fix) -> DateTime<Local> {
+    let ago = app.clock.now.saturating_duration_since(f.since);
+    app.now - chrono::Duration::from_std(ago).unwrap_or_default()
+}
+
+fn empty<'a>(name: &str) -> Element<'a, Message> {
+    container(
+        column![
+            text("Start the conversation")
+                .size(size::BODY)
+                .font(crate::theme::SANS_SEMIBOLD),
+            muted(format!(
+                "Tell {name} what to do about this matter. It keeps the context of the whole \
+                 conversation, and you approve every action."
+            ))
+            .size(size::SMALL)
+            .align_x(iced::alignment::Horizontal::Center)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(space::SM)
+        .align_x(Alignment::Center),
+    )
+    .padding(space::XL)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .into()
+}
+
+fn composer<'a>(c: &'a Chat, name: &str) -> Element<'a, Message> {
+    let ready = !c.content.text().trim().is_empty();
+    let editor = text_editor(&c.content)
+        .id(INPUT_ID)
+        .placeholder(format!("Message {name}…"))
+        .on_action(|a| Message::Chat(Msg::Edit(a)))
+        .key_binding(|kp| {
+            let enter = matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter));
+            if enter && !kp.modifiers.shift() {
+                Some(text_editor::Binding::Custom(Message::Chat(Msg::Send)))
+            } else {
+                text_editor::Binding::from_key_press(kp)
+            }
+        })
+        .size(size::BODY)
+        .min_height(space::XXL)
+        .max_height(160.0)
+        .padding([space::SM, space::MD])
+        .style(input);
+    let send = button(
+        text("Send")
+            .size(size::SMALL)
+            .font(crate::theme::SANS_SEMIBOLD),
+    )
+    .padding([space::XS, space::MD])
+    .style(crate::theme::button_primary)
+    .on_press_maybe(ready.then_some(Message::Chat(Msg::Send)));
+    column![
+        container(
+            row![editor, send]
+                .spacing(space::SM)
+                .align_y(Alignment::End)
+        )
+        .padding(space::XS)
+        .style(composer_box),
+        faint("Enter sends · Shift+Enter adds a line · You approve every action").size(size::SMALL),
+    ]
+    .spacing(space::XS)
+    .into()
+}
+
+/// The chat panel body: header, conversation (scrolls), input pinned below.
+pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
+    let name = fix::agent_name(app);
+    let head = row![
+        column![
+            text(c.title.as_str())
+                .size(size::TITLE)
+                .font(crate::theme::SANS_SEMIBOLD)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            muted(format!("Conversation with {name}")).size(size::SMALL),
+        ]
+        .spacing(space::XXS)
+        .width(Length::Fill),
+        keys("esc"),
+    ]
+    .spacing(space::MD)
+    .align_y(Alignment::Start);
+
+    let list = entries(&app.fixes, c);
+    let body: Element<'a, Message> = if list.is_empty() {
+        empty(name)
+    } else {
+        let mut col = Column::new().spacing(space::LG);
+        for e in list {
+            col = col.push(match e {
+                Entry::Stored(t) => {
+                    let when = clock(t.ts.with_timezone(&Local));
+                    match t.role {
+                        Role::User => user(t.text.clone(), when),
+                        Role::Agent => agent(name, when, plain(&t.text)),
+                    }
+                }
+                Entry::Live(fi) => {
+                    let f = &app.fixes.list[fi];
+                    let when = clock(started(app, f));
+                    let said = match (f.label, f.prompt.as_deref()) {
+                        ("DO IT FOR ME", Some(step)) => format!("Do it for me: {step}"),
+                        ("DO IT FOR ME", None) => "Do it for me".to_owned(),
+                        (_, p) => p.unwrap_or_default().to_owned(),
+                    };
+                    column![user(said, when.clone()), agent(name, when, answer(app, fi))]
+                        .spacing(space::LG)
+                        .into()
+                }
+            });
+        }
+        scrollable(container(col).padding(iced::Padding {
+            right: space::MD,
+            ..Default::default()
+        }))
+        .id(SCROLL_ID)
+        .anchor_bottom()
+        .height(Length::Fill)
+        .into()
+    };
+    column![
+        head,
+        container(body).height(Length::Fill),
+        composer(c, name)
+    ]
+    .spacing(space::LG)
+    .padding(space::XL)
+    .height(Length::Fill)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn fix(id: &str, matter: &str, label: &'static str) -> fix::Fix {
+        fix::Fix {
+            request_id: id.into(),
+            target: fix::Target {
+                kind: Kind::Matter,
+                id: matter.into(),
+            },
+            title: "Harbor Street".into(),
+            prompt: Some("Ask for the diagram".into()),
+            label,
+            step_id: None,
+            since: Instant::now(),
+            state: State::Pending,
+        }
+    }
+
+    #[test]
+    fn thread_is_history_then_this_matters_live_turns() {
+        let mut fixes = Fixes::default();
+        fixes.list.push(fix("r1", "m-a", "ACT"));
+        fixes.list.push(fix("r2", "m-b", "ACT"));
+        fixes.list.push(fix("r3", "m-a", "DO IT FOR ME"));
+        fixes.list.push(fix("r4", "m-a", "FIX"));
+        let turn = |rid: &str, role| Turn {
+            role,
+            text: "t".into(),
+            ts: Utc::now(),
+            request_id: rid.into(),
+        };
+        let mut c = Chat::open("m-a".into(), "Harbor Street".into());
+        // r1 is stored and live: it shows once, live.
+        c.history = vec![
+            turn("r0", Role::User),
+            turn("r0", Role::Agent),
+            turn("r1", Role::User),
+        ];
+        let got: Vec<String> = entries(&fixes, &c)
+            .iter()
+            .map(|e| match e {
+                Entry::Stored(t) => format!("s:{}", t.request_id),
+                Entry::Live(i) => format!("l:{}", fixes.list[*i].request_id),
+            })
+            .collect();
+        assert_eq!(got, ["s:r0", "s:r0", "l:r1", "l:r3"]);
+    }
+}

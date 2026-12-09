@@ -96,6 +96,21 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "act-chat-empty",
+            "Act on a matter: a new chat thread",
+            chat_app(0),
+        ),
+        (
+            "act-chat-thread",
+            "Act chat: history, a sent and a proposed action inline",
+            chat_app(1),
+        ),
+        (
+            "act-chat-running",
+            "Act chat: the agent is working on the latest message",
+            chat_app(2),
+        ),
+        (
             "settings",
             "Settings: agent connection and source health",
             with(demo_app(demo::snapshot()), |a| a.page = Page::Settings),
@@ -518,4 +533,120 @@ fn every_screen_builds() {
     for (_, _, app) in screens() {
         let _ = view(&app);
     }
+}
+
+/// The Act chat on a fabricated matter. `stage` 0 = empty, 1 = a thread
+/// with an inline proposal (one action sent, one proposed), 2 = plus a
+/// message the agent is still working on.
+fn chat_app(stage: u8) -> App {
+    use super::chat::{Role, Turn};
+    use super::fix::{Action, ActionStatus as S, ActionType as T, Update};
+    use daily_core::Recipient;
+    let mut a = demo_app(demo::snapshot());
+    a.agent_missing = false;
+    let mi = a
+        .snap
+        .matters
+        .iter()
+        .position(|m| m.title.starts_with("Harbor Street"))
+        .unwrap_or(0) as u32;
+    let _ = a.update(Message::ActFor(FixSubject::Matter(mi)));
+    a.agent_name = Some("Atlas".into());
+    a.modal_since = a.clock.boot;
+    if stage == 0 {
+        return a;
+    }
+    let at = |min: i64| (demo::now() - chrono::Duration::minutes(min)).with_timezone(&chrono::Utc);
+    let ago = |secs: u64| {
+        a.clock
+            .now
+            .checked_sub(Duration::from_secs(secs))
+            .unwrap_or(a.clock.now)
+    };
+    let (old, fresh) = (ago(18 * 60), ago(14));
+    let Some(c) = a.chat.as_mut() else {
+        return a;
+    };
+    c.history = vec![
+        Turn {
+            role: Role::User,
+            text: "Where are we with Westbrook Grid?".into(),
+            ts: at(52),
+            request_id: "req-demo-1".into(),
+        },
+        Turn {
+            role: Role::Agent,
+            text: "They accepted the application on 2 December. The only open point: they want \
+                   the single-line diagram redrawn with the new 1.2 MW inverter. Nothing else is \
+                   waiting on their side."
+                .into(),
+            ts: at(51),
+            request_id: "req-demo-1".into(),
+        },
+    ];
+    let (target, title) = (c.target(), c.title.clone());
+    let out = a.fixes.send_act(
+        target.clone(),
+        title.clone(),
+        "Send them the updated diagram and book the transformer survey.".into(),
+        old,
+    );
+    let action = |id: &str, kind, title: &str, preview: &str, status| Action {
+        action_id: id.into(),
+        kind,
+        title: title.into(),
+        preview: preview.into(),
+        editable_text: None,
+        to: vec![],
+        cc: vec![],
+        subject: None,
+        target: None,
+        status,
+        link: None,
+        error: None,
+        error_code: None,
+        exec: None,
+        wire: None,
+        reply_guard: None,
+    };
+    let mut sent = action(
+        "a1",
+        T::ReplyMail,
+        "Send the updated diagram to Westbrook Grid",
+        "Replies in the thread \"Harbor Street connection\" with the revised diagram attached.",
+        S::Sent,
+    );
+    sent.to = vec![Recipient {
+        name: Some("Westbrook Grid connections".into()),
+        email: "connections@example.invalid".into(),
+    }];
+    sent.subject = Some("Re: Harbor Street connection".into());
+    a.fixes.apply(Update {
+        request_id: out.request_id().to_owned(),
+        working: false,
+        failed: None,
+        summary: Some(
+            "The diagram is sent. The survey needs a date from the depot owner first, so I drafted the request."
+                .into(),
+        ),
+        actions: vec![
+            sent,
+            action(
+                "a2",
+                T::CalendarReply,
+                "Propose Thursday 10:00 for the transformer survey",
+                "Sends a calendar invite to Lena Ortiz (depot owner) for Thu 10 Dec, 10:00 to 11:30, on site.",
+                S::Proposed,
+            ),
+        ],
+    });
+    if stage == 2 {
+        let _ = a.fixes.send_act(
+            target,
+            title,
+            "Also tell Lena the survey takes about 90 minutes and needs the gate key.".into(),
+            fresh,
+        );
+    }
+    a
 }

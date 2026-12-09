@@ -54,10 +54,15 @@ fn plan() -> ActionPlan {
 /// Type `t` into the open Act prompt box.
 fn type_into(a: &mut App, t: &str) {
     use iced::widget::text_editor::{Action, Edit};
+    // The matter chat (v0.5.2) or the item Act prompt box.
+    let chat = a.chat.is_some();
     for ch in t.chars() {
-        let _ = a.update(Message::Fix(super::fix::Msg::ComposeAction(Action::Edit(
-            Edit::Insert(ch),
-        ))));
+        let e = Action::Edit(Edit::Insert(ch));
+        let _ = a.update(if chat {
+            Message::Chat(super::chat::Msg::Edit(e))
+        } else {
+            Message::Fix(super::fix::Msg::ComposeAction(e))
+        });
     }
 }
 
@@ -258,7 +263,7 @@ fn tray_app(needs_you: bool, open: bool) -> App {
         &mut a,
         "Send Westbrook Grid the updated single-line diagram today",
     );
-    let _ = a.update(Message::Fix(super::fix::Msg::ComposeSend));
+    let _ = a.update(Message::Chat(super::chat::Msg::Send));
     a.close_modal();
     let ids: Vec<String> = a.tray.list.iter().map(|e| e.request_id.clone()).collect();
     push_result(
