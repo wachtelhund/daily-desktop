@@ -311,6 +311,16 @@ pub struct RequestBody {
     /// `sync`: what to refresh (`"all"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// `act` on a matter: the matter (= `item.id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_id: Option<String>,
+    /// `act` on a matter: the last <= 20 turns before this message, oldest first (`[]` on the
+    /// first message). The new message is only in `prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<Vec<daily_core::matters::Turn>>,
+    /// act/ask/do_it/fix on a matter: its decisions and facts (newest 50 each, newest last).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<daily_core::matters::Memory>,
 }
 
 /// Longest request title.
@@ -333,6 +343,9 @@ impl RequestBody {
             matter: None,
             title: None,
             scope: None,
+            matter_id: None,
+            thread: None,
+            memory: None,
         }
     }
 
@@ -376,6 +389,45 @@ impl RequestBody {
         }
         if self.scope.is_some() && self.kind != AgentKind::Sync {
             return bad("scope is only for sync");
+        }
+        // The matter a request concerns: act/ask/fix on a matter item, do_it's matter.
+        let concerns = match self.kind {
+            AgentKind::Act | AgentKind::Ask | AgentKind::Fix => self
+                .item
+                .as_ref()
+                .filter(|i| i.kind == daily_core::AgentItemType::Matter)
+                .map(|i| i.id.as_str()),
+            AgentKind::DoIt => self.matter.as_ref().map(|m| m.id.as_str()),
+            _ => None,
+        };
+        if concerns.is_some() {
+            if self.matter_id.as_deref() != concerns {
+                return bad("matter_id must equal the matter's id (item.id or matter.id)");
+            }
+            let Some(m) = &self.memory else {
+                return bad("memory is required on a request about a matter");
+            };
+            let max = daily_core::matters::MEMORY_SEND_MAX;
+            if m.decisions.len() > max || m.facts.len() > max {
+                return bad("memory has at most 50 decisions and 50 facts");
+            }
+        } else if self.matter_id.is_some() || self.memory.is_some() {
+            return bad("matter_id and memory are only for act/ask/do_it/fix on a matter");
+        }
+        if concerns.is_some() && self.kind == AgentKind::Act {
+            let Some(t) = &self.thread else {
+                return bad("thread is required on a matter act ([] on the first message)");
+            };
+            if t.len() > daily_core::matters::THREAD_SEND_MAX {
+                return bad("thread has at most 20 turns");
+            }
+            if t.iter()
+                .any(|x| x.text.chars().count() > daily_core::matters::TURN_TEXT_MAX + 1)
+            {
+                return bad("a thread turn is longer than 4000 characters");
+            }
+        } else if self.thread.is_some() {
+            return bad("thread is only for act on a matter");
         }
         match self.kind {
             AgentKind::Sync => {

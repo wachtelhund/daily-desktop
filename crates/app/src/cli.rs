@@ -48,7 +48,7 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<SourcesCmd>,
     },
-    /// Push data the agent fetched (schema v1): `nod ingest mail|calendar|arc|agent|matters --json <file|->`.
+    /// Push data the agent fetched (schema v1): `nod ingest mail|calendar|arc|agent|matters|memory --json <file|->`.
     Ingest {
         #[arg(value_enum)]
         feed: FeedArg,
@@ -77,6 +77,11 @@ pub enum Cmd {
     Notifications {
         #[arg(value_enum, default_value = "status")]
         action: NotifyCmd,
+    },
+    /// Per-matter memory (decisions and facts) and the Act chat, stored on this Mac.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCmd,
     },
     /// Serve the control tools as an MCP server over stdio.
     Mcp,
@@ -186,6 +191,14 @@ pub enum FeedArg {
     Agent,
     /// What is going on: matters abstracted by the agent (Nod's home).
     Matters,
+    /// Decisions and facts per matter (schema 1, merge).
+    Memory,
+}
+
+#[derive(Subcommand)]
+pub enum MemoryCmd {
+    /// A matter's decisions, facts and chat turns (counts; the texts with --json).
+    Show { matter_id: String },
 }
 
 #[derive(Subcommand)]
@@ -256,7 +269,7 @@ pub fn run(cli: Cli, cmd: Cmd) -> ExitCode {
             }
         };
     }
-    match run_cmd(cmd) {
+    match run_cmd(cmd, cli.json) {
         Ok(out) => {
             if cli.json {
                 println!(
@@ -427,7 +440,7 @@ fn direct(req: Request) -> daily_core::Result<Value> {
     }
 }
 
-fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
+fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
     let out = |kind, value| Out {
         value,
         ok: true,
@@ -500,6 +513,36 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
             ),
         },
         Cmd::Sync { source } => out(Kind::Other, dispatch(Request::Sync { source })?),
+        Cmd::Ingest {
+            feed: FeedArg::Memory,
+            input,
+        } => {
+            let v = read_payload(&input)?;
+            let b = daily_agentlink::ingest::parse_memory(&v)
+                .map_err(|e| daily_core::Error::Parse(e.to_string()))?;
+            out(
+                Kind::Ingest,
+                crate::memory::apply_batch(&b, chrono::Utc::now())?,
+            )
+        }
+        Cmd::Memory {
+            action: MemoryCmd::Show { matter_id },
+        } => {
+            let m = crate::memory::memory(&matter_id)?;
+            let turns = crate::memory::thread(&matter_id);
+            let mut v = json!({
+                "matter_id": matter_id,
+                "decisions": m.decisions.len(),
+                "facts": m.facts.len(),
+                "turns": turns.len(),
+            });
+            // The texts only as JSON, on request, to this terminal (never logged).
+            if as_json {
+                v["memory"] = serde_json::to_value(&m)?;
+                v["thread"] = serde_json::to_value(&turns)?;
+            }
+            out(Kind::Other, v)
+        }
         Cmd::Ingest { feed, input } => {
             let batch = read_payload(&input)?;
             let req = match feed {
@@ -508,6 +551,7 @@ fn run_cmd(cmd: Cmd) -> daily_core::Result<Out> {
                 FeedArg::Arc => Request::IngestArc { batch },
                 FeedArg::Agent => Request::IngestAgent { batch },
                 FeedArg::Matters => Request::IngestMatters { batch },
+                FeedArg::Memory => unreachable!("handled above"),
             };
             out(Kind::Ingest, dispatch(req)?)
         }
@@ -776,6 +820,15 @@ fn render(kind: Kind, v: &Value) -> String {
             }
             o.push_str(&format!("\nPrompt:\n{}\n", s(&v["prompt"])));
         }
+        Kind::Ingest if v["feed"] == "memory" => {
+            o.push_str(&format!(
+                "✓ memory: {} matters · {} added · {} replaced · {} duplicates · {} removed\n",
+                v["matters"], v["added"], v["replaced"], v["duplicates"], v["removed"]
+            ));
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                o.push_str(&format!("  warning: {}\n", s(w)));
+            }
+        }
         Kind::Ingest if v["feed"] == "agent" => {
             o.push_str(&format!(
                 "✓ agent: {} received · {} new · {} updated · {} ignored\n",
@@ -858,6 +911,9 @@ mod tests {
         assert!(p(&["daily", "ingest", "mail", "--json", "-"]).is_ok());
         assert!(p(&["daily", "ingest", "calendar", "--json", "events.json"]).is_ok());
         assert!(p(&["daily", "ingest", "github", "-"]).is_err());
+        assert!(p(&["nod", "ingest", "memory", "--json", "seed.json"]).is_ok());
+        assert!(p(&["nod", "memory", "show", "m-1", "--json"]).is_ok());
+        assert!(p(&["nod", "memory", "show"]).is_err());
         assert!(
             p(&[
                 "daily",

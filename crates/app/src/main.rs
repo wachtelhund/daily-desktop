@@ -9,6 +9,7 @@ mod cli;
 mod ingest;
 mod jobs;
 mod link;
+mod memory;
 mod motion;
 mod notify;
 mod providers;
