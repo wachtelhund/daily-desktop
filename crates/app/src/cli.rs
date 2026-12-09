@@ -207,12 +207,47 @@ pub enum MemoryCmd {
 
 #[derive(Subcommand)]
 pub enum AgentCmd {
-    /// Config present? Secret present? Outbox depth and last delivery.
+    /// Connection, auth mode, where the secret is, outbox depth and last delivery.
     Status,
+    /// Connect your agent: webhook URL + auth. The secret goes to the Keychain only.
+    Connect {
+        /// The agent's webhook URL (https; http only to localhost).
+        #[arg(long)]
+        url: String,
+        /// `hmac`: signature headers. `header`: a custom header carrying the secret.
+        #[arg(long, value_enum, default_value = "hmac")]
+        auth: AuthArg,
+        /// The header name for `--auth header` (e.g. Authorization).
+        #[arg(long)]
+        header_name: Option<String>,
+        /// The agent's name, shown in the app.
+        #[arg(long)]
+        name: Option<String>,
+        /// Read the secret (HMAC key or header value) from stdin.
+        #[arg(
+            long,
+            conflicts_with = "generate_secret",
+            required_unless_present = "generate_secret"
+        )]
+        secret_stdin: bool,
+        /// Generate an HMAC secret and print it once (give it to your agent).
+        #[arg(long)]
+        generate_secret: bool,
+    },
+    /// Forget the agent: agent.json and the Keychain item.
+    Disconnect,
+    /// Send one connection test (`kind: ping`) now and show ok / HTTP status / latency.
+    Ping,
     /// Outbox counts (pending, retrying, delivered, marks waiting).
     Outbox,
     /// Send one signed test request to the webhook now (exit code 1 if it is not delivered).
     Test,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum AuthArg {
+    Hmac,
+    Header,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -577,6 +612,63 @@ fn run_cmd(cmd: Cmd, as_json: bool) -> daily_core::Result<Out> {
                 kind: Kind::Other,
             }
         }
+        Cmd::Agent {
+            action:
+                Some(AgentCmd::Connect {
+                    url,
+                    auth,
+                    header_name,
+                    name,
+                    secret_stdin,
+                    generate_secret: _,
+                }),
+        } => {
+            use crate::connect::{ConnectArgs, SecretSource};
+            let auth = match (auth, header_name) {
+                (AuthArg::Hmac, None) => daily_connection::AuthMode::Hmac,
+                (AuthArg::Header, Some(name)) => daily_connection::AuthMode::Header { name },
+                (AuthArg::Hmac, Some(_)) => {
+                    return Err(daily_core::Error::Parse(
+                        "--header-name is only for --auth header".into(),
+                    ));
+                }
+                (AuthArg::Header, None) => {
+                    return Err(daily_core::Error::Parse(
+                        "--auth header needs --header-name (e.g. Authorization)".into(),
+                    ));
+                }
+            };
+            let secret = if secret_stdin {
+                use std::io::Read;
+                let mut s = String::new();
+                std::io::stdin().take(8192).read_to_string(&mut s)?;
+                SecretSource::Stdin(s)
+            } else {
+                SecretSource::Generate
+            };
+            out(
+                Kind::Other,
+                crate::connect::connect(ConnectArgs {
+                    url,
+                    name,
+                    auth,
+                    secret,
+                })?,
+            )
+        }
+        Cmd::Agent {
+            action: Some(AgentCmd::Disconnect),
+        } => out(Kind::Other, crate::connect::disconnect()?),
+        Cmd::Agent {
+            action: Some(AgentCmd::Ping),
+        } => {
+            let v = crate::connect::ping()?;
+            Out {
+                ok: v["ok"] == true,
+                value: v,
+                kind: Kind::Other,
+            }
+        }
         Cmd::Agent { action } => {
             let v = dispatch(Request::AgentStatus)?;
             match action {
@@ -895,7 +987,7 @@ fn render(kind: Kind, v: &Value) -> String {
         }
         Kind::Agent => {
             o.push_str(&format!(
-                "Agent: {} · config {} · secret {}\n",
+                "Agent: {} · config {} · {}\n",
                 s(&v["agent_name"]),
                 s(&v["config"]),
                 s(&v["secret"])
