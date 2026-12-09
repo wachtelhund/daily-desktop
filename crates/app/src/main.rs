@@ -19,6 +19,7 @@ mod personal;
 mod preferences;
 mod providers;
 mod runtime;
+mod snooze;
 mod startup;
 mod theme;
 mod ui;

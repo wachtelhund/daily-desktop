@@ -11,6 +11,9 @@ use daily_core::SourceState;
 use iced::widget::{Column, Space, button, column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 
+/// The page's scroll area (the home list scrolls a focused card into view).
+pub const SCROLL_ID: &str = "page-scroll";
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let (header, body) = page::parts(app);
     let content: Element<'_, Message> = match header {
@@ -23,6 +26,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .padding([space::XXL, space::XL])
             .center_x(Length::Fill),
         )
+        .id(SCROLL_ID)
         .style(theme::scrollbar)
         .height(Length::Fill)
         .into(),

@@ -24,6 +24,7 @@ mod connect;
 #[cfg(test)]
 mod demo;
 mod derived;
+mod find;
 mod first_run;
 mod fix;
 mod font_runs;
@@ -52,11 +53,14 @@ mod shift;
 #[cfg(test)]
 mod snap;
 #[cfg(test)]
+mod snap_find;
+#[cfg(test)]
 mod snap_quick;
 #[cfg(test)]
 mod snap_theme;
 #[cfg(test)]
 mod snap_ui3;
+mod snooze;
 mod sources;
 mod summary;
 mod sync_now;
@@ -224,6 +228,8 @@ enum Modal {
     Connect,
     /// "New matter" / "New quest", or editing a personal matter (v0.10.0).
     QuickAdd(Box<quick_add::Sheet>),
+    /// The snooze menu for a matter (by id).
+    Snooze(String),
 }
 
 /// A request on a matter with no terminal result after this long no
@@ -379,6 +385,11 @@ pub struct App {
     /// Requests for the agent outbox (dd-link drains this; tests read it).
     agent_out: Vec<fix::Outgoing>,
 
+    /// Snoozed matters and the Snoozed section (v0.10.0).
+    snooze: snooze::State,
+    /// Home list find & filter and its keyboard focus (v0.10.0).
+    find: find::Find,
+
     // Palette
     query: String,
     results: Vec<u32>,
@@ -473,6 +484,11 @@ pub enum Message {
     CardsHover(bool),
     /// The activity tray (pill, rows).
     Tray(tray::Msg),
+    /// Snooze: the menu, waking, the Snoozed section (v0.10.0).
+    Snooze(snooze::Msg),
+
+    /// Home list search, filter chips (v0.10.0).
+    Find(find::Msg),
 
     PaletteOpen,
     PaletteQuery(String),
@@ -508,6 +524,8 @@ pub fn run() -> iced::Result {
     startup::mark("ui::run");
     // Fonts + snapshot load in parallel with window and GPU setup.
     startup::prewarm();
+    // Saved snoozes, read beside the snapshot (the first frame hides them).
+    crate::snooze::prewarm();
     // Reduce motion: DAILY_REDUCE_MOTION=1|0 wins, else macOS setting (read off-thread).
     match std::env::var("DAILY_REDUCE_MOTION").as_deref() {
         Ok("1") => motion::set_reduced(true),
@@ -547,6 +565,9 @@ fn boot() -> (App, Task<Message>) {
     let mut app = App::new(snap, load_error, handles);
     // Only the display name reaches the UI; the webhook URL never does.
     app.agent_live = true;
+    app.snooze.all = crate::snooze::take();
+    app.tray.snoozed = app.snooze.all.keys().cloned().collect();
+    crate::snooze::publish(&app.snooze.all);
     // What was set in motion before a restart is still in the tray.
     app.tray.load(crate::agent::activity(), Instant::now());
     app.adopt_sync();
@@ -554,8 +575,9 @@ fn boot() -> (App, Task<Message>) {
     app.agent_name = Some(crate::agent::agent_name());
     // No agent yet (a fresh install has none): ask for it, skippable.
     app.offer_onboarding();
+    app.find.persist = true;
     startup::mark("boot done");
-    (app, behavior::load())
+    (app, Task::batch([behavior::load(), find::load()]))
 }
 
 impl App {
@@ -566,7 +588,7 @@ impl App {
         let derived = Derived::build(&snap, now);
         let first_run = first_run::State::new(snap.setup_complete);
         let boot_t = Instant::now();
-        Self {
+        let mut app = Self {
             snap,
             derived,
             now,
@@ -626,12 +648,16 @@ impl App {
             pair: pair::Pair::default(),
             agent_live: false,
             agent_out: Vec::new(),
+            snooze: snooze::State::default(),
+            find: find::Find::default(),
             query: String::new(),
             results: Vec::new(),
             palette_sel: 0,
             ai_seq: 0,
             quick: quick_add::State::default(),
-        }
+        };
+        app.refresh_find();
+        app
     }
 
     /// Start motion for what changed in this update.
@@ -949,7 +975,11 @@ impl App {
     fn rebuild(&mut self) {
         decode_snapshot(&mut self.snap);
         self.apply_read_local();
+        // New data or a clock tick: wake due snoozes (they come back as new
+        // cards), forget those of gone or done matters.
+        self.sweep_snoozes();
         self.derived = Derived::build(&self.snap, self.now);
+        self.refresh_find();
     }
 
     /// Re-apply the user's own read/unread choices over (possibly stale)
@@ -2278,6 +2308,8 @@ impl App {
                 Task::none()
             }
             Target::NewMatter => self.open_quick_add(None),
+            Target::Snooze(i) => self.on_snooze(snooze::Msg::Menu(i)),
+            Target::ShowSnoozed => self.show_snoozed(),
         }
     }
 
@@ -2375,6 +2407,11 @@ impl App {
         if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
             return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
+        // Esc in the home search field (it already let go of the key):
+        // clear the query first, leave the field on the next.
+        if p.key == keys::K::Escape && p.captured && self.home_list() {
+            return self.find_escape();
+        }
         // Esc on the full-page matter view: close its evidence, else back
         // to Ongoing (the same slide as "← Ongoing"). Not while a field
         // has the key, and sheets keep their own Esc.
@@ -2397,6 +2434,11 @@ impl App {
             return Task::none();
         };
         let palette = matches!(self.modal, Some(Modal::Palette));
+        if matches!(self.modal, Some(Modal::Snooze(_)))
+            && matches!(action, A::Up | A::Down | A::Activate | A::Digit(_))
+        {
+            return self.snooze_menu_key(action);
+        }
         match action {
             A::Go(g) => {
                 self.page = match g {
@@ -2442,7 +2484,16 @@ impl App {
                 self.tray.step_focus(action == A::Down);
                 Task::none()
             }
+            A::Up | A::Down if self.home_list() => self.find_step(action == A::Down),
             A::Up | A::Down => Task::none(),
+            A::Activate if self.home_list() => self.find_open(),
+            A::Find => self.find_focus(),
+            A::Back => {
+                if self.home_list() {
+                    self.find_back();
+                }
+                Task::none()
+            }
             A::Activate if matches!(self.modal, Some(Modal::Tray)) => match self.tray.focus {
                 Some(i) => self.open_row(i),
                 None => Task::none(),
@@ -2453,7 +2504,9 @@ impl App {
                 }
                 Task::none()
             }
-            A::Activate | A::Delete => Task::none(),
+            A::Activate | A::Delete | A::Digit(_) => Task::none(),
+            A::Snooze => self.snooze_key(),
+            A::ShowSnoozed => self.shift_z(),
             A::CommandEnter => match &self.modal {
                 Some(Modal::QuickAdd(_)) => self.update(Message::QuickAdd(quick_add::Msg::Save)),
                 Some(Modal::Ai(_)) if self.chat.is_some() => {
@@ -2505,9 +2558,11 @@ impl App {
             }
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::ToggleQuiet => self.quiet_open = !self.quiet_open,
+            Message::Find(m) => return self.find_update(m),
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::StepSelect(mi, si) => self.step_select(mi, si),
             Message::Resolve(mi) => self.mark_resolved(mi),
+            Message::Snooze(m) => return self.on_snooze(m),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::SetupChanged { complete } = e {
@@ -2992,6 +3047,8 @@ fn on_event(e: iced::Event, status: iced::event::Status, _: iced::window::Id) ->
         keyboard::Key::Character(c) => {
             let mut it = c.chars();
             match (it.next(), it.next()) {
+                // ⇧Z keeps its case: "Show snoozed" (v0.10.0).
+                (Some('Z'), None) => keys::K::Char('Z'),
                 (Some(ch), None) => keys::K::Char(ch.to_lowercase().next().unwrap_or(ch)),
                 _ => keys::K::Other,
             }
@@ -3177,6 +3234,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
             ),
             false,
         ),
+        Modal::Snooze(id) => (snooze::menu(app, id), false),
         Modal::Ai(s) => (
             anim::slide_from(
                 ai_sheet::view(app, s),
@@ -3205,7 +3263,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         Modal::Ai(_) | Modal::Tray => container(opaque(sheet))
             .align_right(Length::Fill)
             .padding(space::MD),
-        Modal::Help | Modal::Connect | Modal::QuickAdd(_) => {
+        Modal::Help | Modal::Connect | Modal::Snooze(_) | Modal::QuickAdd(_) => {
             container(opaque(sheet)).center(Length::Fill)
         }
     };

@@ -166,6 +166,8 @@ pub fn split_fresh(app: &App) -> (Vec<u32>, Vec<u32>) {
         .ongoing
         .iter()
         .filter(|&&i| (i as usize) < app.snap.matters.len())
+        // Snoozed matters sit in their own section (v0.10.0).
+        .filter(|&&i| !app.is_snoozed(&app.snap.matters[i as usize].id))
         .partition(|&&i| actionable(app, &app.snap.matters[i as usize]))
 }
 
@@ -399,7 +401,7 @@ fn step_row<'a>(
 /// above the buttons; once it is done, failed or needs you the buttons are
 /// back and the line says how it went (v0.8.0, v0.8.1).
 fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
-    run_buttons(mi, m, app.matter_run(&m.id).as_ref(), !app.agent_missing)
+    run_buttons(app, mi, m, app.matter_run(&m.id).as_ref())
 }
 
 /// The run line for `m`, if it has a run to show (full card width, above
@@ -443,10 +445,10 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
 }
 
 fn run_buttons<'a>(
+    app: &App,
     mi: u32,
     m: &'a Matter,
     run: Option<&super::MatterRun>,
-    agent: bool,
 ) -> Element<'a, Message> {
     use super::RunPhase as P;
     let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
@@ -480,7 +482,7 @@ fn run_buttons<'a>(
             b.into()
         });
     } else if m.is_personal() {
-        r = r.push(super::quick_add::hand_button(mi, agent));
+        r = r.push(super::quick_add::hand_button(mi, !app.agent_missing));
     }
     r = r.push(super::fix::act_button(Message::ActFor(
         super::FixSubject::Matter(mi),
@@ -488,6 +490,8 @@ fn run_buttons<'a>(
     // The user's own close: calm, at the far end, always one line and as
     // tall as "Do it for me" ("Resolve" when the full label can't fit).
     if m.state != MatterState::Done {
+        // Snooze (v0.10.0): put it away until later.
+        r = r.push(super::snooze::button_classic(app, mi, m));
         r = r.push(
             container(
                 iced::widget::responsive(move |area| {
@@ -550,9 +554,11 @@ fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
     .into()
 }
 
-/// A home card.
+/// A home card (with the keyboard focus ring when it has the focus).
 fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
-    card_of(app, mi, &app.snap.matters[mi as usize])
+    let m = &app.snap.matters[mi as usize];
+    let on = app.find.focus.as_deref() == Some(m.id.as_str());
+    super::find::mark(app, &m.id, super::find::ring(card_of(app, mi, m), on))
 }
 
 /// The card for `m` (`mi` its index, for the card's messages).
@@ -570,18 +576,34 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     head = head
         .push(Space::new().width(Length::Fill))
         .push(meta_line(app, m));
-    let mut title = column![super::widgets::clamp_in(
-        &m.title,
-        size::BODY.get(),
-        theme::SANS_SEMIBOLD.get(),
-        if done {
-            color::TEXT_MUTED.get()
-        } else {
-            color::TEXT.get()
-        },
-        2
-    ),]
-    .spacing(space::XS);
+    if theme::quest() && !done {
+        head = head.push(super::snooze::chip_quest(mi));
+    }
+    let ink = if done {
+        color::TEXT_MUTED.get()
+    } else {
+        color::TEXT.get()
+    };
+    // While searching: the matched characters lit (v0.10.0).
+    let hit = app.find.out.hits.get(&m.id);
+    let head_line: Element<'a, Message> = match hit.filter(|h| !h.title.is_empty()) {
+        Some(h) => super::find::lit(
+            &m.title,
+            &h.title,
+            size::BODY.get(),
+            theme::SANS_SEMIBOLD.get(),
+            theme::SANS_BOLD.get(),
+            ink,
+        ),
+        None => super::widgets::clamp_in(
+            &m.title,
+            size::BODY.get(),
+            theme::SANS_SEMIBOLD.get(),
+            ink,
+            2,
+        ),
+    };
+    let mut title = column![head_line].spacing(space::XS);
     // A personal matter may have no notes.
     if !m.status.trim().is_empty() {
         title = title.push(clamp(
@@ -590,6 +612,9 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             color::TEXT_MUTED.get(),
             2,
         ));
+    }
+    if let Some(l) = hit.and_then(super::find::hit_line) {
+        title = title.push(l);
     }
     let title: Element<'a, Message> = title.into();
     // Quest: the quest marker ("!" / "?") left of the title (v0.9.0).
@@ -802,7 +827,16 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
     Some(super::page::Header {
         title: super::names::ongoing(),
         subtitle: sub.into(),
-        actions: Some(super::quick_add::new_button()),
+        // Find & filter (v0.10.0), once there is something to find; "+ New" always.
+        actions: Some(
+            match (!app.derived.ongoing.is_empty()).then(|| super::find::search_field(app)) {
+                Some(f) => row![f, super::quick_add::new_button()]
+                    .spacing(space::SM)
+                    .align_y(Alignment::Center)
+                    .into(),
+                None => super::quick_add::new_button(),
+            },
+        ),
     })
 }
 
@@ -841,8 +875,37 @@ fn list_body(app: &App) -> Element<'_, Message> {
             Empty::Nothing { connect } => empty_state(connect),
         };
     }
+    // Find & filter (v0.10.0): the chips above, the filter on both lists.
     let (list, quiet) = split(app);
-    let footer = quiet_footer(app, quiet);
+    let keep = |i: &u32| app.find.out.keeps(&app.snap.matters[*i as usize].id);
+    let list: Vec<u32> = list.into_iter().filter(keep).collect();
+    let quiet: Vec<u32> = quiet.into_iter().filter(keep).collect();
+    let body = if app.find.out.active
+        && list.is_empty()
+        && quiet.is_empty()
+        && app.snoozed_matches().is_empty()
+    {
+        super::find::empty_filter()
+    } else {
+        cards_view(app, list, quiet)
+    };
+    super::find::viewport(
+        app,
+        column![super::find::chips_row(app), body]
+            .spacing(space::LG)
+            .into(),
+    )
+}
+
+fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message> {
+    let footer: Element<'_, Message> =
+        column![quiet_footer(app, quiet), super::snooze::section(app)]
+            .spacing(space::XS)
+            .into();
+    if list.is_empty() && app.find.out.active {
+        // Filtering: the quiet matches are the result.
+        return footer;
+    }
     if list.is_empty() {
         return column![
             container(
@@ -892,6 +955,7 @@ fn list_body(app: &App) -> Element<'_, Message> {
             Some(p) => app
                 .card_prev
                 .iter()
+                .filter(|id| app.find.out.keeps(id))
                 .filter_map(|id| {
                     if let Some(m) = app.card_leaving.iter().find(|m| &m.id == id) {
                         let c = super::anim::veiled(card_of(app, 0, m), p, color::BG.get());
@@ -986,7 +1050,7 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
     if quiet.is_empty() {
         return Space::new().into();
     }
-    let open = app.quiet_open;
+    let open = app.quiet_shown();
     let toggle = button(
         row![
             text(if open { "▾" } else { "▸" })
@@ -1006,7 +1070,10 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
     if open {
         for mi in quiet {
             let m = &app.snap.matters[mi as usize];
-            col = col.push(
+            let focused = app.find.focus.as_deref() == Some(m.id.as_str());
+            col = col.push(super::find::mark(
+                app,
+                &m.id,
                 button(
                     row![
                         state_chip(m.state),
@@ -1034,9 +1101,10 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
                 )
                 .width(Length::Fill)
                 .padding([space::SM, space::MD])
-                .style(theme::row_item(false))
-                .on_press(Message::OpenMatter(mi)),
-            );
+                .style(theme::row_item(focused))
+                .on_press(Message::OpenMatter(mi))
+                .into(),
+            ));
         }
     }
     col.into()
@@ -1190,6 +1258,9 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
     if m.is_personal() && !card {
         right.push(action("Edit", Some(Message::EditMatter(mi))));
         right.push(action("Delete", Some(Message::DeleteMatter(mi))));
+    }
+    if m.state != MatterState::Done && !card {
+        right.push(super::snooze::button_quest(app, mi, m));
     }
     if m.state != MatterState::Done {
         right.push(action(

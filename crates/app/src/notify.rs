@@ -53,10 +53,28 @@ impl ActivityFeed for StoreFeed {
 
 /// The activity model (dd-link) as the notifier sees it.
 fn activity_from_store(store: &Store) -> Result<Feed> {
-    Ok(feed_of(&crate::agent::activity_in(
-        store,
-        chrono::Utc::now(),
-    )?))
+    Ok(feed_except(
+        &crate::agent::activity_in(store, chrono::Utc::now())?,
+        &crate::snooze::snoozed(),
+    ))
+}
+
+/// [`feed_of`], but "needs you" rows about a snoozed matter (v0.10.0) do not
+/// count on the badge. Pure.
+pub fn feed_except(list: &[ActivityEntry], snoozed: &std::collections::HashSet<String>) -> Feed {
+    let mut f = feed_of(list);
+    if !snoozed.is_empty() {
+        let asleep = list
+            .iter()
+            .filter(|a| {
+                a.retried_as.is_none()
+                    && a.state == ActivityState::NeedsYou
+                    && a.matter_id.as_ref().is_some_and(|m| snoozed.contains(m))
+            })
+            .count() as u32;
+        f.needs_you = f.needs_you.saturating_sub(asleep);
+    }
+    f
 }
 
 /// Entries + badge inputs from the activity list. Pure.
@@ -296,6 +314,63 @@ pub fn look(
     Ok((notes, count))
 }
 
+// ---------------------------------------------------------------------------
+// Back from snooze (v0.10.0)
+// ---------------------------------------------------------------------------
+
+/// A banner click with this prefix opens the matter after it (not a request).
+pub const WAKE_PREFIX: &str = "snooze:";
+
+/// The banner for a matter back from snooze, or `None` when the user's
+/// setting, quiet hours or Daily being frontmost (the card pulses there)
+/// say no. Pure.
+pub fn wake_note(
+    policy: Policy,
+    matter_id: &str,
+    title: &str,
+    body: &str,
+) -> Option<daily_notify::Note> {
+    if !policy.enabled || policy.app_active || policy.quiet {
+        return None;
+    }
+    let title: String = format!("Back from snooze: {}", title.trim())
+        .chars()
+        .take(120)
+        .collect();
+    Some(daily_notify::Note {
+        request_id: Some(format!("{WAKE_PREFIX}{matter_id}")),
+        title,
+        body: body.to_owned(),
+    })
+}
+
+/// Post "Back from snooze" banners (matter id, title, body) off the UI
+/// thread, under the same setting and quiet hours as request banners.
+pub fn post_wakes(items: Vec<(String, String, String)>) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("daily-notify-wake".into())
+        .spawn(move || {
+            let enabled = Store::open(&daily_store::default_path())
+                .and_then(|s| s.get_kv(SETTING_KEY))
+                .map(|v| daily_notify::enabled_from(v.as_deref()))
+                .unwrap_or(true);
+            let policy = Policy {
+                enabled,
+                app_active: APP_ACTIVE.load(Ordering::Relaxed),
+                quiet: QuietSource::default().current().is_quiet(local_clock()),
+            };
+            let b = backend();
+            for (id, title, body) in items {
+                if let Some(n) = wake_note(policy, &id, &title, &body) {
+                    b.post(&n);
+                }
+            }
+        });
+}
+
 /// The `daily-notify` thread body (never returns).
 pub fn run(store: Store) {
     let mut notifier = Notifier::new();
@@ -399,6 +474,47 @@ mod tests {
                 request_id: id.into(),
             },
         }
+    }
+
+    #[test]
+    fn wake_banner_follows_setting_quiet_hours_and_focus() {
+        let on = Policy {
+            enabled: true,
+            app_active: false,
+            quiet: false,
+        };
+        let n = wake_note(on, "m-1", "Renew the lease", "Snoozed until now.").unwrap();
+        assert_eq!(n.title, "Back from snooze: Renew the lease");
+        assert_eq!(n.request_id.as_deref(), Some("snooze:m-1"));
+        for off in [
+            Policy {
+                enabled: false,
+                ..on
+            },
+            Policy { quiet: true, ..on },
+            Policy {
+                app_active: true,
+                ..on
+            },
+        ] {
+            assert_eq!(wake_note(off, "m-1", "x", "y"), None);
+        }
+    }
+
+    #[test]
+    fn snoozed_matters_do_not_count_as_needs_you() {
+        let mut a = act("a", ActivityState::NeedsYou, false);
+        a.matter_id = Some("m-sleep".into());
+        let mut b = act("b", ActivityState::NeedsYou, false);
+        b.matter_id = Some("m-awake".into());
+        let list = [a, b];
+        assert_eq!(feed_of(&list).needs_you, 2);
+        let snoozed: std::collections::HashSet<String> = ["m-sleep".to_owned()].into();
+        let f = feed_except(&list, &snoozed);
+        assert_eq!(f.needs_you, 1);
+        // The rows are still there (the banner logic sees them).
+        assert_eq!(f.entries.len(), 2);
+        assert_eq!(daily_notify::badge_count(f.unseen_finished, f.needs_you), 1);
     }
 
     #[test]
