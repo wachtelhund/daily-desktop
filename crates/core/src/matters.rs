@@ -92,6 +92,13 @@ pub struct Matter {
     /// Absent = no "Do it for me" button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub do_it: Option<DoIt>,
+    /// Agent-defined actions on the matter itself (v0.5.3), upserted by action id.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::normalized_actions"
+    )]
+    pub actions: Vec<crate::ProposalAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -383,6 +390,7 @@ mod tests {
             updated_at: Utc::now() - chrono::Duration::hours(hours_ago),
             sources: Vec::new(),
             tags: Vec::new(),
+            actions: Vec::new(),
         }
     }
 

@@ -2746,7 +2746,7 @@ mod tests {
         };
         let reply = actions
             .iter()
-            .position(|x| x.kind == daily_core::ProposalActionType::ReplyMail)
+            .position(|x| x.legacy_type == Some(daily_core::ProposalActionType::ReplyMail))
             .unwrap();
         assert!(a.fixes.already_replied(0, reply));
         // Other actions stay approvable.

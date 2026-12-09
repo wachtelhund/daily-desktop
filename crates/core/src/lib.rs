@@ -611,14 +611,28 @@ impl ProposalActionType {
     pub fn sends_mail(self) -> bool {
         matches!(self, Self::ReplyMail | Self::ForwardMail | Self::SendMail)
     }
+
+    /// The wire name (`send_mail`, ...): a legacy action's `kind`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ForwardMail => "forward_mail",
+            Self::ReplyMail => "reply_mail",
+            Self::StartAgents => "start_agents",
+            Self::ArcNote => "arc_note",
+            Self::CalendarReply => "calendar_reply",
+            Self::SendMail => "send_mail",
+            Self::Other => "other",
+        }
+    }
 }
 
 /// Lifecycle of one proposed action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
     /// Waiting for the user (`needs_you` is accepted as the same).
     #[serde(alias = "needs_you")]
+    #[default]
     Proposed,
     Approved,
     /// `pending` is accepted as the same.
@@ -659,31 +673,61 @@ pub struct Recipient {
     pub email: String,
 }
 
-/// One of the 1-3 actions in a fix proposal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An editable input of an action (`fields[]`): its final value goes back as
+/// `approve.inputs[name]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionField {
+    pub name: String,
+    pub label: String,
+    #[serde(rename = "type", default)]
+    pub kind: FieldType,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+}
+
+/// How an action field is edited.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldType {
+    #[default]
+    Text,
+    Textarea,
+}
+
+/// An action defined by the agent (v0.5.3): in a result's `proposal.actions[]` or a matter's
+/// `actions[]`. Nod never interprets `kind` or `params`: it shows the action generically and
+/// hands it back unchanged on approve.
+///
+/// Legacy actions (`type`, `title`, `preview`, `exec`, ...) are kept in the `legacy_*` / old
+/// fields and normalized into the new ones by [`ProposalAction::normalize`] (on ingest and
+/// whenever a stored proposal or matter is read).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalAction {
+    /// The action's `id` on the wire (legacy: `action_id`).
+    #[serde(alias = "id")]
     pub action_id: String,
-    #[serde(rename = "type")]
-    pub kind: ProposalActionType,
-    pub title: String,
-    /// Exactly what will happen, human readable.
-    pub preview: String,
-    /// Text the user may edit before approving (a mail body or draft).
+    /// Free string chosen by the agent (e.g. `mail.reply`); shown as a muted tag only.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    /// Exactly what will happen (plain text, shown in full before Approve).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub editable_text: Option<String>,
+    pub description: Option<String>,
+    /// Opaque to Nod; returned unchanged as `approve.params`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub to: Vec<Recipient>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cc: Vec<Recipient>,
-    /// Mail subject for send/forward/reply actions.
+    pub fields: Vec<ActionField>,
+    /// The approve button's label (default "Approve").
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<AgentItem>,
-    /// Opaque JSON object the agent needs to execute the action (recipients, thread ids, Arc
-    /// entity, ...). Daily stores it verbatim and sends it back on `approve`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exec: Option<serde_json::Value>,
+    pub confirm_text: Option<String>,
+    /// Confirm button in the warning tone, with a second "Confirm" click.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub danger: bool,
+    #[serde(default)]
     pub status: ActionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
@@ -692,15 +736,141 @@ pub struct ProposalAction {
     /// Machine-readable error, e.g. [`PROPOSAL_EXPIRED`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
-    /// The action object exactly as the agent sent it (all fields incl. `exec`, minus
-    /// status/link/error/error_code; later updates merged key by key). Sent verbatim as
-    /// `approve.action`, so each agent run can execute it without seeing the proposal.
+    /// The action object exactly as the agent sent it (minus status/link/error/error_code;
+    /// later updates merged key by key). Sent as `approve.action`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<serde_json::Map<String, serde_json::Value>>,
-    /// Set by Daily (never by the agent): this reply must not be sent; the views show
-    /// "Already replied" (disabled) instead of "Approve & send", and approve is refused.
+    /// Set by Nod for legacy mail actions only: this reply must not be sent ("Already replied").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_guard: Option<ReplyGuard>,
+    // --- legacy shape (Nod < 0.5.3); for new actions `title`/`preview` mirror label/description.
+    /// Legacy `type`; `None` for agent-defined actions.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub legacy_type: Option<ProposalActionType>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<Recipient>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<Recipient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<AgentItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<serde_json::Value>,
+}
+
+/// The button label when an action has no `confirm_text`.
+pub const DEFAULT_CONFIRM_TEXT: &str = "Approve";
+
+impl ProposalAction {
+    /// The approve button's label.
+    pub fn confirm_label(&self) -> &str {
+        self.confirm_text.as_deref().unwrap_or(DEFAULT_CONFIRM_TEXT)
+    }
+
+    /// The field values as edited (`inputs` start from these).
+    pub fn default_inputs(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.fields
+            .iter()
+            .map(|f| (f.name.clone(), serde_json::Value::String(f.value.clone())))
+            .collect()
+    }
+
+    // --- the legacy normalizer: the only place Nod looks at action types. ------------------
+
+    /// A legacy mail action (send/reply/forward): its approve result means "sent", and the
+    /// "Already replied" guard applies. Always false for agent-defined actions.
+    pub fn legacy_sends_mail(&self) -> bool {
+        self.legacy_type.is_some_and(ProposalActionType::sends_mail)
+    }
+
+    /// Fill the new fields from a legacy action: id, kind=type, label=title, description=preview
+    /// plus recipients/subject/target lines, params=exec, fields=[subject?, body=editable_text],
+    /// confirm_text "Approve & send" for mail. For new actions, mirror label/description into
+    /// `title`/`preview` for older views. Idempotent.
+    pub fn normalize(&mut self) {
+        let Some(t) = self.legacy_type else {
+            self.title.clone_from(&self.label);
+            self.preview = self.description.clone().unwrap_or_default();
+            return;
+        };
+        self.kind = t.as_str().to_owned();
+        self.label.clone_from(&self.title);
+        let people = |v: &[Recipient]| {
+            v.iter()
+                .map(|r| match &r.name {
+                    Some(n) if !n.is_empty() => format!("{n} <{}>", r.email),
+                    _ => r.email.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = vec![self.preview.clone()];
+        if !self.to.is_empty() {
+            lines.push(format!("To: {}", people(&self.to)));
+        }
+        if !self.cc.is_empty() {
+            lines.push(format!("Cc: {}", people(&self.cc)));
+        }
+        if let Some(s) = &self.subject {
+            lines.push(format!("Subject: {s}"));
+        }
+        if let Some(x) = &self.target {
+            let kind = serde_json::to_value(x.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            lines.push(format!("Target: {kind} {}", x.id));
+        }
+        let d = lines
+            .into_iter()
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.description = (!d.is_empty()).then_some(d);
+        self.params.clone_from(&self.exec);
+        let mut fields = Vec::new();
+        if let Some(s) = &self.subject {
+            fields.push(ActionField {
+                name: "subject".into(),
+                label: "Subject".into(),
+                kind: FieldType::Text,
+                value: s.clone(),
+                required: false,
+            });
+        }
+        if let Some(b) = &self.editable_text {
+            fields.push(ActionField {
+                name: "body".into(),
+                label: "Message".into(),
+                kind: FieldType::Textarea,
+                value: b.clone(),
+                required: false,
+            });
+        }
+        self.fields = fields;
+        self.confirm_text = self
+            .legacy_sends_mail()
+            .then(|| "Approve & send".to_owned());
+    }
+}
+
+/// `deserialize_with` for action lists: every read of a stored proposal or matter normalizes
+/// legacy actions.
+pub fn normalized_actions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<ProposalAction>, D::Error> {
+    let mut v = <Vec<ProposalAction> as Deserialize>::deserialize(d)?;
+    for a in &mut v {
+        a.normalize();
+    }
+    Ok(v)
 }
 
 /// Why a proposed reply is blocked ("Already replied").
@@ -767,6 +937,7 @@ pub fn is_expired_error(code: Option<&str>, text: Option<&str>) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposal {
     pub summary: String,
+    #[serde(deserialize_with = "normalized_actions")]
     pub actions: Vec<ProposalAction>,
     /// When Daily first received this proposal (for the reply dedupe guard).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -33,19 +33,7 @@ fn kind_label(k: Kind) -> &'static str {
     }
 }
 
-pub use daily_core::{ActionStatus, ProposalAction as Action, ProposalActionType as ActionType};
-
-fn type_label(t: ActionType) -> &'static str {
-    match t {
-        ActionType::ForwardMail => "Forward",
-        ActionType::ReplyMail => "Reply",
-        ActionType::StartAgents => "Start agents",
-        ActionType::ArcNote => "Arc note",
-        ActionType::CalendarReply => "Calendar reply",
-        ActionType::SendMail => "New mail",
-        ActionType::Other => "Action",
-    }
-}
+pub use daily_core::{ActionStatus, ProposalAction as Action};
 
 fn status_label(s: ActionStatus) -> &'static str {
     match s {
@@ -404,7 +392,7 @@ impl Fixes {
             if dismiss {
                 a.status = ActionStatus::Dismissed;
             } else if !terminal {
-                a.status = if a.kind.sends_mail() {
+                a.status = if a.legacy_sends_mail() {
                     ActionStatus::Sent
                 } else {
                     ActionStatus::Done
@@ -414,7 +402,7 @@ impl Fixes {
                 }
             }
         } else if prev == ActionStatus::Approved {
-            a.status = if a.kind.sends_mail() {
+            a.status = if a.legacy_sends_mail() {
                 ActionStatus::Sending
             } else {
                 ActionStatus::Running
@@ -619,7 +607,10 @@ impl Fixes {
     }
 
     /// Upsert an agent result (by request id, then action id).
-    pub fn apply(&mut self, u: Update) -> bool {
+    pub fn apply(&mut self, mut u: Update) -> bool {
+        for a in &mut u.actions {
+            a.normalize();
+        }
         let Some(f) = self.list.iter_mut().find(|f| f.request_id == u.request_id) else {
             return false;
         };
@@ -978,7 +969,8 @@ pub(super) fn action_card<'a>(
     let guard = fixes.guard(fi, ai);
     let replied = guard.is_some();
     let mut top = row![
-        chip(type_label(a.kind), color::ACCENT),
+        // The agent's own `kind`, shown as a tag only (never interpreted).
+        chip(a.kind.as_str(), color::ACCENT),
         text(a.title.as_str())
             .size(size::BODY)
             .font(theme::SANS_SEMIBOLD)
@@ -1207,7 +1199,7 @@ pub(super) fn action_card<'a>(
 
 /// Whether approving this action sends mail (reply, forward, new mail).
 pub fn sends_mail(a: &Action) -> bool {
-    a.kind.sends_mail()
+    a.legacy_sends_mail()
 }
 
 /// The "Act" prompt box: tell the agent what to do with an item.
@@ -1502,6 +1494,7 @@ pub fn agent_name(app: &App) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daily_core::ProposalActionType as ActionType;
 
     fn target() -> Target {
         Target {
@@ -1513,7 +1506,7 @@ mod tests {
     fn act(id: &str, st: ActionStatus) -> Action {
         Action {
             action_id: id.into(),
-            kind: ActionType::ReplyMail,
+            legacy_type: Some(ActionType::ReplyMail),
             title: "Reply".into(),
             preview: "Sends a reply".into(),
             editable_text: Some("Hi".into()),
@@ -1528,6 +1521,7 @@ mod tests {
             exec: None,
             wire: None,
             reply_guard: None,
+            ..Default::default()
         }
     }
 
