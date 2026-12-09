@@ -708,6 +708,26 @@ pub fn input_bare(
     }
 }
 
+/// Single-line form fields (Settings > Behavior): the editor's look.
+pub fn field(
+    _: &Theme,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    use iced::widget::text_input::Status as S;
+    let (b, selection) = field_border(
+        matches!(status, S::Focused { .. }),
+        matches!(status, S::Hovered | S::Focused { is_hovered: true }),
+    );
+    iced::widget::text_input::Style {
+        background: Background::Color(color::BG),
+        border: b,
+        icon: color::TEXT_MUTED,
+        placeholder: color::TEXT_FAINT,
+        value: color::TEXT,
+        selection,
+    }
+}
+
 /// Multi-line editors (reply draft, AI extra context). Focus = cyan edge.
 pub fn editor(
     _: &Theme,

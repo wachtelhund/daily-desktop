@@ -477,15 +477,15 @@ local `claude -p` path only keeps priority/insight badges.
 the background threads and control socket, no window) in a temp HOME and data dir with a stub Keychain:
 link -> `nod agent pair --code-stdin` by a local stub agent -> signed ping -> `ingest sources/mail/calendar/
 items/matters` -> `ready`, counts, a `{source_id, id}` chip resolving to its item -> `nod dev request do_it`
-reaches the stub signed, with `memory` (and `preferences` once daily-link's v0.8.0 work lands; the gate marks
-`preferences` and `ping_result` pending until then) -> the stub's results are accepted. It refuses to run
+reaches the stub signed, with `memory`, `preferences` and `params.step_ids` -> the stub's `do_it` result and its ping answer
+(counted under `pings`) are accepted. It refuses to run
 against the real home. `nod dev headless|request` exist only in debug builds.
 
 The first run found a store bug, fixed in `daily-store`: two processes opening a new database at once could
 both migrate, and the late one set `user_version` back to 1 over the finished schema, so every later open
-failed ("duplicate column name"). Migrations now run under one `BEGIN IMMEDIATE` (`migrate_conn`, also for
-`memory.sqlite`), opens retry while the new file is locked, and a database stuck at a regressed version is
-repaired (a step whose objects exist was applied in full).
+failed ("duplicate column name"). Migrations now run under one `BEGIN IMMEDIATE` (`migrate_conn`;
+`memory.sqlite` has the same fix in `memory.rs`), opens retry while the new file is locked, and a database
+stuck at a regressed version is repaired (a step whose objects exist was applied in full).
 
 ### Connection link pairing (v0.7.0)
 

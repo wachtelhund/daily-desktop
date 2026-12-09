@@ -25,7 +25,9 @@
 use chrono::{DateTime, Utc};
 use daily_agentlink::webhook::{self, AgentConfig, RequestBody};
 use daily_connection::{Connection, SecretStore, transport::Header};
-use daily_core::matters::{ActivityCounts, ActivityEntry, ActivityState, Matter, MatterRef};
+use daily_core::matters::{
+    ActivityCounts, ActivityEntry, ActivityState, Matter, MatterRef, MatterState,
+};
 use daily_core::{
     AgentDelivery, AgentItem, AgentItemType, AgentKind, AgentResult, Error, Result, SyncEvent,
 };
@@ -471,6 +473,8 @@ fn push_body(
     title: String,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    let mut body = body;
+    body.preferences = Some(crate::preferences::load());
     body.validate()?;
     store.outbox_push(&OutboxEntry {
         request_id: id.to_owned(),
@@ -805,8 +809,9 @@ pub fn refresh_reply_guards(store: &Store, now: DateTime<Utc>) -> Result<Vec<Age
 pub const SYNC_TITLE: &str = "Syncing everything";
 /// At most one sync request per this many seconds (persisted across restarts).
 pub const SYNC_MIN_INTERVAL_SECS: i64 = 120;
-/// A sync the agent never answered stops blocking new ones after this long.
-pub const SYNC_STALE_SECS: i64 = 30 * 60;
+/// A sync the agent never answered stops blocking new ones after this long, and shows as
+/// "No answer" (v0.8.0: 2 minutes, the button's timeout; was 30 min).
+pub const SYNC_STALE_SECS: i64 = 120;
 /// kv: the last sync request `{request_id, at}`.
 const SYNC_KEY: &str = "agent.sync.last";
 
@@ -1200,6 +1205,7 @@ pub fn advance_matter(
     let step = step_id
         .map(str::to_owned)
         .or_else(|| req_matter.filter(|r| r.id == mid).and_then(|r| r.step_id));
+    let step_given = step.is_some();
     match step.filter(|s| m.next_steps.iter().any(|x| &x.id == s)) {
         Some(s) => store.set_step_done(&mid, &s, true, now.timestamp())?,
         None => {
@@ -1209,6 +1215,16 @@ pub fn advance_matter(
     }
     let mut v = vec![m];
     store.apply_step_ticks(&mut v)?;
+    // An approve that completed the matter closes it (closed stays closed).
+    if body.as_ref().is_some_and(|b| b.approve.is_some()) {
+        let whole = !step_given
+            && orig_body
+                .as_ref()
+                .is_some_and(|b| b.kind == AgentKind::DoIt);
+        if let Some(closed) = close_if_complete(store, &mid, ClosedBy::Approve, whole, now)? {
+            v = vec![closed];
+        }
+    }
     store.set_kv(
         crate::ingest::MATTERS_PUSH_KEY,
         &serde_json::to_string(&crate::ingest::MattersPush {
@@ -1331,7 +1347,7 @@ pub enum SyncState {
         request_id: String,
         at: DateTime<Utc>,
     },
-    /// Failed (or no answer within 30 min): show the error and a retry.
+    /// Failed (or no answer within [`SYNC_STALE_SECS`]): show the error and a retry.
     Failed {
         request_id: String,
         at: DateTime<Utc>,
@@ -2023,11 +2039,160 @@ pub fn mark_seen(request_ids: Option<&[String]>) -> Result<()> {
     Ok(())
 }
 
-/// Tick or untick a matter's next step: local at once, sent to the agent in a batch.
+/// Tick or untick a matter's next step: local at once, sent to the agent in a batch. Ticking
+/// the last open step closes the matter (it stays closed across agent pushes).
 pub fn tick_step(matter_id: &str, step_id: &str, done: bool) -> Result<()> {
-    open()?.tick_step(matter_id, step_id, done, Utc::now().timestamp())?;
+    tick_step_in(&open()?, matter_id, step_id, done, Utc::now())?;
     wake();
     Ok(())
+}
+
+/// [`tick_step`] on `store` at `now`.
+pub fn tick_step_in(
+    store: &Store,
+    matter_id: &str,
+    step_id: &str,
+    done: bool,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    store.tick_step(matter_id, step_id, done, now.timestamp())?;
+    if done {
+        close_if_complete(store, matter_id, ClosedBy::Steps, false, now)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// "Closed stays closed" (v0.8.0): a matter the user closed keeps its closed state across
+// agent pushes (replace and merge) until the agent reopens it explicitly.
+// ---------------------------------------------------------------------------
+
+/// kv: matter id -> [`Closed`].
+const CLOSED_KEY: &str = "matters.closed";
+/// Closed records are kept this long after the close (then the matter is long gone).
+const CLOSED_KEEP_DAYS: i64 = 90;
+
+/// Why a matter counts as closed by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosedBy {
+    /// Closed/resolved in Nod.
+    User,
+    /// Every next step ticked done.
+    Steps,
+    /// An approve (or Do it for me) that completed it.
+    Approve,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Closed {
+    pub at: DateTime<Utc>,
+    pub by: ClosedBy,
+}
+
+pub fn closed_matters(store: &Store) -> Result<std::collections::BTreeMap<String, Closed>> {
+    Ok(store
+        .get_kv(CLOSED_KEY)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default())
+}
+
+fn put_closed(store: &Store, m: &std::collections::BTreeMap<String, Closed>) -> Result<()> {
+    store.set_kv(CLOSED_KEY, &serde_json::to_string(m)?)
+}
+
+/// Show a matter as closed now (state done, fading 24 h from the close).
+fn show_closed(store: &Store, id: &str, now: DateTime<Utc>) -> Result<Option<Matter>> {
+    let Some(mut m) = store.get_many::<Matter>(&[id])?.pop() else {
+        return Ok(None);
+    };
+    m.state = MatterState::Done;
+    m.updated_at = now;
+    store.upsert_shared(std::slice::from_ref(&m))?;
+    let mut v = vec![m];
+    store.apply_step_ticks(&mut v)?;
+    Ok(v.pop())
+}
+
+/// Close a matter (the user's choice, or a completion). Returns the matter as now shown.
+pub fn close_matter_in(
+    store: &Store,
+    id: &str,
+    by: ClosedBy,
+    now: DateTime<Utc>,
+) -> Result<Option<Matter>> {
+    let mut m = closed_matters(store)?;
+    m.retain(|_, c| (now - c.at).num_days() < CLOSED_KEEP_DAYS);
+    m.insert(id.to_owned(), Closed { at: now, by });
+    put_closed(store, &m)?;
+    show_closed(store, id, now)
+}
+
+#[allow(dead_code, reason = "the Close button (daily-ui) calls it")]
+/// "Close" / "Resolve" in Nod.
+pub fn close_matter(id: &str) -> Result<Option<Matter>> {
+    close_matter_in(&open()?, id, ClosedBy::User, Utc::now())
+}
+
+/// Close `id` when it has next steps and all of them are done (a matter without steps: when
+/// `whole`, i.e. an approve finished a Do it for me on the whole matter).
+fn close_if_complete(
+    store: &Store,
+    id: &str,
+    by: ClosedBy,
+    whole: bool,
+    now: DateTime<Utc>,
+) -> Result<Option<Matter>> {
+    let mut v = store.get_many::<Matter>(&[id])?;
+    store.apply_step_ticks(&mut v)?;
+    let Some(m) = v.pop() else { return Ok(None) };
+    let complete = if m.next_steps.is_empty() {
+        whole
+    } else {
+        m.next_steps.iter().all(|s| s.done)
+    };
+    if !complete || closed_matters(store)?.contains_key(id) {
+        return Ok(None);
+    }
+    close_matter_in(store, id, by, now)
+}
+
+/// Apply the closed state to a matters push (replace or merge): a closed matter stays closed
+/// (state done, its close time) unless the push reopens it (`reopen: true` or a status
+/// starting with "Reopened:"). Its other content updates silently. Returns the ids kept
+/// closed and the ids reopened.
+pub fn keep_closed(
+    store: &Store,
+    b: &mut daily_agentlink::ingest::MattersBatch,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let mut closed = closed_matters(store)?;
+    if closed.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let (mut kept, mut reopened) = (Vec::new(), Vec::new());
+    let reopen_ids: Vec<String> = b
+        .items
+        .iter()
+        .filter(|m| closed.contains_key(&m.id) && daily_agentlink::ingest::reopens(b, m))
+        .map(|m| m.id.clone())
+        .collect();
+    for m in &mut b.items {
+        let Some(c) = closed.get(&m.id) else { continue };
+        if reopen_ids.contains(&m.id) {
+            reopened.push(m.id.clone());
+        } else {
+            m.state = MatterState::Done;
+            m.updated_at = c.at;
+            kept.push(m.id.clone());
+        }
+    }
+    if !reopened.is_empty() {
+        for id in &reopened {
+            closed.remove(id);
+        }
+        put_closed(store, &closed)?;
+    }
+    Ok((kept, reopened))
 }
 
 /// The matter a request was about: `matter.id` (do_it, steps) or a matter `item` (act).
@@ -2191,6 +2356,7 @@ impl Worker {
                     120,
                 );
                 b.title = Some(title.clone());
+                b.preferences = Some(crate::preferences::load());
                 b.validate()?;
                 out.push(OutboxEntry {
                     request_id: id,
@@ -2247,6 +2413,7 @@ impl Worker {
                         if read { "read" } else { "unread" }
                     );
                     b.title = Some(title.clone());
+                    b.preferences = Some(crate::preferences::load());
                     b.validate()?;
                     out.push(OutboxEntry {
                         request_id: id,
@@ -2327,6 +2494,7 @@ impl Worker {
                 match outcome {
                     Ok(code) if (200..300).contains(&code) => {
                         store.outbox_delivered(&e.request_id, now)?;
+                        note_delivery(store, ts(now), Some(code), None)?;
                         emit(SyncEvent::AgentRequest {
                             request_id: e.request_id,
                             kind,
@@ -2334,10 +2502,12 @@ impl Worker {
                         });
                     }
                     other => {
+                        let http = other.as_ref().ok().copied();
                         let error = match other {
                             Ok(code) => format!("the webhook answered HTTP {code}"),
                             Err(e) => e,
                         };
+                        note_delivery(store, ts(now), http, Some(&error))?;
                         let next = now + backoff(e.attempts + 1);
                         let attempts = store.outbox_failed(&e.request_id, next, &error)?;
                         emit(SyncEvent::AgentRequest {
@@ -2433,6 +2603,7 @@ pub fn test_delivery(store: &Store) -> Result<Value> {
         match curl_send(&conn.agent_config(), e.body.as_bytes(), &headers) {
             Ok(code) if (200..300).contains(&code) => {
                 store.outbox_delivered(&id, Utc::now().timestamp())?;
+                note_delivery(store, Utc::now(), Some(code), None)?;
                 json!({ "delivered": true, "http": code, "request_id": id })
             }
             Ok(code) => json!({ "delivered": false, "http": code, "request_id": id,
@@ -2466,7 +2637,170 @@ pub fn status_json(store: &Store) -> Result<Value> {
         v[k] = conn[k].clone();
     }
     v["pairing"] = crate::connect::pair_status().unwrap_or_default();
+    // Settings > Agent status card (v0.8.0): host only, last answered, last delivery.
+    v["card"] = serde_json::to_value(connection_status_in(store, &d, secret_store().as_ref())?)?;
     Ok(v)
+}
+
+// ---------------------------------------------------------------------------
+// Connection status card (v0.8.0): last answered, last delivery, ping answers
+// ---------------------------------------------------------------------------
+
+/// kv: the last delivery attempt (any request or ping): ok, when, HTTP status, error.
+const LAST_DELIVERY_KEY: &str = "agent.last_delivery";
+/// kv: when the agent last answered (any accepted result, ping answers included).
+const LAST_ANSWERED_KEY: &str = "agent.last_answered";
+/// kv: ping request ids Nod sent (id -> unix time), so their answers are accepted.
+const PINGS_KEY: &str = "agent.pings";
+
+/// The outcome of the last delivery attempt.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LastDelivery {
+    pub ok: bool,
+    pub at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<u16>,
+    /// Why it failed (never the URL or a header).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Remember a delivery attempt (`error: None` = delivered).
+pub fn note_delivery(
+    store: &Store,
+    at: DateTime<Utc>,
+    http: Option<u16>,
+    error: Option<&str>,
+) -> Result<()> {
+    let d = LastDelivery {
+        ok: error.is_none(),
+        at,
+        http,
+        error: error.map(str::to_owned),
+    };
+    store.set_kv(LAST_DELIVERY_KEY, &serde_json::to_string(&d)?)
+}
+
+/// The agent answered (a result or a ping answer was accepted).
+pub fn note_answered_at(store: &Store, at: DateTime<Utc>) -> Result<()> {
+    store.set_kv(LAST_ANSWERED_KEY, &at.to_rfc3339())
+}
+
+/// What the Settings > Agent status card shows. Presence and times only: the URL is reduced
+/// to its host, and no secret or header ever appears.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ConnectionStatus {
+    pub connected: bool,
+    pub agent_name: String,
+    /// The webhook URL's host only.
+    pub host: Option<String>,
+    /// The last result (or ping answer) received from the agent.
+    pub last_answered: Option<DateTime<Utc>>,
+    /// The last delivery attempt (ok, or failed with its error).
+    pub last_delivery: Option<LastDelivery>,
+    pub pending: usize,
+    pub retrying: usize,
+}
+
+/// The host of a URL (`https://user@host:8443/x` -> `host`), never the rest.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |x| x.1);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = if let Some(v6) = host.strip_prefix('[') {
+        v6.split(']').next()?
+    } else {
+        host.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+pub fn connection_status_in(
+    store: &Store,
+    dir: &std::path::Path,
+    secrets: &dyn SecretStore,
+) -> Result<ConnectionStatus> {
+    let conn = daily_connection::load(dir).ok().flatten();
+    let c = store.outbox_counts()?;
+    Ok(ConnectionStatus {
+        connected: webhook_configured_in(dir, secrets),
+        agent_name: conn.as_ref().map_or_else(
+            || webhook::DEFAULT_AGENT_NAME.to_owned(),
+            Connection::display_name,
+        ),
+        host: conn.as_ref().and_then(|c| url_host(&c.webhook_url)),
+        last_answered: store
+            .get_kv(LAST_ANSWERED_KEY)?
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|t| t.with_timezone(&Utc)),
+        last_delivery: store
+            .get_kv(LAST_DELIVERY_KEY)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        pending: c.pending,
+        retrying: c.retrying,
+    })
+}
+
+/// [`connection_status_in`] for the app (Nod home + the Keychain).
+pub fn connection_status() -> Result<ConnectionStatus> {
+    connection_status_in(&open()?, &dir(), secret_store().as_ref())
+}
+
+/// Send a connection test now ("Test connection", pairing): carries the preferences; the ping
+/// id is remembered so the agent's answer is accepted, and the outcome is the last delivery.
+pub fn ping_now(
+    store: &Store,
+    c: &Connection,
+    secret: &daily_connection::SecretValue,
+    send: &daily_connection::transport::Sender<'_>,
+) -> Result<daily_connection::PingResult> {
+    let prefs = serde_json::to_value(crate::preferences::load())?;
+    let now = Utc::now();
+    let r = daily_connection::ping_with(c, secret, send, now.timestamp(), Some(&prefs))?;
+    if let Some(id) = &r.request_id {
+        add_ids(store, PINGS_KEY, std::slice::from_ref(id), now)?;
+    }
+    note_delivery(store, now, r.http, r.error.as_deref())?;
+    Ok(r)
+}
+
+/// [`ping_now`] on the app's store (unit tests never open the real store: there it only pings).
+pub fn ping_recorded(
+    c: &Connection,
+    secret: &daily_connection::SecretValue,
+    send: &daily_connection::transport::Sender<'_>,
+) -> Result<daily_connection::PingResult> {
+    #[cfg(not(test))]
+    if let Ok(store) = open() {
+        return ping_now(&store, c, secret, send);
+    }
+    let prefs = serde_json::to_value(crate::preferences::load())?;
+    daily_connection::ping_with(c, secret, send, Utc::now().timestamp(), Some(&prefs))
+}
+
+/// Accept the agent's answers to pings Nod sent (unknown ids: a warning). Returns how many.
+pub fn accept_pings(
+    store: &Store,
+    pings: &[daily_agentlink::ingest::PingAnswer],
+    now: DateTime<Utc>,
+    warnings: &mut Vec<String>,
+) -> Result<usize> {
+    let sent = id_set(store, PINGS_KEY)?;
+    let mut n = 0;
+    for p in pings {
+        if sent.contains_key(&p.request_id) {
+            n += 1;
+        } else {
+            warnings.push(format!(
+                "{}: unknown ping (not sent by this Nod); ignored",
+                p.request_id
+            ));
+        }
+    }
+    if n > 0 {
+        note_answered_at(store, now)?;
+    }
+    Ok(n)
 }
 
 pub fn outbox_json(c: &daily_store::OutboxCounts) -> Value {
@@ -3397,7 +3731,8 @@ mod tests {
         assert_eq!(
             body,
             json!({"schema": "v1", "request_id": id, "kind": "sync",
-                   "title": "Syncing everything", "scope": "all"})
+                   "title": "Syncing everything", "scope": "all",
+                   "preferences": crate::preferences::load()})
         );
         let state = |store: &Store, at| {
             activity_in(store, at)
@@ -3427,7 +3762,7 @@ mod tests {
             );
             assert_eq!(state(&store, t0 + secs(30)), Some(ActivityState::Running));
             assert!(matches!(
-                sync_now_in(&store, t0 + secs(200)),
+                sync_now_in(&store, t0 + secs(100)),
                 Err(SyncRefused::InFlight { .. })
             ));
         }
@@ -3455,7 +3790,7 @@ mod tests {
             t0 + secs(150),
         );
         let id3 = sync_now_in(&store, t0 + secs(2 * SYNC_MIN_INTERVAL_SECS + 1)).unwrap();
-        // One the agent never answers stops blocking after 30 minutes.
+        // One the agent never answers stops blocking after SYNC_STALE_SECS.
         let later = t0 + secs(2 * SYNC_MIN_INTERVAL_SECS + 1);
         assert!(matches!(
             sync_now_in(&store, later + secs(SYNC_STALE_SECS - 1)),
@@ -3754,8 +4089,13 @@ mod tests {
         drop(store);
         let store = Store::open(&db).unwrap(); // survives a restart
         assert!(matches!(
-            sync_state_in(&store, t0 + secs(200)),
+            sync_state_in(&store, t0 + secs(100)),
             SyncState::Running { .. }
+        ));
+        // A running answer does not extend the timeout: no final result in 2 minutes.
+        assert!(matches!(
+            sync_state_in(&store, t0 + secs(SYNC_STALE_SECS)),
+            SyncState::Failed { .. }
         ));
         agent_push(
             &store,
@@ -3779,7 +4119,7 @@ mod tests {
             sync_state_in(&store, t0 + secs(421)),
             SyncState::Failed { ref error, .. } if error == "Mail connector offline"
         ));
-        // No answer at all: failed after 30 minutes, with a retry.
+        // No answer at all: failed after SYNC_STALE_SECS, with a retry.
         let id3 = sync_now_in(&store, t0 + secs(600)).unwrap();
         assert!(matches!(
             sync_state_in(&store, t0 + secs(600 + SYNC_STALE_SECS)),
@@ -5226,5 +5566,292 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(other);
+    }
+
+    /// v0.8.0: every queued request carries the saved `preferences` (exact object); a ping
+    /// answer is accepted (no tray row) and counts as "last answered"; deliveries feed the card.
+    #[test]
+    fn preferences_ping_answers_and_status_card() {
+        let d = temp_dir();
+        crate::preferences::set_path_for_tests(Some(d.join("preferences.json")));
+        let mut p = daily_core::preferences::Preferences {
+            instructions: "Keep replies short.".into(),
+            language: "sv".into(),
+            ..Default::default()
+        };
+        p.mute.domains = vec!["newsletter.example.invalid".into()];
+        p.quiet_hours.enabled = true;
+        let saved = crate::preferences::save(p).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.join("preferences.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(crate::preferences::load(), saved);
+
+        // Queued requests (ask, fix, ...) and the delivery outcome.
+        let m = mock(vec![200, 503]);
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let now = Utc::now();
+        let a = request_in(&store, fix(), now).unwrap();
+        let mut w = Worker::new(Box::new(curl_send));
+        w.step(&mut store, Some(&cfg(&m.url)), &d, now, &|_| {})
+            .unwrap();
+        let body: Value = serde_json::from_slice(&m.got.lock().unwrap()[0].1).unwrap();
+        assert_eq!(body["request_id"], a.as_str());
+        assert_eq!(body["preferences"], serde_json::to_value(&saved).unwrap());
+        assert_eq!(body["preferences"]["language"], "sv");
+        assert_eq!(body["preferences"]["confirm"]["policy"], "always");
+        let s =
+            connection_status_in(&store, &d, &daily_connection::MemoryStore::default()).unwrap();
+        assert!(s.last_delivery.as_ref().unwrap().ok);
+        assert_eq!(s.last_answered, None);
+
+        // A ping through the same webhook: failed (503) -> last delivery failed with its error.
+        let secret =
+            daily_connection::SecretValue::new("0123456789abcdef0123456789abcdef").unwrap();
+        daily_connection::save(&d, &cfg(&m.url)).unwrap();
+        let r = ping_now(&store, &cfg(&m.url), &secret, &curl_send).unwrap();
+        assert!(!r.ok);
+        let ping_id = r.request_id.clone().unwrap();
+        let s =
+            connection_status_in(&store, &d, &daily_connection::MemoryStore::default()).unwrap();
+        let ld = s.last_delivery.unwrap();
+        assert_eq!((ld.ok, ld.http), (false, Some(503)));
+        assert_eq!(ld.error.as_deref(), Some("the webhook answered HTTP 503"));
+        assert_eq!(s.agent_name, "Ada");
+        assert_eq!(s.host.as_deref(), Some("127.0.0.1"));
+        let ping_body: Value = serde_json::from_slice(&m.got.lock().unwrap()[1].1).unwrap();
+        assert_eq!(ping_body["kind"], "ping");
+        assert_eq!(ping_body["preferences"]["language"], "sv");
+
+        // The agent answers the ping: accepted, no tray row, last answered set.
+        let before = store.outbox_counts().unwrap();
+        let ans = json!({"schema": "v1", "source": "agent",
+            "items": [{"request_id": ping_id, "kind": "ping", "status": "ok"}]});
+        let ev = std::cell::RefCell::new(Vec::new());
+        let out = crate::ingest::ingest_agent(&store, &ans, &|e| ev.borrow_mut().push(e)).unwrap();
+        assert_eq!(out["pings"], 1);
+        assert_eq!(
+            (out["new"].clone(), out["ignored"].clone()),
+            (json!(0), json!(0))
+        );
+        assert!(
+            ev.borrow()
+                .iter()
+                .all(|e| !matches!(e, SyncEvent::AgentResult(_)))
+        );
+        assert_eq!(store.outbox_counts().unwrap(), before);
+        let s =
+            connection_status_in(&store, &d, &daily_connection::MemoryStore::default()).unwrap();
+        assert!(s.last_answered.is_some());
+
+        // A ping Nod never sent: ignored with a warning, never an error.
+        let ans = json!({"schema": "v1", "source": "agent",
+            "items": [{"request_id": "not-ours", "kind": "ping", "status": "done"}]});
+        let out = crate::ingest::ingest_agent(&store, &ans, &|_| {}).unwrap();
+        assert_eq!(out["pings"], 0);
+        assert!(out.to_string().contains("unknown ping"));
+        // A ping answer without a status is rejected.
+        let bad = json!({"schema": "v1", "source": "agent",
+            "items": [{"request_id": ping_id, "kind": "ping"}]});
+        assert!(crate::ingest::ingest_agent(&store, &bad, &|_| {}).is_err());
+        crate::preferences::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn url_host_only() {
+        for (u, h) in [
+            (
+                "https://agent.example.invalid/hook?t=x",
+                Some("agent.example.invalid"),
+            ),
+            (
+                "https://user:pw@agent.example.invalid:8443/x",
+                Some("agent.example.invalid"),
+            ),
+            ("http://[::1]:9/x", Some("::1")),
+            ("https://", None),
+        ] {
+            assert_eq!(url_host(u).as_deref(), h, "{u}");
+        }
+    }
+
+    /// v0.8.0 "closed stays closed": the agent pushes a closed matter as active again.
+    fn matter_push(mode: &str, status: &str, reopen: Option<bool>) -> Value {
+        let mut m = json!({"id": "m-closed", "title": "Example depot: meter swap", "status": status,
+            "state": "active", "priority": 1, "updated_at": Utc::now().to_rfc3339(),
+            "next_steps": [{"id": "s1", "text": "Confirm the date"}, {"id": "s2", "text": "Send the photos"}]});
+        if let Some(r) = reopen {
+            m["reopen"] = json!(r);
+        }
+        json!({"schema": "v1", "mode": mode, "items": [m]})
+    }
+
+    fn push_out(store: &mut Store, v: Value) -> Value {
+        let b = daily_agentlink::ingest::parse_matters(&v).unwrap();
+        crate::ingest::apply_matters(store, b, Utc::now())
+            .unwrap()
+            .0
+    }
+
+    fn state_of(store: &Store) -> MatterState {
+        store
+            .get_many::<Matter>(&["m-closed"])
+            .unwrap()
+            .pop()
+            .unwrap()
+            .state
+    }
+
+    #[test]
+    fn closed_stays_closed_in_replace_and_merge_pushes() {
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_out(
+            &mut store,
+            matter_push("replace", "Waiting on the installer", None),
+        );
+        assert_eq!(state_of(&store), MatterState::Active);
+        let t = Utc::now() - chrono::Duration::minutes(10);
+        let shown = close_matter_in(&store, "m-closed", ClosedBy::User, t)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.state, MatterState::Done);
+        // Replace push, active again: stays closed; content updates silently.
+        let out = push_out(
+            &mut store,
+            matter_push("replace", "Installer replied", None),
+        );
+        assert_eq!(out["kept_closed"], json!(["m-closed"]));
+        let m = store
+            .get_many::<Matter>(&["m-closed"])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            (m.state, m.status.as_str()),
+            (MatterState::Done, "Installer replied")
+        );
+        assert_eq!(m.updated_at, t, "fades from the close, not from the push");
+        // Merge push, active again: stays closed.
+        let out = push_out(
+            &mut store,
+            matter_push("merge", "Still open upstream", None),
+        );
+        assert_eq!(
+            (out["kept_closed"].clone(), state_of(&store)),
+            (json!(["m-closed"]), MatterState::Done)
+        );
+        // Dropped by a replace, then pushed again: still closed, and never "new" (no notification).
+        push_out(
+            &mut store,
+            json!({"schema": "v1", "mode": "replace", "items": []}),
+        );
+        let out = push_out(&mut store, matter_push("merge", "Back again", None));
+        assert_eq!(
+            (out["new"].clone(), state_of(&store)),
+            (json!(0), MatterState::Done)
+        );
+        // `reopen: false` is not a reopen.
+        push_out(&mut store, matter_push("merge", "x", Some(false)));
+        assert_eq!(state_of(&store), MatterState::Done);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn closed_by_steps_or_approve_stays_closed() {
+        // All steps ticked done by the user.
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_out(&mut store, matter_push("replace", "Two things left", None));
+        tick_step_in(&store, "m-closed", "s1", true, Utc::now()).unwrap();
+        assert_eq!(state_of(&store), MatterState::Active, "one step left");
+        tick_step_in(&store, "m-closed", "s2", true, Utc::now()).unwrap();
+        assert_eq!(state_of(&store), MatterState::Done);
+        assert_eq!(
+            closed_matters(&store).unwrap()["m-closed"].by,
+            ClosedBy::Steps
+        );
+        push_out(&mut store, matter_push("replace", "Two things left", None));
+        assert_eq!(state_of(&store), MatterState::Done);
+        let _ = std::fs::remove_dir_all(d);
+
+        // An approve that completed the matter (its last open step).
+        let d = temp_dir();
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        push_out(&mut store, matter_push("replace", "Two things left", None));
+        tick_step_in(&store, "m-closed", "s1", true, Utc::now()).unwrap();
+        let t0 = Utc::now();
+        let a = request_in(
+            &store,
+            Request::DoIt {
+                matter: MatterRef {
+                    id: "m-closed".into(),
+                    step_id: Some("s2".into()),
+                },
+                prompt: None,
+                step_ids: Vec::new(),
+            },
+            t0,
+        )
+        .unwrap();
+        agent_push(
+            &store,
+            json!([{"request_id": a, "kind": "do_it", "status": "needs_you", "matter_id": "m-closed",
+                "proposal": {"summary": "Send them", "actions": [
+                    {"action_id": "a1", "type": "send_mail", "title": "Mail the photos", "preview": "Send",
+                     "to": [{"email": "installer@example.invalid"}], "editable_text": "Photos attached",
+                     "status": "proposed", "exec": {"subject": "Photos"}}]}}]),
+            t0,
+        );
+        let ap = request_in(
+            &store,
+            Request::Approve {
+                request_id: a.clone(),
+                action_id: "a1".into(),
+                edited_text: None,
+            },
+            t0,
+        )
+        .unwrap();
+        assert_eq!(state_of(&store), MatterState::Active);
+        agent_push(
+            &store,
+            json!([{"request_id": ap, "kind": "approve", "status": "done",
+                    "matter_id": "m-closed", "step_id": "s2"}]),
+            t0,
+        );
+        assert_eq!(state_of(&store), MatterState::Done);
+        assert_eq!(
+            closed_matters(&store).unwrap()["m-closed"].by,
+            ClosedBy::Approve
+        );
+        push_out(&mut store, matter_push("merge", "Two things left", None));
+        assert_eq!(state_of(&store), MatterState::Done);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn only_reopen_or_a_reopened_status_reopens() {
+        for (status, reopen) in [
+            ("Waiting on the installer", Some(true)),
+            ("Reopened: new mail 12:01", None),
+        ] {
+            let d = temp_dir();
+            let mut store = Store::open(&d.join("cache.db")).unwrap();
+            push_out(&mut store, matter_push("replace", "Open", None));
+            close_matter_in(&store, "m-closed", ClosedBy::User, Utc::now()).unwrap();
+            let out = push_out(&mut store, matter_push("merge", status, reopen));
+            assert_eq!(out["reopened"], json!(["m-closed"]), "{status}");
+            assert_eq!(state_of(&store), MatterState::Active, "{status}");
+            assert!(closed_matters(&store).unwrap().is_empty());
+            // Open again: later plain pushes stay open.
+            push_out(&mut store, matter_push("replace", "Open", None));
+            assert_eq!(state_of(&store), MatterState::Active);
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }

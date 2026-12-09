@@ -12,9 +12,8 @@
 # Never touches the real ~/.nod, the real Keychain or a running Nod: it refuses to run when
 # HOME would be the real home, and everything lives in one temp dir.
 #
-# CLEAN_E2E_PENDING="preferences ping_result" turns those two checks into warnings until
-# daily-link's v0.8.0 work (preferences on every request, ping results) is merged; gate.sh
-# sets it for now. Remove it there once that work is on main.
+# CLEAN_E2E_PENDING="key ..." turns the checks with those keys (memory, preferences,
+# ping_result) into warnings, for work that is not on main yet. The gate sets none.
 #
 # Usage: scripts/clean-e2e.sh        KEEP=1 keeps the temp dir.
 set -euo pipefail
@@ -204,7 +203,8 @@ r=$(nod --json ingest agent - 2>&1 <<EOF || true
  "summary":"Connection ok."}]}
 EOF
 )
-ping_ok() { [[ "$(jq -r '(.new // 0) + (.updated // 0)' <<<"$r" 2>/dev/null)" == 1 ]]; }
+# A ping answer is counted under "pings" (no tray row, no notification; "last answered").
+ping_ok() { [[ "$(jq -r '"\(.pings) \(.warnings | length)"' <<<"$r" 2>/dev/null)" == "1 0" ]]; }
 check "ping result accepted" ping_result ping_ok
 
 echo "== isolation"

@@ -48,7 +48,8 @@ pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 /// Before v0.8.0 they could: the late one replayed step 1, set `user_version` back to 1 over
 /// the finished schema, and every later open failed on step 2 ("duplicate column name"). Such a
 /// database is repaired here: each old step ran in its own transaction, so a step whose objects
-/// already exist was applied in full and only its version number was lost.
+/// already exist was applied in full and only its version number was lost. (`memory.sqlite`
+/// has its own equivalent in `memory.rs`.)
 pub(crate) fn migrate_conn(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     conn.busy_timeout(std::time::Duration::from_secs(10))
         .map_err(st)?;

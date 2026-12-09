@@ -428,12 +428,25 @@ pub fn auth_headers(
 
 /// The connection-test body. The agent must answer 2xx and take no action.
 pub fn ping_body() -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&json!({
+    ping_body_with(webhook::new_request_id()?.as_str(), None)
+}
+
+/// A ping body with a given id and, if any, the user's `preferences` (v0.8.0: every request
+/// carries them).
+pub fn ping_body_with(
+    request_id: &str,
+    preferences: Option<&serde_json::Value>,
+) -> Result<Vec<u8>> {
+    let mut v = json!({
         "schema": webhook::SCHEMA,
-        "request_id": webhook::new_request_id()?,
+        "request_id": request_id,
         "kind": "ping",
         "title": "Connection test",
-    }))?)
+    });
+    if let Some(p) = preferences {
+        v["preferences"] = p.clone();
+    }
+    Ok(serde_json::to_vec(&v)?)
 }
 
 /// Outcome of [`ping`].
@@ -445,6 +458,9 @@ pub struct PingResult {
     pub latency_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The ping's request id (the agent may answer it with a `ping` result).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// Send one connection test now (explicit user action only).
@@ -454,7 +470,19 @@ pub fn ping(
     send: &transport::Sender<'_>,
     now_unix: i64,
 ) -> Result<PingResult> {
-    let body = ping_body()?;
+    ping_with(c, secret, send, now_unix, None)
+}
+
+/// [`ping`] carrying the user's `preferences`; the result names the request id.
+pub fn ping_with(
+    c: &Connection,
+    secret: &SecretValue,
+    send: &transport::Sender<'_>,
+    now_unix: i64,
+    preferences: Option<&serde_json::Value>,
+) -> Result<PingResult> {
+    let request_id = webhook::new_request_id()?;
+    let body = ping_body_with(&request_id, preferences)?;
     let headers = auth_headers(&c.auth, secret, now_unix, &body);
     let started = Instant::now();
     let out = send(&c.agent_config(), &body, &headers);
@@ -466,12 +494,14 @@ pub fn ping(
             latency_ms,
             error: (!(200..300).contains(&code))
                 .then(|| format!("the webhook answered HTTP {code}")),
+            request_id: Some(request_id),
         },
         Err(e) => PingResult {
             ok: false,
             http: None,
             latency_ms,
             error: Some(e),
+            request_id: Some(request_id),
         },
     })
 }
