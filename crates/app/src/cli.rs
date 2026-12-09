@@ -1032,7 +1032,8 @@ mod tests {
         let v = runtime::status_json(&store, &daily_updater::UpdateState::Idle, false).unwrap();
         let t = render(Kind::Status, &v);
         assert!(t.contains("app not running"));
-        assert!(t.contains("sources 0/4 ready"));
+        // GitHub was enabled, so it counts (an existing install that uses gh).
+        assert!(t.contains("sources 0/3 ready"), "{t}");
         assert!(t.contains("github"));
         assert!(t.contains("Next steps:"));
         assert!(t.contains("setup --complete"));

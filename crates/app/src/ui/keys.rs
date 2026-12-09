@@ -18,6 +18,8 @@ pub enum K {
     Up,
     Down,
     Enter,
+    /// Delete or Backspace.
+    Delete,
     Other,
 }
 
@@ -68,6 +70,10 @@ pub enum Action {
     CommandEnter,
     /// `a`: "Let AI fix it" for the open evidence item.
     Ai,
+    /// Enter on a sheet's focused row (Activity: open it).
+    Activate,
+    /// Delete / Backspace on a sheet's focused row (Activity: dismiss it).
+    Delete,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -93,6 +99,8 @@ impl Shortcuts {
                 K::Escape => Some(Action::Close),
                 K::Up => Some(Action::Up),
                 K::Down => Some(Action::Down),
+                K::Enter if !p.captured && !p.command => Some(Action::Activate),
+                K::Delete if !p.captured => Some(Action::Delete),
                 K::Char('?') if !p.captured => Some(Action::Close),
                 _ => None,
             };

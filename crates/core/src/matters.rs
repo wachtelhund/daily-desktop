@@ -92,6 +92,13 @@ pub struct Matter {
     /// Absent = no "Do it for me" button.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub do_it: Option<DoIt>,
+    /// Agent-defined actions on the matter itself (v0.5.3), upserted by action id.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::normalized_actions"
+    )]
+    pub actions: Vec<crate::ProposalAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -316,6 +323,40 @@ pub struct ActivityEntry {
     /// The latest result for this request that Nod rejected or ignored (shown, never silent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// It needed the user, but a later result answered it (the same request finished, or a later
+    /// act/ask/do_it/fix on the same matter): shown muted as "Answered later" in the done group;
+    /// `state` is then `Done` and it no longer counts as needs-you.
+    #[serde(default)]
+    pub answered_later: bool,
+    /// What clicking (or Enter on) the row opens.
+    #[serde(default)]
+    pub target: RowTarget,
+}
+
+/// What an activity row opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RowTarget {
+    /// The matter's Act chat, scrolled to this request's turn (`request_id`).
+    MatterChat {
+        matter_id: String,
+        request_id: Option<String>,
+    },
+    /// The item's evidence/result card for this request.
+    Item { item: AgentItem, request_id: String },
+    /// The request's own result card (a free question).
+    Request { request_id: String },
+    /// Settings > Sync health.
+    SyncHealth,
+}
+
+impl Default for RowTarget {
+    /// Unknown (lists saved before v0.5.3): the request's own card, resolved by id.
+    fn default() -> Self {
+        Self::Request {
+            request_id: String::new(),
+        }
+    }
 }
 
 /// Counts for the tray pill and the dock badge.
@@ -383,6 +424,7 @@ mod tests {
             updated_at: Utc::now() - chrono::Duration::hours(hours_ago),
             sources: Vec::new(),
             tags: Vec::new(),
+            actions: Vec::new(),
         }
     }
 

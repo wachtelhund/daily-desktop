@@ -7,6 +7,7 @@
 //! [`derived::Derived`] when data changes, list messages carry `u32` indices
 //! (no string clones per row), and the mail list is virtualised.
 
+mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;
@@ -265,6 +266,13 @@ pub struct App {
     quiet_open: bool,
     /// The Act chat open in the AI panel (Act on a matter).
     chat: Option<chat::Chat>,
+    /// The request whose turn an Activity row opened the chat at (outlined),
+    /// and whether the chat has been scrolled to it yet.
+    chat_focus: Option<String>,
+    chat_scrolled: bool,
+    /// Where chat turns are drawn (by request id; "__content" / "__view":
+    /// the thread and its viewport), to scroll to one.
+    chat_rects: std::cell::RefCell<std::collections::HashMap<String, iced::Rectangle>>,
     /// Next-step checkboxes the user toggled: (matter id, step id) -> done.
     /// Local state that outlives agent pushes; each toggle is also sent.
     step_overrides: std::collections::HashMap<(String, String), bool>,
@@ -478,6 +486,9 @@ impl App {
             sources_open: false,
             quiet_open: false,
             chat: None,
+            chat_focus: None,
+            chat_scrolled: false,
+            chat_rects: std::cell::RefCell::default(),
             step_overrides: std::collections::HashMap::new(),
             step_since: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
@@ -1020,6 +1031,55 @@ impl App {
                 tray::title(K::Dismiss, card_title(request_id).as_deref(), None),
                 opens(request_id),
             ),
+            fix::Outgoing::ApproveMatter {
+                matter_id,
+                action_id,
+                ..
+            }
+            | fix::Outgoing::DismissMatter {
+                matter_id,
+                action_id,
+                ..
+            } => {
+                let k = if matches!(out, fix::Outgoing::ApproveMatter { .. }) {
+                    K::Approve
+                } else {
+                    K::Dismiss
+                };
+                let label = self
+                    .snap
+                    .matters
+                    .iter()
+                    .find(|m| &m.id == matter_id)
+                    .and_then(|m| m.actions.iter().find(|a| &a.action_id == action_id))
+                    .map(|a| a.label.clone());
+                (
+                    k,
+                    tray::title(k, label.as_deref(), None),
+                    tray::Opens::Inline,
+                )
+            }
+        }
+    }
+
+    /// Approve / dismiss action `ai` of matter `mi` (its card in the matter
+    /// detail or the chat panel).
+    fn matter_action(&mut self, mi: u32, ai: usize, approve: bool, comment: Option<String>) {
+        let Some(m) = self.snap.matters.get(mi as usize) else {
+            return;
+        };
+        let Some(a) = m.actions.get(ai) else {
+            return;
+        };
+        let (id, a) = (m.id.clone(), a.clone());
+        let out = if approve {
+            self.fixes.approve_matter(mi, ai, &id, &a, Instant::now())
+        } else {
+            self.fixes.dismiss_matter(&id, &a, comment)
+        };
+        if let Some(out) = out {
+            self.send(out);
+            self.sync_tray_cards();
         }
     }
 
@@ -1170,25 +1230,21 @@ impl App {
                 }
                 self.modal = Some(Modal::Tray);
             }
-            tray::Msg::Row(i) => {
-                let Some(e) = self.tray.list.get(i) else {
-                    return Task::none();
-                };
-                match e.opens {
-                    // Reopen the card, even long after its panel was closed.
-                    tray::Opens::Card(fi) if fi < self.fixes.list.len() => {
-                        self.close_modal();
-                        let mut sheet = ai_sheet::Sheet::new(self, None);
-                        sheet.fix = Some(fi);
-                        self.modal = Some(Modal::Ai(Box::new(sheet)));
-                    }
-                    _ => {
-                        self.tray.expanded = if self.tray.expanded == Some(i) {
-                            None
-                        } else {
-                            Some(i)
-                        };
-                    }
+            tray::Msg::Row(i) => return self.open_row(i),
+            tray::Msg::Hover(h) => self.tray.hover = h,
+            tray::Msg::Menu(i) => {
+                self.tray.menu = (self.tray.menu != Some(i)).then_some(i);
+                self.tray.focus = Some(i);
+            }
+            tray::Msg::Dismiss(i) => self.dismiss_row(i),
+            tray::Msg::ClearFinished => {
+                self.tray.clear_finished();
+                // Persisted (and the badge recounted) by dd-link's store.
+                if self.agent_live
+                    && let Err(e) = crate::agent::clear_finished()
+                {
+                    log::warn!("activity: {e}");
+                    self.notice = Some("Could not clear finished requests");
                 }
             }
             // "Run Fix again" from the tray: re-send, then show the card.
@@ -1231,6 +1287,267 @@ impl App {
 
     /// Fix/Act cards whose proposal waits for the user show as "Needs you";
     /// once every action is handled they move on.
+    /// Open what Activity row `i` is about:
+    /// - a request on a matter (Act, Do it for me, Ask, Fix, or an
+    ///   approve/dismiss of one): the matter's Act chat at that request;
+    /// - a request on an item: its card (rebuilt from the stored result
+    ///   after a restart);
+    /// - Sync now: Settings (sources and their sync state);
+    /// - anything else (a question with its answer inline): the row expands.
+    fn open_row(&mut self, i: usize) -> Task<Message> {
+        use daily_core::AgentKind as K;
+        let Some(e) = self.tray.list.get(i).cloned() else {
+            return Task::none();
+        };
+        self.tray.menu = None;
+        self.tray.focus = Some(i);
+        // dd-link's activity list says what the row opens.
+        use daily_core::matters::RowTarget as T;
+        match e.target.clone() {
+            Some(T::SyncHealth) => {
+                self.close_modal();
+                self.page = Page::Settings;
+                return Task::none();
+            }
+            Some(T::MatterChat {
+                matter_id,
+                request_id,
+            }) => {
+                let at = request_id.unwrap_or_else(|| e.request_id.clone());
+                self.open_chat_at(matter_id, at, &e.title);
+                return Task::none();
+            }
+            Some(T::Item { item, request_id }) => {
+                let fi = match self
+                    .fixes
+                    .list
+                    .iter()
+                    .position(|f| f.request_id == request_id)
+                {
+                    Some(fi) => fi,
+                    None => {
+                        let label = match e.kind {
+                            K::Act => "ACT",
+                            K::DoIt => "DO IT FOR ME",
+                            _ => "FIX",
+                        };
+                        let fi = self.fixes.adopt(
+                            request_id.clone(),
+                            item,
+                            e.title.clone(),
+                            label,
+                            None,
+                            Instant::now(),
+                        );
+                        self.apply_stored(&request_id);
+                        fi
+                    }
+                };
+                self.open_card(fi);
+                return Task::none();
+            }
+            Some(T::Request { request_id }) => {
+                if let Some(fi) = self
+                    .fixes
+                    .list
+                    .iter()
+                    .position(|f| f.request_id == request_id)
+                {
+                    self.open_card(fi);
+                } else {
+                    self.tray.expanded = (self.tray.expanded != Some(i)).then_some(i);
+                }
+                return Task::none();
+            }
+            None => {}
+        }
+        // A row this session recorded before the list knew it.
+        if e.kind == K::Sync {
+            self.close_modal();
+            self.page = Page::Settings;
+            return Task::none();
+        }
+        // An approve/dismiss row stands for the request it answered.
+        let origin = matches!(e.kind, K::Approve | K::Dismiss)
+            .then(|| self.fixes.origin_of(&e.request_id).map(str::to_owned))
+            .flatten()
+            .unwrap_or_else(|| e.request_id.clone());
+        let card = match e.opens {
+            tray::Opens::Card(fi) if fi < self.fixes.list.len() => Some(fi),
+            _ => self.fixes.list.iter().position(|f| f.request_id == origin),
+        };
+        let matter = e.matter_id.clone().or_else(|| {
+            let f = &self.fixes.list[card?];
+            (f.target.kind == fix::Kind::Matter).then(|| f.target.id.clone())
+        });
+        if let Some(m) = matter {
+            self.open_chat_at(m, origin, &e.title);
+            return Task::none();
+        }
+        let card = card.or_else(|| {
+            let item = e.item.clone()?;
+            let label = match e.kind {
+                K::Act => "ACT",
+                K::DoIt => "DO IT FOR ME",
+                _ => "FIX",
+            };
+            let fi = self.fixes.adopt(
+                origin.clone(),
+                item,
+                e.title.clone(),
+                label,
+                None,
+                Instant::now(),
+            );
+            self.apply_stored(&origin);
+            Some(fi)
+        });
+        if let Some(fi) = card {
+            self.open_card(fi);
+            return Task::none();
+        }
+        self.tray.expanded = (self.tray.expanded != Some(i)).then_some(i);
+        Task::none()
+    }
+
+    /// The Act chat of matter `m`, scrolled to (and outlining) request `at`.
+    fn open_chat_at(&mut self, m: String, at: String, fallback_title: &str) {
+        let title = self
+            .snap
+            .matters
+            .iter()
+            .find(|x| x.id == m)
+            .map_or_else(|| fallback_title.to_owned(), |x| x.title.clone());
+        self.close_modal();
+        self.refresh_agent();
+        self.chat = Some(chat::Chat::open(m, title));
+        let sheet = ai_sheet::Sheet::new(self, None);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+        self.chat_rects.borrow_mut().clear();
+        self.chat_focus = Some(at);
+        self.chat_scrolled = false;
+        self.clock
+            .keep_until(Instant::now() + Duration::from_millis(600));
+    }
+
+    /// Card `fi` in the AI panel.
+    fn open_card(&mut self, fi: usize) {
+        self.close_modal();
+        let mut sheet = ai_sheet::Sheet::new(self, None);
+        sheet.fix = Some(fi);
+        self.modal = Some(Modal::Ai(Box::new(sheet)));
+    }
+
+    /// The stored result of `request_id` (dd-link's store) onto its card.
+    fn apply_stored(&mut self, request_id: &str) {
+        if !self.agent_live {
+            return;
+        }
+        let stored = daily_store::Store::open(&daily_store::default_path())
+            .ok()
+            .and_then(|s| s.agent_result(request_id).ok().flatten())
+            .and_then(|j| serde_json::from_str::<daily_core::AgentResult>(&j).ok());
+        if let Some(r) = stored {
+            self.fixes.apply(fix::Update::from(&r));
+        }
+    }
+
+    /// Hide Activity row `i` (local bookkeeping, no request), except that
+    /// actions it still proposes are dismissed at the agent too.
+    fn dismiss_row(&mut self, i: usize) {
+        let Some(e) = self.tray.list.get(i).cloned() else {
+            return;
+        };
+        if !e.dismissable() {
+            return;
+        }
+        let card = match e.opens {
+            tray::Opens::Card(fi)
+                if self
+                    .fixes
+                    .list
+                    .get(fi)
+                    .is_some_and(|f| f.request_id == e.request_id) =>
+            {
+                Some(fi)
+            }
+            _ => None,
+        };
+        let proposed = match card {
+            Some(fi) => self.fixes.has_proposed(fi),
+            None => e.state == tray::State::NeedsYou && e.has_proposal,
+        };
+        if self.agent_live {
+            // dd-link hides it for good (the badge follows) and dismisses
+            // any still-proposed actions itself; the card shows it at once.
+            if let Err(err) = crate::agent::dismiss_row(&e.request_id) {
+                log::warn!("activity: {err}");
+                self.notice = Some("Could not dismiss the request");
+                return;
+            }
+            if let Some(fi) = card.filter(|_| proposed) {
+                let _ = self
+                    .fixes
+                    .update(fix::Msg::Dismiss(fi, None), Instant::now());
+            }
+        } else if proposed {
+            match card {
+                Some(fi) => {
+                    let _ = self.update(Message::Fix(fix::Msg::Dismiss(fi, None)));
+                }
+                None => {
+                    let id = e.request_id.clone();
+                    let _ = self.send(fix::Outgoing::Dismiss {
+                        request_id: id,
+                        action_id: None,
+                        comment: None,
+                    });
+                }
+            }
+        }
+        if let Some(j) = self
+            .tray
+            .list
+            .iter()
+            .position(|x| x.request_id == e.request_id)
+        {
+            self.tray.dismiss(j);
+        }
+        self.reload_tray();
+    }
+
+    /// Record where chat turn / part `key` is drawn.
+    pub(crate) fn note_turn(&self, key: &str, r: iced::Rectangle) {
+        let mut rects = self.chat_rects.borrow_mut();
+        let keep = key.starts_with("__") || rects.get(key).is_none_or(|o| r.y < o.y);
+        if keep && rects.get(key) != Some(&r) {
+            rects.insert(key.to_owned(), r);
+        }
+    }
+
+    /// Once the chat an Activity row opened is laid out: scroll its
+    /// request's turn into view (the thread is anchored at the bottom).
+    fn scroll_chat(&mut self) -> Option<Task<Message>> {
+        if self.chat_scrolled || self.chat.is_none() {
+            return None;
+        }
+        let id = self.chat_focus.as_deref()?;
+        let rects = self.chat_rects.borrow();
+        let (r, c, v) = (
+            rects.get(id)?,
+            rects.get("__content")?,
+            rects.get("__view")?,
+        );
+        let from_top = (r.y - c.y - space::LG).max(0.0);
+        let offset = ((c.height - v.height).max(0.0) - from_top).max(0.0);
+        drop(rects);
+        self.chat_scrolled = true;
+        Some(operation::scroll_to(
+            chat::SCROLL_ID,
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+        ))
+    }
+
     fn sync_tray_cards(&mut self) {
         let updates: Vec<(String, tray::State)> = self
             .tray
@@ -1394,6 +1711,10 @@ impl App {
         if let Some(r) = stored {
             self.fixes.apply(fix::Update::from(&r));
         }
+        // Settled (dismissed, done, failed): not something to reopen.
+        if self.fixes.list.get(i).is_some_and(fix::Fix::resolved) {
+            return None;
+        }
         Some(i)
     }
 
@@ -1411,6 +1732,7 @@ impl App {
         // A matter: its chat thread (history, then the next message).
         if let FixSubject::Matter(_) = subj {
             self.chat = Some(chat::Chat::open(target.id, title));
+            self.chat_focus = None;
             let sheet = ai_sheet::Sheet::new(self, None);
             self.modal = Some(Modal::Ai(Box::new(sheet)));
             return operation::focus(chat::INPUT_ID);
@@ -1591,6 +1913,11 @@ impl App {
         if self.first_run.is_first_run() {
             return Task::none();
         }
+        // Esc on an open dismiss comment (even with the field focused):
+        // dismiss without a comment.
+        if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
+            return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
+        }
         let Some(action) = self
             .shortcuts
             .handle(p, Instant::now(), self.modal.is_some())
@@ -1637,7 +1964,22 @@ impl App {
                 }
                 Task::none()
             }
+            A::Up | A::Down if matches!(self.modal, Some(Modal::Tray)) => {
+                self.tray.step_focus(action == A::Down);
+                Task::none()
+            }
             A::Up | A::Down => Task::none(),
+            A::Activate if matches!(self.modal, Some(Modal::Tray)) => match self.tray.focus {
+                Some(i) => self.open_row(i),
+                None => Task::none(),
+            },
+            A::Delete if matches!(self.modal, Some(Modal::Tray)) => {
+                if let Some(i) = self.tray.focus {
+                    self.dismiss_row(i);
+                }
+                Task::none()
+            }
+            A::Activate | A::Delete => Task::none(),
             A::CommandEnter => match &self.modal {
                 Some(Modal::Ai(_)) if self.chat.is_some() => {
                     self.update(Message::Chat(chat::Msg::Send))
@@ -1786,6 +2128,9 @@ impl App {
                 if self.anim_bench.is_some() {
                     return bench::anim_frame(self, t);
                 }
+                if let Some(task) = self.scroll_chat() {
+                    return task;
+                }
             }
             Message::Focus(f) => {
                 self.clock.focused = f;
@@ -1854,6 +2199,21 @@ impl App {
                 }
                 if focus {
                     return operation::focus(memory::TEXT_ID);
+                }
+            }
+            Message::Fix(fix::Msg::ApproveMatter(mi, ai)) => self.matter_action(mi, ai, true, None),
+            // Dismiss asks for an optional comment first (focus its field).
+            Message::Fix(fix::Msg::DismissAsk(slot)) => {
+                let _ = self
+                    .fixes
+                    .update(fix::Msg::DismissAsk(slot), Instant::now());
+                return operation::focus(fix::COMMENT_ID);
+            }
+            Message::Fix(fix::Msg::DismissConfirm(with))
+                if matches!(self.fixes.dismissing, Some((fix::Slot::Matter(..), _))) =>
+            {
+                if let Some((fix::Slot::Matter(mi, ai), c)) = self.fixes.dismissing.take() {
+                    self.matter_action(mi, ai, false, fix::comment(with, &c));
                 }
             }
             Message::Fix(m) => {
@@ -2098,6 +2458,7 @@ fn on_event(e: iced::Event, status: iced::event::Status, _: iced::window::Id) ->
         keyboard::Key::Named(Named::ArrowUp) => keys::K::Up,
         keyboard::Key::Named(Named::ArrowDown) => keys::K::Down,
         keyboard::Key::Named(Named::Enter) => keys::K::Enter,
+        keyboard::Key::Named(Named::Delete | Named::Backspace) => keys::K::Delete,
         keyboard::Key::Character(c) => {
             let mut it = c.chars();
             match (it.next(), it.next()) {
@@ -2571,7 +2932,7 @@ mod tests {
 
     /// The real case (v0.5.0 bugs): Do it for me -> 3 actions; approve two,
     /// dismiss one; results arrive per action AND per approve/dismiss; the
-    /// agent re-pushes a1 as "proposed". Reopening shows the same card.
+    /// agent re-pushes a1 as "proposed". Once all settled, asking again is new.
     #[test]
     fn do_it_approve_dismiss_replay_ends_done_and_reopen_shows_it() {
         use daily_core::{ActionStatus as S, AgentKind as K, ResultStatus as R};
@@ -2625,19 +2986,87 @@ mod tests {
             (S::Dismissed, S::Sent, S::Done)
         );
         assert_eq!(a.tray.list[0].state, tray::State::Done);
-        // Reopening Do it for me shows this card; nothing new is sent.
+        // Every action settled: the request is resolved, so Do it for me
+        // again asks anew instead of reopening it (v0.5.3 dismiss bug).
+        assert!(a.fixes.list[0].resolved());
         let sent = a.agent_out.len();
         a.close_modal();
         let _ = a.update(Message::DoIt(0, None));
-        assert_eq!(a.agent_out.len(), sent);
-        assert!(matches!(&a.modal, Some(Modal::Ai(s)) if s.fix == Some(0)));
-        // "Run again" does send a new request.
-        let _ = a.update(Message::Fix(fix::Msg::Retry(0)));
         assert_eq!(a.agent_out.len(), sent + 1);
         assert!(matches!(
             a.agent_out.last(),
-            Some(fix::Outgoing::DoIt { .. })
+            Some(fix::Outgoing::DoIt { request_id, .. }) if *request_id != rid
         ));
+    }
+
+    /// Priority bug 2 (v0.5.3): dismissing actions in the matter chat left
+    /// the matter soft-locked. Replay with fabricated ids: proposal ->
+    /// dismiss (with and without comment) -> Do it for me sends a NEW do_it
+    /// (no reuse of the settled request), and the Act chat still sends.
+    #[test]
+    fn dismiss_never_locks_the_matter() {
+        use daily_core::{ActionStatus as S, AgentKind as K, ResultStatus as R};
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::DoIt(0, None));
+        let rid = a.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let n = u.actions.len();
+        let proposal = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(proposal)));
+        // First action: Dismiss, type a reason, Enter.
+        let _ = a.update(Message::Fix(fix::Msg::DismissAsk(fix::Slot::Fix(0, 0))));
+        let _ = a.update(Message::Fix(fix::Msg::DismissComment(
+            "  Already called him  ".into(),
+        )));
+        let _ = a.update(Message::Fix(fix::Msg::DismissConfirm(true)));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::Dismiss { comment: Some(c), .. }) if c == "Already called him"
+        ));
+        // The rest: Dismiss, then Esc (no comment).
+        for i in 1..n {
+            let _ = a.update(Message::Fix(fix::Msg::DismissAsk(fix::Slot::Fix(0, i))));
+            let _ = a.update(Message::Fix(fix::Msg::DismissComment("x".into())));
+            let _ = a.update(Message::Key(keys::Press {
+                captured: true,
+                ..keys::Press::plain(keys::K::Escape)
+            }));
+            assert!(matches!(
+                a.agent_out.last(),
+                Some(fix::Outgoing::Dismiss { comment: None, .. })
+            ));
+        }
+        assert!(a.fixes.dismissing.is_none());
+        assert!(a.fixes.list[0].resolved());
+        let st: Vec<S> = match &a.fixes.list[0].state {
+            fix::State::Proposal { actions, .. } => actions.iter().map(|x| x.status).collect(),
+            _ => panic!("no proposal"),
+        };
+        assert!(st.iter().all(|x| *x == S::Dismissed));
+        // Do it for me again: a new request, not the dismissed card.
+        a.close_modal();
+        let sent = a.agent_out.len();
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(a.agent_out.len(), sent + 1);
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::DoIt { request_id, .. }) if *request_id != rid
+        ));
+        // The Act chat still sends.
+        a.close_modal();
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let Some(c) = &mut a.chat else {
+            panic!("no chat")
+        };
+        c.content = iced::widget::text_editor::Content::with_text("Try a phone call instead");
+        let sent = a.agent_out.len();
+        let _ = a.update(Message::Chat(chat::Msg::Send));
+        assert_eq!(a.agent_out.len(), sent + 1);
     }
 
     /// A push removes one card and swaps two: the leaver fades out in its
@@ -2687,6 +3116,110 @@ mod tests {
         }
         a.clock.now = t + Duration::from_secs(2);
         assert!(a.card_move(&order[1]).is_none());
+    }
+
+    /// v0.5.3: every Activity row opens something.
+    #[test]
+    fn activity_rows_open_their_matter_card_settings_or_answer() {
+        use daily_core::AgentKind as K;
+        use daily_core::matters::ActivityState as A;
+        let act = tray::tests::activity;
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let mid = a.snap.matters[0].id.clone();
+        let mut item = act("fix-item", K::Fix, A::Done, None, 8);
+        let mail = fix::Target {
+            kind: fix::Kind::Mail,
+            id: "mail-1".into(),
+        };
+        item.item = Some(mail.clone());
+        item.target = daily_core::matters::RowTarget::Item {
+            item: mail,
+            request_id: "fix-item".into(),
+        };
+        a.tray.load(
+            vec![
+                act("act-m", K::Act, A::NeedsYou, Some(&mid), 20),
+                act("sync-1", K::Sync, A::Done, None, 15),
+                act("ask-1", K::Ask, A::Done, None, 10),
+                item,
+            ],
+            Instant::now(),
+        );
+        let row = |a: &App, id: &str| a.tray.list.iter().position(|e| e.request_id == id).unwrap();
+        // A matter request: its Act chat, at that request.
+        let _ = a.update(Message::Tray(tray::Msg::Row(row(&a, "act-m"))));
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
+        assert_eq!(
+            a.chat.as_ref().map(|c| c.matter_id.as_str()),
+            Some(mid.as_str())
+        );
+        assert_eq!(a.chat_focus.as_deref(), Some("act-m"));
+        // An item request: its card (rebuilt; no new request).
+        let sent = a.agent_out.len();
+        let _ = a.update(Message::Tray(tray::Msg::Row(row(&a, "fix-item"))));
+        match &a.modal {
+            Some(Modal::Ai(s)) => {
+                let fi = s.fix.expect("card");
+                assert_eq!(a.fixes.list[fi].request_id, "fix-item");
+            }
+            _ => panic!("card not open"),
+        }
+        assert_eq!(a.agent_out.len(), sent);
+        // Sync now: Settings.
+        let _ = a.update(Message::Tray(tray::Msg::Row(row(&a, "sync-1"))));
+        assert!(a.modal.is_none());
+        assert_eq!(a.page, Page::Settings);
+        // A question: its answer expands in the tray.
+        a.modal = Some(Modal::Tray);
+        let i = row(&a, "ask-1");
+        let _ = a.update(Message::Tray(tray::Msg::Row(i)));
+        assert_eq!(a.tray.expanded, Some(i));
+        // Keyboard: Enter opens the focused row, Delete dismisses it.
+        a.tray.focus = Some(row(&a, "ask-1"));
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Delete)));
+        assert!(a.tray.list.iter().all(|e| e.request_id != "ask-1"));
+    }
+
+    /// An old failed approve can be dismissed: hidden, no request sent.
+    /// A row that still proposes actions also dismisses them at the agent.
+    #[test]
+    fn dismiss_is_local_except_for_still_proposed_actions() {
+        use daily_core::AgentKind as K;
+        use daily_core::matters::ActivityState as A;
+        let act = tray::tests::activity;
+        let mut a = app();
+        a.tray.load(
+            vec![
+                act("approve-old", K::Approve, A::Failed, None, 18 * 60),
+                act("act-open", K::Act, A::NeedsYou, Some("m-a"), 5),
+            ],
+            Instant::now(),
+        );
+        let sent = a.agent_out.len();
+        let i = a
+            .tray
+            .list
+            .iter()
+            .position(|e| e.request_id == "approve-old")
+            .unwrap();
+        let _ = a.update(Message::Tray(tray::Msg::Dismiss(i)));
+        assert!(a.tray.list.iter().all(|e| e.request_id != "approve-old"));
+        assert_eq!(a.agent_out.len(), sent, "dismissing a row sends nothing");
+        assert_eq!(a.tray.badge(), 1);
+        let i = a
+            .tray
+            .list
+            .iter()
+            .position(|e| e.request_id == "act-open")
+            .unwrap();
+        let _ = a.update(Message::Tray(tray::Msg::Dismiss(i)));
+        assert!(a.tray.list.iter().all(|e| e.request_id != "act-open"));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::Dismiss { request_id, action_id: None, .. }) if request_id == "act-open"
+        ));
+        assert_eq!(a.tray.count(tray::State::NeedsYou), 0);
     }
 
     #[test]
@@ -2746,7 +3279,7 @@ mod tests {
         };
         let reply = actions
             .iter()
-            .position(|x| x.kind == daily_core::ProposalActionType::ReplyMail)
+            .position(|x| x.legacy_type == Some(daily_core::ProposalActionType::ReplyMail))
             .unwrap();
         assert!(a.fixes.already_replied(0, reply));
         // Other actions stay approvable.
