@@ -186,14 +186,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn result_row<'a>(app: &'a App, e: &'a Entry, pos: usize) -> Element<'a, Message> {
     let selected = pos == app.palette_sel;
-    let mut main = column![highlighted(&e.title, &app.query, color::TEXT, size::BODY)]
-        .spacing(space::XXS)
-        .width(Length::Fill);
+    let mut main = column![highlighted(
+        &e.title,
+        &app.query,
+        color::TEXT.get(),
+        size::BODY
+    )]
+    .spacing(space::XXS)
+    .width(Length::Fill);
     if !e.sub.is_empty() {
         main = main.push(highlighted(
             &e.sub,
             &app.query,
-            color::TEXT_MUTED,
+            color::TEXT_MUTED.get(),
             size::SMALL,
         ));
     }
@@ -271,7 +276,7 @@ mod tests {
 
     #[test]
     fn highlight_builds_for_unicode() {
-        let _ = highlighted("Über – roadmap ✦", "road", color::TEXT, size::BODY);
-        let _ = highlighted("plain", "", color::TEXT, size::BODY);
+        let _ = highlighted("Über – roadmap ✦", "road", color::TEXT.get(), size::BODY);
+        let _ = highlighted("plain", "", color::TEXT.get(), size::BODY);
     }
 }

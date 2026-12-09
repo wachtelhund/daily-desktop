@@ -77,7 +77,7 @@ pub fn chars_for(width: f32, size: f32, mono: bool) -> usize {
 /// One line of text filling the available width; ends in "…" when it does
 /// not fit. Height is one line.
 pub fn fit<'a>(s: &'a str, size: f32, font: iced::Font, c: Color) -> Element<'a, Message> {
-    let mono = font == theme::MONO || font == theme::MONO_BOLD;
+    let mono = font == theme::MONO.get() || font == theme::MONO_BOLD.get();
     container(
         iced::widget::responsive(move |area| {
             text(ellipsize(s, chars_for(area.width, size, mono)).into_owned())
@@ -141,7 +141,7 @@ pub fn fit_owned<'a>(s: String, size: f32, c: Color) -> Element<'a, Message> {
 
 /// Up to `lines` lines of wrapped text, the last ending in "…" when cut.
 pub fn clamp<'a>(s: &'a str, size: f32, c: Color, lines: usize) -> Element<'a, Message> {
-    clamp_in(s, size, theme::SANS, c, lines)
+    clamp_in(s, size, theme::SANS.get(), c, lines)
 }
 
 /// [`clamp`] in `font` (titles: semibold at body size).
@@ -241,13 +241,13 @@ pub fn dot<'a>(c: Color) -> Element<'a, Message> {
 pub fn ci_dot<'a>(ci: &daily_core::CiState) -> Element<'a, Message> {
     use daily_core::CiState;
     match ci {
-        CiState::Passing => dot(color::OK),
-        CiState::Failing => dot(color::URGENT),
-        CiState::Pending => dot(color::ACCENT),
+        CiState::Passing => dot(color::OK.get()),
+        CiState::Failing => dot(color::URGENT.get()),
+        CiState::Pending => dot(color::ACCENT.get()),
         CiState::None => container(Space::new())
             .width(Length::Fixed(layout::DOT))
             .height(Length::Fixed(layout::DOT))
-            .style(theme::status_dot(color::TEXT_FAINT, false))
+            .style(theme::status_dot(color::TEXT_FAINT.get(), false))
             .into(),
     }
 }
@@ -270,7 +270,12 @@ pub fn stat<'a>(value: String, label_text: &'a str, accent: Color) -> Element<'a
             .width(Length::Fixed(layout::STAT_BAR_W))
             .height(Length::Fixed(layout::STAT_BAR_H))
             .style(theme::accent_bar(accent)),
-        fit(label_text, size::SMALL, theme::SANS, color::TEXT_MUTED),
+        fit(
+            label_text,
+            size::SMALL,
+            theme::SANS.get(),
+            color::TEXT_MUTED.get()
+        ),
     ]
     .spacing(space::SM)
     .into()
@@ -441,7 +446,10 @@ pub fn divider_v<'a>() -> Element<'a, Message> {
 /// A page title block for pages that draw their own header.
 pub fn page_title<'a>(title: &'a str, sub: &'a str) -> Element<'a, Message> {
     column![
-        text(title).size(size::PAGE).font(theme::SANS_BOLD),
+        text(title)
+            .size(size::PAGE)
+            .font(theme::HEADING)
+            .color(theme::color::HEADING),
         muted(sub)
     ]
     .spacing(space::XS)

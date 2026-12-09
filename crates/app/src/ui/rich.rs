@@ -1029,7 +1029,7 @@ fn spans_view<'a>(v: &[Span], size: f32, c: Color, base: Font) -> Element<'a, Me
     let mut out: Vec<iced::widget::text::Span<'a, String>> = Vec::new();
     for s in v {
         let mut font = if s.code {
-            theme::MONO
+            theme::MONO.get()
         } else if s.bold {
             Font {
                 weight: font::Weight::Bold,
@@ -1046,7 +1046,7 @@ fn spans_view<'a>(v: &[Span], size: f32, c: Color, base: Font) -> Element<'a, Me
             sp = sp
                 .color(color::TEXT)
                 .size(size * 0.92)
-                .background(color::SURFACE_HOVER)
+                .background(color::SURFACE_HOVER.get())
                 .padding([0.0, 3.0]);
         }
         if s.strike {
@@ -1083,14 +1083,14 @@ fn blocks_view<'a>(blocks: &[Block], size: f32, c: Color, depth: usize) -> Eleme
 
 fn block_view<'a>(b: &Block, size: f32, c: Color, depth: usize) -> Element<'a, Message> {
     match b {
-        Block::Para(s) => spans_view(s, size, c, theme::SANS),
+        Block::Para(s) => spans_view(s, size, c, theme::SANS.get()),
         Block::Heading(l, s) => {
             let (sz, f) = match l {
-                1 => (size + 4.0, theme::SANS_BOLD),
-                2 => (size + 2.0, theme::SANS_SEMIBOLD),
-                _ => (size, theme::SANS_SEMIBOLD),
+                1 => (size + 4.0, theme::SANS_BOLD.get()),
+                2 => (size + 2.0, theme::SANS_SEMIBOLD.get()),
+                _ => (size, theme::SANS_SEMIBOLD.get()),
             };
-            container(spans_view(s, sz, color::TEXT, f))
+            container(spans_view(s, sz, color::TEXT.get(), f))
                 .padding(iced::Padding::ZERO.top(space::XS))
                 .into()
         }
@@ -1141,7 +1141,7 @@ fn block_view<'a>(b: &Block, size: f32, c: Color, depth: usize) -> Element<'a, M
                 .width(Length::Fixed(2.0))
                 .height(Length::Fill)
                 .style(theme::quote_rail),
-            blocks_view(inner, size, color::TEXT_MUTED, depth),
+            blocks_view(inner, size, color::TEXT_MUTED.get(), depth),
         ]
         .spacing(space::MD)
         .height(Length::Shrink)
@@ -1165,14 +1165,18 @@ fn block_view<'a>(b: &Block, size: f32, c: Color, depth: usize) -> Element<'a, M
             if !head.is_empty() {
                 let mut r = Row::new().spacing(space::MD);
                 for i in 0..cols {
-                    r = r.push(cell(head.get(i), theme::SANS_SEMIBOLD, color::TEXT_MUTED));
+                    r = r.push(cell(
+                        head.get(i),
+                        theme::SANS_SEMIBOLD.get(),
+                        color::TEXT_MUTED.get(),
+                    ));
                 }
                 col = col.push(r).push(super::pages::hline());
             }
             for rw in rows {
                 let mut r = Row::new().spacing(space::MD);
                 for i in 0..cols {
-                    r = r.push(cell(rw.get(i), theme::SANS, c));
+                    r = r.push(cell(rw.get(i), theme::SANS.get(), c));
                 }
                 col = col.push(r);
             }

@@ -31,7 +31,7 @@ fn look(s: &UpdateState) -> Option<Look> {
     Some(match s {
         UpdateState::Idle | UpdateState::UpToDate { .. } => return None,
         UpdateState::Checking => l(
-            color::ACCENT,
+            color::ACCENT.get(),
             false,
             "Checking for updates",
             None,
@@ -39,7 +39,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Available { version } => l(
-            color::ACCENT,
+            color::ACCENT.get(),
             false,
             "Update available",
             Some(format!("v{version}")),
@@ -47,7 +47,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Downloading { version } => l(
-            color::ACCENT,
+            color::ACCENT.get(),
             false,
             "Downloading",
             Some(format!("v{version}")),
@@ -55,7 +55,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Ready { version } => l(
-            color::ACCENT,
+            color::ACCENT.get(),
             true,
             "Update ready",
             Some(format!("v{version}")),
@@ -63,7 +63,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             true,
         ),
         UpdateState::Installing { version } => l(
-            color::ACCENT,
+            color::ACCENT.get(),
             true,
             "Restarting",
             Some(format!("v{version}")),
@@ -71,7 +71,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::RolledBack { from, to } => l(
-            color::URGENT,
+            color::URGENT.get(),
             false,
             "Rolled back",
             Some(format!("v{to}")),
@@ -79,7 +79,7 @@ fn look(s: &UpdateState) -> Option<Look> {
             false,
         ),
         UpdateState::Failed { message } => l(
-            color::URGENT,
+            color::URGENT.get(),
             false,
             "Update failed",
             None,

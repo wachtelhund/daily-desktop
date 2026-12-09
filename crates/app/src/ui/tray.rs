@@ -72,11 +72,11 @@ impl State {
 
     fn color(self) -> Color {
         match self {
-            State::NeedsYou => color::ACCENT,
-            State::Running | State::Sent => color::OK,
-            State::Queued => color::ACCENT,
-            State::Failed => color::URGENT,
-            State::Done => color::TEXT_MUTED,
+            State::NeedsYou => color::ACCENT.get(),
+            State::Running | State::Sent => color::OK.get(),
+            State::Queued => color::ACCENT.get(),
+            State::Failed => color::URGENT.get(),
+            State::Done => color::TEXT_MUTED.get(),
         }
     }
 
@@ -670,9 +670,9 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
         button(r)
             .padding([space::XS, space::MD])
             .style(theme::activity_pill(if hot {
-                color::ACCENT
+                color::ACCENT.get()
             } else {
-                color::TEXT_FAINT
+                color::TEXT_FAINT.get()
             }))
             .on_press(Message::Tray(Msg::Open))
             .into(),
@@ -690,11 +690,11 @@ fn row_target(t: daily_core::matters::RowTarget) -> Option<daily_core::matters::
 /// The panel's groups: label, the shown states in it, label colour.
 fn groups() -> [(&'static str, &'static [State], Color); 5] {
     [
-        ("NEEDS YOU", &[State::NeedsYou], color::ACCENT),
-        ("RUNNING", &[State::Running, State::Sent], color::OK),
-        ("QUEUED", &[State::Queued], color::TEXT_MUTED),
-        ("FAILED", &[State::Failed], color::URGENT),
-        ("EARLIER TODAY", &[State::Done], color::TEXT_MUTED),
+        ("NEEDS YOU", &[State::NeedsYou], color::ACCENT.get()),
+        ("RUNNING", &[State::Running, State::Sent], color::OK.get()),
+        ("QUEUED", &[State::Queued], color::TEXT_MUTED.get()),
+        ("FAILED", &[State::Failed], color::URGENT.get()),
+        ("EARLIER TODAY", &[State::Done], color::TEXT_MUTED.get()),
     ]
 }
 
@@ -754,7 +754,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(if e.answered_later || e.no_answer(now) {
-                        color::TEXT_MUTED
+                        color::TEXT_MUTED.get()
                     } else {
                         e.state.color()
                     }),
@@ -811,7 +811,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
             .unwrap_or_default();
         let blocks = super::rich::parse(s, fmt);
         let body: Element<'_, Message> = if expanded {
-            super::rich::view(&blocks, size::SMALL, color::TEXT_MUTED)
+            super::rich::view(&blocks, size::SMALL, color::TEXT_MUTED.get())
         } else {
             text(super::rich::plain(&super::rich::excerpt(&blocks, 140)))
                 .size(size::SMALL)
@@ -919,7 +919,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
     // A request that just arrived slides in.
     let p =
         motion::Tween::new(e.since, motion::dur::ENTER, motion::ease::out_cubic).at(app.clock.now);
-    super::anim::slide_from(row_el, p, color::SURFACE, -motion::dist::STREAM)
+    super::anim::slide_from(row_el, p, color::SURFACE.get(), -motion::dist::STREAM)
 }
 
 /// The tray panel (docked right like the AI panel).

@@ -51,12 +51,14 @@ fn status_label(s: ActionStatus) -> &'static str {
 
 fn status_color(s: ActionStatus) -> Color {
     match s {
-        ActionStatus::Proposed => color::ACCENT,
-        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => color::ACCENT,
-        ActionStatus::Sent => color::OK,
-        ActionStatus::Done => color::OK,
-        ActionStatus::Failed => color::URGENT,
-        ActionStatus::Dismissed => color::TEXT_FAINT,
+        ActionStatus::Proposed => color::ACCENT.get(),
+        ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => {
+            color::ACCENT.get()
+        }
+        ActionStatus::Sent => color::OK.get(),
+        ActionStatus::Done => color::OK.get(),
+        ActionStatus::Failed => color::URGENT.get(),
+        ActionStatus::Dismissed => color::TEXT_FAINT.get(),
     }
 }
 
@@ -1335,7 +1337,7 @@ pub(super) fn action_card<'a>(
     if replied {
         top = top.push(chip(
             guard.map_or("Already replied", |g| g.label()),
-            color::TEXT_MUTED,
+            color::TEXT_MUTED.get(),
         ));
     } else if st != ActionStatus::Proposed {
         top = top.push(chip(status_label(st), tone));
@@ -1487,7 +1489,7 @@ pub(super) fn action_card<'a>(
         }
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
             // Determinate stage with the agent's shimmer on top while it works.
-            iced::widget::stack![progress(frac, color::ACCENT, 1.0), sweep(since, now)],
+            iced::widget::stack![progress(frac, color::ACCENT.get(), 1.0), sweep(since, now)],
             muted(match st {
                 ActionStatus::Approved => "Approved. Waiting for your agent to start…",
                 ActionStatus::Sending => "Sending…",
@@ -1513,7 +1515,7 @@ pub(super) fn action_card<'a>(
             }
             // Just finished here: the track completes, then fades away.
             if prev != st && done_q < 0.999 {
-                column![progress(frac, color::OK, 1.0 - done_q), r]
+                column![progress(frac, color::OK.get(), 1.0 - done_q), r]
                     .spacing(space::SM)
                     .into()
             } else {
@@ -1561,17 +1563,17 @@ fn danger_button(
     let bg = match status {
         S::Hovered => Color {
             a: 0.9,
-            ..color::URGENT
+            ..color::URGENT.get()
         },
         S::Disabled => Color {
             a: 0.4,
-            ..color::URGENT
+            ..color::URGENT.get()
         },
-        _ => color::URGENT,
+        _ => color::URGENT.get(),
     };
     iced::widget::button::Style {
         background: Some(iced::Background::Color(bg)),
-        text_color: color::TEXT_ON_ACCENT,
+        text_color: color::TEXT_ON_ACCENT.get(),
         border: iced::Border {
             radius: theme::radius::SM.into(),
             ..Default::default()
@@ -1646,7 +1648,7 @@ pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
         )
         .padding(space::LG)
         .width(Length::Fill)
-        .style(theme::fix_card(color::ACCENT, true))
+        .style(theme::fix_card(color::ACCENT.get(), true))
         .into(),
     )
 }
@@ -1718,7 +1720,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             ]
             .spacing(space::MD)
             .into(),
-            color::TEXT_MUTED,
+            color::TEXT_MUTED.get(),
             false,
         ),
         State::Pending => (
@@ -1743,7 +1745,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             ]
             .spacing(space::MD)
             .into(),
-            color::ACCENT,
+            color::ACCENT.get(),
             true,
         ),
         State::Failed { error } => (
@@ -1761,7 +1763,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             ]
             .spacing(space::MD)
             .into(),
-            color::URGENT,
+            color::URGENT.get(),
             false,
         ),
         State::Dismissed => (
@@ -1778,7 +1780,7 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             ]
             .spacing(space::SM)
             .into(),
-            color::TEXT_FAINT,
+            color::TEXT_FAINT.get(),
             false,
         ),
         State::Proposal { summary, actions } => {
@@ -1875,9 +1877,9 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             (
                 col.into(),
                 if live {
-                    color::ACCENT
+                    color::ACCENT.get()
                 } else {
-                    color::TEXT_FAINT
+                    color::TEXT_FAINT.get()
                 },
                 live,
             )

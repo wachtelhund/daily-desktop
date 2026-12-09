@@ -549,9 +549,9 @@ fn radio<'a>(text_: &'a str, selected: bool, on: Msg) -> Element<'a, Message> {
                 .height(Length::Fixed(layout::DOT + 2.0))
                 .style(theme::status_dot(
                     if selected {
-                        color::ACCENT
+                        color::ACCENT.get()
                     } else {
-                        color::BORDER_HOVER
+                        color::BORDER_HOVER.get()
                     },
                     selected
                 )),

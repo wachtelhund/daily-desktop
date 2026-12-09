@@ -9,6 +9,8 @@ echo "== cargo clippy (-D warnings)"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "== cargo test"
 cargo test --workspace
+echo "== Classic look is pixel-identical (v0.9.0; alone: other tests flip process-wide flags)"
+cargo test -q -p daily-app --bin nod -- --ignored --exact ui::classic_baseline::classic_is_pixel_identical
 echo "== Claude bridge tests (fake claude/nod, no API calls)"
 PYTHONDONTWRITEBYTECODE=1 python3 integrations/claude/bridge/test_bridge.py 2>/dev/null \
   || PYTHONDONTWRITEBYTECODE=1 python3 integrations/claude/bridge/test_bridge.py
@@ -17,6 +19,9 @@ scripts/check-english.sh
 echo "== Calm check (no hover shadow / transform, no gradients)"
 scripts/check-calm.sh
 scripts/check-calm.sh --self-test
+echo "== Trademarks (v0.9.0: names we never use)"
+scripts/check-trademarks.sh --self-test
+scripts/check-trademarks.sh
 echo "== Webhook-looking URLs"
 scripts/check-urls.sh --self-test
 scripts/check-urls.sh

@@ -46,6 +46,7 @@ fn with(mut a: App, f: impl FnOnce(&mut App)) -> App {
 pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     let mut v = core_screens();
     v.extend(super::snap_ui3::screens());
+    v.extend(super::snap_theme::screens());
     v
 }
 
@@ -482,7 +483,7 @@ pub fn settings() -> iced::Settings {
             .iter()
             .map(|f| Cow::Borrowed(*f))
             .collect(),
-        default_font: theme::SANS,
+        default_font: theme::DEFAULT_FONT,
         default_text_size: size::BODY.into(),
         ..Default::default()
     }
@@ -502,7 +503,13 @@ pub fn draw_once(app: &App) {
 
 /// Render one app state at a logical window `size` (@2x).
 pub fn render_at(app: &App, dir: &Path, name: &str, size: (f32, f32)) -> PathBuf {
-    let mut sim = iced_test::Simulator::with_size(settings(), size, view(app));
+    render_el(view(app), dir, name, size)
+}
+
+/// Render any element (sheets that are not an app state) at `size` (@2x),
+/// in the look currently set (`theme::set_kind`).
+pub fn render_el(el: Element<'_, Message>, dir: &Path, name: &str, size: (f32, f32)) -> PathBuf {
+    let mut sim = iced_test::Simulator::with_size(settings(), size, el);
     let shot = sim.snapshot(&theme::theme()).expect("snapshot");
     // iced_test names the file `<stem>-<renderer>.png` and only writes it when absent.
     let tmp = format!("{name}_tmp");
@@ -551,7 +558,8 @@ fn snap_all() {
     let dir = PathBuf::from(std::env::var("SNAP_DIR").unwrap_or_else(|_| "snap".into()));
     std::fs::create_dir_all(&dir).expect("snap dir");
     let only = std::env::var("SNAP_ONLY").ok();
-    // SNAP_SETS=demo,long (default demo).
+    // SNAP_SETS=demo,long,quest (default demo). quest = every screen in the
+    // Quest look -> <screen>-quest.png.
     let sets = std::env::var("SNAP_SETS").unwrap_or_else(|_| "demo".into());
     let sizes = sizes();
     let mut index = String::from(
@@ -559,8 +567,12 @@ fn snap_all() {
     );
     for set in sets.split(',') {
         let long = set.trim() == "long";
+        let quest = set.trim() == "quest";
         demo::set_long(long);
-        for (name, what, app) in screens() {
+        for (name, what, mut app) in screens() {
+            if quest {
+                app.look = theme::Kind::Quest;
+            }
             if only
                 .as_deref()
                 .is_some_and(|o| !o.split(',').any(|x| x == name))
@@ -569,6 +581,8 @@ fn snap_all() {
             }
             let base = if long {
                 format!("{name}-long")
+            } else if quest {
+                format!("{name}-quest")
             } else {
                 name.to_owned()
             };

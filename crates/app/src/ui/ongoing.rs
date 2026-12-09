@@ -57,10 +57,10 @@ pub fn state_label(s: MatterState) -> &'static str {
 
 fn state_color(s: MatterState) -> Color {
     match s {
-        MatterState::Active => color::OK,
-        MatterState::Waiting => color::ACCENT,
-        MatterState::Blocked => color::URGENT,
-        MatterState::Done => color::OK,
+        MatterState::Active => color::OK.get(),
+        MatterState::Waiting => color::ACCENT.get(),
+        MatterState::Blocked => color::URGENT.get(),
+        MatterState::Done => color::OK.get(),
     }
 }
 
@@ -205,8 +205,8 @@ fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Me
             container(fit(
                 ph,
                 size::SMALL,
-                theme::SANS_SEMIBOLD,
-                color::TEXT_MUTED,
+                theme::SANS_SEMIBOLD.get(),
+                color::TEXT_MUTED.get(),
             ))
             .width(Length::FillPortion(2)),
         );
@@ -242,7 +242,7 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::URGENT),
-                fit(b, size::SMALL, theme::SANS, color::TEXT),
+                fit(b, size::SMALL, theme::SANS.get(), color::TEXT.get()),
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center)
@@ -258,7 +258,7 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .color(color::ACCENT),
-                fit(w, size::SMALL, theme::SANS, color::TEXT),
+                fit(w, size::SMALL, theme::SANS.get(), color::TEXT.get()),
             ]
             .spacing(space::SM)
             .align_y(Alignment::Center)
@@ -296,16 +296,24 @@ fn step_row<'a>(
     // Ticked: the line draws in; unticked: it retracts.
     let strike = if done { p } else { 1.0 - p };
     let tone = if done {
-        motion::Lerp::lerp(color::TEXT, color::TEXT_FAINT, p.clamp(0.0, 1.0))
+        motion::Lerp::lerp(
+            color::TEXT.get(),
+            color::TEXT_FAINT.get(),
+            p.clamp(0.0, 1.0),
+        )
     } else {
-        motion::Lerp::lerp(color::TEXT_FAINT, color::TEXT, p.clamp(0.0, 1.0))
+        motion::Lerp::lerp(
+            color::TEXT_FAINT.get(),
+            color::TEXT.get(),
+            p.clamp(0.0, 1.0),
+        )
     };
     let txt: Element<'a, Message> = if wide {
         row![
             super::anim::strike(
                 text(s.text.as_str()).size(size::BODY).color(tone),
                 strike,
-                color::TEXT_FAINT
+                color::TEXT_FAINT.get()
             ),
             Space::new().width(Length::Fill)
         ]
@@ -313,7 +321,7 @@ fn step_row<'a>(
         .into()
     } else {
         // Struck over the shortened text only.
-        super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT)
+        super::widgets::fit_struck(&s.text, size::SMALL, tone, strike, color::TEXT_FAINT.get())
     };
     if !wide {
         // Cards: the box marks the step done.
@@ -412,7 +420,11 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
             .into();
     }
     if let Some(d) = r.detail {
-        line = line.push(super::widgets::fit_owned(d, size::SMALL, color::TEXT_MUTED));
+        line = line.push(super::widgets::fit_owned(
+            d,
+            size::SMALL,
+            color::TEXT_MUTED.get(),
+        ));
     }
     line.into()
 }
@@ -544,11 +556,15 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             super::widgets::clamp_in(
                 &m.title,
                 size::BODY,
-                theme::SANS_SEMIBOLD,
-                if done { color::TEXT_MUTED } else { color::TEXT },
+                theme::SANS_SEMIBOLD.get(),
+                if done {
+                    color::TEXT_MUTED.get()
+                } else {
+                    color::TEXT.get()
+                },
                 2
             ),
-            clamp(&m.status, size::BODY, color::TEXT_MUTED, 2),
+            clamp(&m.status, size::BODY, color::TEXT_MUTED.get(), 2),
         ]
         .spacing(space::XS),
     ]
@@ -735,10 +751,20 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
 pub fn view(app: &App) -> Element<'_, Message> {
     let p = app.matter_progress();
     if let Some(mi) = app.open_matter() {
-        return super::anim::slide_from(detail(app, mi), p, color::BG, motion::dist::SLIDE * 2.0);
+        return super::anim::slide_from(
+            detail(app, mi),
+            p,
+            color::BG.get(),
+            motion::dist::SLIDE * 2.0,
+        );
     }
     if app.matter_back {
-        return super::anim::slide_from(list_view(app), p, color::BG, -motion::dist::SLIDE * 2.0);
+        return super::anim::slide_from(
+            list_view(app),
+            p,
+            color::BG.get(),
+            -motion::dist::SLIDE * 2.0,
+        );
     }
     list_view(app)
 }
@@ -812,7 +838,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
                 .iter()
                 .filter_map(|id| {
                     if let Some(m) = app.card_leaving.iter().find(|m| &m.id == id) {
-                        let c = super::anim::veiled(card_of(app, 0, m), p, color::BG);
+                        let c = super::anim::veiled(card_of(app, 0, m), p, color::BG.get());
                         return Some(super::shift::shift(c, true, |_| Some(iced::Vector::ZERO)));
                     }
                     let mi = app.snap.matters.iter().position(|m| &m.id == id)? as u32;
@@ -837,12 +863,12 @@ fn list_view(app: &App) -> Element<'_, Message> {
                             super::shift::shift(c, true, |_| None)
                         }
                         Some((p, super::CardFrom::New)) => {
-                            measured(app, mi, super::anim::enter(c, p, color::BG), None)
+                            measured(app, mi, super::anim::enter(c, p, color::BG.get()), None)
                         }
                         None => measured(
                             app,
                             mi,
-                            super::anim::enter(c, app.card_progress(n.min(8)), color::BG),
+                            super::anim::enter(c, app.card_progress(n.min(8)), color::BG.get()),
                             None,
                         ),
                     }
@@ -931,12 +957,17 @@ fn quiet_footer(app: &App, quiet: Vec<u32>) -> Element<'_, Message> {
                         container(fit(
                             &m.title,
                             size::SMALL,
-                            theme::SANS_SEMIBOLD,
-                            color::TEXT
+                            theme::SANS_SEMIBOLD.get(),
+                            color::TEXT.get()
                         ))
                         .width(Length::FillPortion(2)),
-                        container(fit(&m.status, size::SMALL, theme::SANS, color::TEXT_MUTED))
-                            .width(Length::FillPortion(3)),
+                        container(fit(
+                            &m.status,
+                            size::SMALL,
+                            theme::SANS.get(),
+                            color::TEXT_MUTED.get()
+                        ))
+                        .width(Length::FillPortion(3)),
                         mono(ago(m.updated_at, app.now))
                             .size(size::SMALL)
                             .color(color::TEXT_FAINT)
@@ -964,7 +995,7 @@ fn source_chip<'a>(app: &App, mi: u32, si: usize, r: &Ref) -> Element<'a, Messag
     let mut row_ = row![].spacing(space::SM).align_y(Alignment::Center);
     if let Some(d) = super::sources::source_of(app, r) {
         row_ = row_
-            .push(super::icons::icon(d.icon, color::TEXT_MUTED))
+            .push(super::icons::icon(d.icon, color::TEXT_MUTED.get()))
             .push(
                 text(d.label.clone())
                     .size(size::SMALL)

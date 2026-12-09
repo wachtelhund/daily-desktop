@@ -172,13 +172,13 @@ pub struct Mark {
 /// hot orange only for errors.
 pub fn checklist_mark(s: &SourceState) -> Mark {
     let (color, filled, active) = match s {
-        SourceState::Ok => (color::OK, true, false),
-        SourceState::Syncing => (color::OK, true, true),
-        SourceState::Off => (color::ACCENT, false, false),
+        SourceState::Ok => (color::OK.get(), true, false),
+        SourceState::Syncing => (color::OK.get(), true, true),
+        SourceState::Off => (color::ACCENT.get(), false, false),
         SourceState::PermissionNeeded { .. } | SourceState::SetupNeeded { .. } => {
-            (color::ACCENT, true, false)
+            (color::ACCENT.get(), true, false)
         }
-        SourceState::Error { .. } => (color::URGENT, true, false),
+        SourceState::Error { .. } => (color::URGENT.get(), true, false),
     };
     Mark {
         color,
@@ -226,12 +226,16 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
     }
     for d in declared {
         let (c, detail, detail_color) = match d.status {
-            Status::Ok => (color::OK, "ok".to_owned(), color::TEXT_MUTED),
-            Status::Stale => (color::TEXT_MUTED, "stale".to_owned(), color::TEXT_MUTED),
+            Status::Ok => (color::OK.get(), "ok".to_owned(), color::TEXT_MUTED.get()),
+            Status::Stale => (
+                color::TEXT_MUTED.get(),
+                "stale".to_owned(),
+                color::TEXT_MUTED.get(),
+            ),
             Status::Error => (
-                color::URGENT,
+                color::URGENT.get(),
                 d.error.clone().unwrap_or_else(|| "error".to_owned()),
-                color::URGENT,
+                color::URGENT.get(),
             ),
         };
         col = col.push(
@@ -254,13 +258,13 @@ fn setup_checklist<'a>(declared: &[Declared], webhook: bool) -> Element<'a, Mess
         (
             checklist_mark(&SourceState::Ok),
             "webhook configured".to_owned(),
-            color::TEXT_MUTED,
+            color::TEXT_MUTED.get(),
         )
     } else {
         (
             checklist_mark(&SourceState::Off),
             "webhook not set yet".to_owned(),
-            color::TEXT_MUTED,
+            color::TEXT_MUTED.get(),
         )
     };
     col = col.push(super::widgets::divider_h());
@@ -337,11 +341,11 @@ pub fn view<'a>(
     .style(theme::button_primary)
     .on_press(Message::ConnectAgent);
     let mut col = column![
-        anim::enter(logo, reveal(0), color::BG),
+        anim::enter(logo, reveal(0), color::BG.get()),
         Space::new().height(Length::Fixed(space::XL)),
-        anim::enter(title, reveal(1), color::BG),
+        anim::enter(title, reveal(1), color::BG.get()),
         Space::new().height(Length::Fixed(space::XXL)),
-        anim::enter(cta, reveal(2), color::BG),
+        anim::enter(cta, reveal(2), color::BG.get()),
     ]
     .align_x(Alignment::Center);
 
@@ -396,20 +400,20 @@ mod tests {
 
     #[test]
     fn checklist_palette() {
-        assert_eq!(checklist_mark(&SourceState::Ok).color, color::OK);
+        assert_eq!(checklist_mark(&SourceState::Ok).color, color::OK.get());
         let syncing = checklist_mark(&SourceState::Syncing);
-        assert!(syncing.active && syncing.color == color::OK);
+        assert!(syncing.active && syncing.color == color::OK.get());
         let waiting = checklist_mark(&SourceState::Off);
-        assert!(!waiting.filled && waiting.color == color::ACCENT);
+        assert!(!waiting.filled && waiting.color == color::ACCENT.get());
         let perm = SourceState::PermissionNeeded {
             permission: Permission::Calendar,
             binary: String::new(),
         };
-        assert_eq!(checklist_mark(&perm).color, color::ACCENT);
+        assert_eq!(checklist_mark(&perm).color, color::ACCENT.get());
         let err = SourceState::Error {
             message: "x".into(),
         };
-        assert_eq!(checklist_mark(&err).color, color::URGENT);
+        assert_eq!(checklist_mark(&err).color, color::URGENT.get());
         // Only the syncing row is active.
         assert!(!checklist_mark(&perm).active && !checklist_mark(&err).active);
     }

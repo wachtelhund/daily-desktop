@@ -38,7 +38,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let m = &app.snap.mail[i];
             Some(item_row(
                 &app.derived.mail[i].time,
-                color::TEXT_MUTED,
+                color::TEXT_MUTED.get(),
                 &m.subject,
                 &ins.why,
                 Some((

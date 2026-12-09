@@ -1,5 +1,5 @@
 //! The rarity aura behind the Ongoing cards (v0.8.3): a soft light field
-//! radiating under and around each card in its rarity colour, WoW style.
+//! radiating under and around each card in its rarity colour, like loot in a fantasy game.
 //!
 //! Not one box shadow: per card a breathing halo, lights that slowly orbit
 //! the card's edge (a turning, undulating field), and for epic and legendary
@@ -70,7 +70,7 @@ pub fn look(r: Rarity, working: bool) -> Look {
         Rarity::Legendary => (0.40, 0.36, 3, 7, 0.28),
     };
     let core = if r == Rarity::Legendary {
-        theme::color::RARITY_LEGENDARY_CORE
+        theme::color::RARITY_LEGENDARY_CORE.get()
     } else {
         color
     };
