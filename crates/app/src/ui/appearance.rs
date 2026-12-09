@@ -191,12 +191,12 @@ fn preview<'a>(k: Kind) -> Element<'a, Message> {
                 background: Some(quest_style::bevel(
                     q::RED,
                     q::RED_DEEP,
-                    q::RED_LIGHT,
-                    Color::from_rgb8(0x2a, 0x04, 0x03),
+                    q::BUTTON_BEVEL,
+                    q::BUTTON_EDGE,
                     false,
                 )),
                 border: Border {
-                    color: q::GOLD_TRIM_DARK,
+                    color: q::BUTTON_EDGE,
                     width: 1.0,
                     radius: 1.0.into(),
                 },

@@ -30,8 +30,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let content = super::anim::slide(content, app.view_progress(), color::BG.get());
     let content = if theme::quest() {
-        // Quest: the page is parchment with a darker rim (under the content).
-        iced::widget::stack![vignette(true), vignette(false), content].into()
+        // Quest: the page is textured parchment (burnt rim) in the stone frame.
+        super::quest_draw::frame(super::quest_draw::parchment(content))
     } else {
         content
     };
@@ -43,14 +43,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill),
     ]
     .into()
-}
-
-fn vignette<'a>(across: bool) -> Element<'a, Message> {
-    container(Space::new())
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_: &iced::Theme| theme::quest_style::vignette(across))
-        .into()
 }
 
 pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
@@ -68,6 +60,12 @@ pub(super) fn page_header(h: Header<'_>) -> Element<'_, Message> {
     .align_y(Alignment::End);
     if let Some(a) = h.actions {
         r = r.push(a);
+    }
+    if theme::quest() {
+        // Quest: an ornamental rule under the page heading.
+        return column![r, super::quest_draw::ornament()]
+            .spacing(space::MD)
+            .into();
     }
     r.into()
 }
@@ -190,6 +188,11 @@ fn sidebar_body(app: &App) -> Element<'_, Message> {
         container(row![faint(footer_label()).width(Length::Fill),].align_y(Alignment::Center))
             .padding([0.0, space::MD]),
     );
+    let col: Element<'_, Message> = if theme::quest() {
+        super::quest_draw::stone(col)
+    } else {
+        col.into()
+    };
     container(col)
         .width(Length::Fixed(layout::SIDEBAR))
         .height(Length::Fill)
