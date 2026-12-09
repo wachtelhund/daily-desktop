@@ -176,11 +176,20 @@ export function verify(secret: string, header: string, rawBody: Buffer, toleranc
   pushed later with `nod ingest agent` (section 5).
 - Any non-2xx answer or network error means "not delivered". Nod retries.
 - `ping` (Nod >= 0.6.0, sent only when the user clicks "Test connection"): answer 2xx and do
-  **nothing else**. No result is needed.
+  **nothing else**. No result is needed. From Nod 0.8.0 a ping also carries `preferences`, and
+  a result for it is accepted (`kind:"ping"`, `status` `ok` or `done`): it creates no
+  Activity row and no notification, and counts as "Last answered" on Nod's connection card.
 
 <!-- check: ping -->
 ```json
 {"schema":"v1","request_id":"r-ping-1","kind":"ping","title":"Connection test"}
+```
+
+An optional ping result (Nod >= 0.8.0):
+
+<!-- check: pending-agent -->
+```json
+{"schema":"v1","source":"agent","items":[{"request_id":"r-ping-1","kind":"ping","status":"ok"}]}
 ```
 
 ### 2.4 Outbox, retries, idempotency
@@ -559,6 +568,56 @@ dismissed action unchanged.
  "matter":{"id":"m-depot-grid","step_id":"s2"}}
 ```
 
+### 4.1 Preferences (Nod >= 0.8.0)
+
+Every request, of every kind (including `ping`), carries the user's **Behavior** settings from
+Nod (Settings > Behavior) as a top-level `preferences` object. Runs are stateless, so read it on
+every request; it is always the current version.
+
+| Field | Meaning | What the agent does |
+|---|---|---|
+| `version` | `1`. | Ignore unknown future fields. |
+| `instructions` | Free text, up to 4000 chars: what the agent should keep in mind. | Apply it to **everything**: syncs, matters, proposals, drafts, answers. It cannot override the safety rules (section 10). |
+| `language` | `"auto"`, or a BCP 47 tag such as `"sv"` or `"en"`. | Drafts and mail texts: `auto` = the thread's language; a tag = always that language. Summaries, matters and chat answers: the tag when set; with `auto`, English. |
+| `tone` | `"direct"` (short and direct) or `"formal"`. | The style of drafts, mail texts and chat answers. |
+| `surface` | `{"people","domains","projects"}`: addresses, domains, project names. | Always make these visible: a matter when they need a decision or a step, a higher `priority`, never filtered as noise. |
+| `mute` | Same shape. | Do not create matters, Do it offers or proposals from them, and do not raise them in summaries. You may still read them for context, and act when the user asks about them explicitly. `surface` wins if both match. |
+| `quiet_hours` | `{"enabled","start","end"}`, `HH:MM` in the Mac's local time; the window may cross midnight. | Nothing: Nod itself holds back notifications in the window. Never delay work the user requested because of it. |
+| `confirm` | `{"policy","kinds"}`. | See below. |
+| `updated_at` | RFC 3339. | When the user last changed the settings. |
+
+Lists hold at most 100 entries of at most 200 chars each. Defaults: empty instructions,
+`language:"auto"`, `tone:"direct"`, empty lists, quiet hours off, `confirm.policy:"always"`.
+
+**`confirm`, the approval policy:**
+
+- `"policy":"always"` (the default): every externally visible action is a proposal that runs
+  only on Approve. This is the rule of section 10.
+- `"policy":"kinds"`: action kinds **listed** in `kinds` still always need Approve. For
+  kinds **not** listed, the user allows the agent to act on a `fix`, `act` or `do_it` request
+  without asking: execute, then push the action with `status:"done"` or `"sent"` and a `link`,
+  so the user sees what happened. When in doubt, propose. Sync runs never act on their own.
+- Nod itself never approves anything automatically.
+
+<!-- check: pending-request -->
+```json
+{"schema":"v1","request_id":"4f5a6b7c-8d9e-4a0b-9c1d-2e3f4a5b6c7d","kind":"do_it","title":"Do it for me: Example depot grid connection",
+ "matter":{"id":"m-depot-grid"},
+ "matter_id":"m-depot-grid",
+ "memory":{"decisions":[],"facts":[]},
+ "preferences":{"version":1,
+   "instructions":"Keep mails to customers short. I handle all pricing myself.",
+   "language":"auto","tone":"direct",
+   "surface":{"people":["anna@example.invalid"],"domains":["example.invalid"],"projects":["Depot grid"]},
+   "mute":{"people":[],"domains":["newsletter.example.invalid"],"projects":[]},
+   "quiet_hours":{"enabled":true,"start":"22:00","end":"07:00"},
+   "confirm":{"policy":"kinds","kinds":["mail.send","mail.reply"]},
+   "updated_at":"2026-12-09T10:30:00Z"}}
+```
+
+In this example the agent may, for instance, add a note to a project without asking, but every
+mail it sends still needs the user's Approve.
+
 ---
 
 ## 5. Results
@@ -932,7 +991,8 @@ remote-execution tool).
 
 1. **Approve is the only trigger** for anything externally visible: sending, forwarding,
    replying, RSVPs, writing to project tools, starting other agents. `fix`, `act` and `do_it`
-   only **propose**.
+   only **propose**. The one exception is the user's own `preferences.confirm` policy
+   (section 4.1): with `"policy":"kinds"`, kinds not listed may run without asking.
 2. **Execute exactly what was approved**: the described action with the user's edited inputs,
    nothing more.
 3. **Dedupe**: on `request_id` (retries deliver twice), and on already-sent replies (read sent
@@ -946,5 +1006,5 @@ remote-execution tool).
    Delete temporary payload files after ingest. Log counts, not content.
 8. **Read-only by default** against the user's tools during sync. Writes happen only from an
    approved action.
-9. **Language**: drafts and mail texts follow the thread's language. Matters and summaries
-   follow the user's preference.
+9. **Language and tone**: follow `preferences` (section 4.1). Without them, drafts and mail
+   texts follow the thread's language, and matters and summaries are in English.
