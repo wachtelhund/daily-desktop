@@ -17,6 +17,11 @@ Nod ──signed webhook──▶ bridge (127.0.0.1) ──▶ claude -p + nod s
 launchd, every 30 min: claude -p "sync" ──▶ nod ingest sources / mail / calendar / items / matters
 ```
 
+**The easy way (Nod >= 0.7.0):** in Nod, press **Copy connection link** (onboarding or
+Settings > Agent) and paste it to Claude Code. Claude reads `docs/agent-setup.md`, runs the
+installer below, and pairs with `nod agent pair` using the bridge URL. The link is valid for
+15 minutes and works once.
+
 ## Install (about 10 minutes)
 
 1. Install **Nod 0.6.0 or later** and open it once.

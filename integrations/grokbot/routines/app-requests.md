@@ -64,7 +64,7 @@ next `act` arrives with the answer in `prompt`. Answer that request; Nod then ma
 `{"schema":"v1","request_id":"…","kind":"ping","title":"Connection test"}`: verify it, answer
 2xx, and stop. No result push, no action, no memory change.
 
-<!-- check: pending-request -->
+<!-- check: ping -->
 ```json
 {"schema":"v1","request_id":"r-ping-1","kind":"ping","title":"Connection test"}
 ```

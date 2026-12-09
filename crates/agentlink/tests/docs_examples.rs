@@ -17,6 +17,10 @@ const DOC: &str = include_str!("../../../docs/agent-protocol.md");
 const DOCS: &[(&str, &str)] = &[
     ("docs/agent-protocol.md", DOC),
     (
+        "docs/agent-setup.md",
+        include_str!("../../../docs/agent-setup.md"),
+    ),
+    (
         "integrations/grokbot/INSTRUCTIONS.md",
         include_str!("../../../integrations/grokbot/INSTRUCTIONS.md"),
     ),
@@ -38,6 +42,9 @@ const DOCS: &[(&str, &str)] = &[
     ),
 ];
 const PROJECTS_BASE: &str = "https://projects.example.invalid/";
+/// The only real URLs the docs may use: raw files of this public repository (the connection
+/// link points at docs/agent-setup.md there).
+const REPO_RAW: &str = "https://raw.githubusercontent.com/wachtelhund/daily-desktop/main/";
 
 struct Example {
     file: &'static str,
@@ -132,6 +139,21 @@ fn check(ex: &Example) -> Result<(), String> {
             }
         }
         "agent" => agent(&v),
+        // The connection test body (built by Nod's connection crate, not a webhook request
+        // kind): exactly these four keys.
+        "ping" => {
+            let o = v.as_object().ok_or("not an object")?;
+            let mut keys: Vec<&str> = o.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            match keys == ["kind", "request_id", "schema", "title"]
+                && v["schema"] == "v1"
+                && v["kind"] == "ping"
+                && v["title"] == "Connection test"
+            {
+                true => Ok(()),
+                false => Err("a ping body is {schema:\"v1\", request_id, kind:\"ping\", title:\"Connection test\"}".into()),
+            }
+        }
         "request" => request(&v),
         "pending-request" => match request(&v) {
             Ok(()) => Err("this Nod now accepts it: change the marker to `request`".into()),
@@ -203,8 +225,12 @@ fn doc_urls_are_examples_only() {
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || ".-<>".contains(*c))
                     .collect();
+                let own_repo = line[i..].starts_with(REPO_RAW);
                 assert!(
-                    host.is_empty() || host.starts_with('<') || host.ends_with("example.invalid"),
+                    own_repo
+                        || host.is_empty()
+                        || host.starts_with('<')
+                        || host.ends_with("example.invalid"),
                     "{file}:{}: {host}",
                     n + 1
                 );
