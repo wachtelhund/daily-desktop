@@ -65,56 +65,100 @@ fn desaturate(c: Color) -> Color {
     )
 }
 
-/// Primary: dark red plate, gold text, gold trim.
-pub fn button_primary(status: button::Status) -> button::Style {
-    let shadow_rim = Color::from_rgb8(0x2a, 0x04, 0x03);
-    let (bg, text, trim) = match status {
-        button::Status::Active => (
-            bevel(q::RED, q::RED_DEEP, q::RED_LIGHT, shadow_rim, false),
-            q::GOLD,
-            q::GOLD_TRIM_DARK,
+/// The window colours sampled from the reference (v0.9.1, numbers only:
+/// docs/quest-window-colours.md): plates, rims, buttons, close X.
+pub mod sampled {
+    use iced::Color;
+
+    const fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color::from_rgb8(r, g, b)
+    }
+    /// Title plate: body (top half, bottom half), lit top rim, lower rim.
+    pub const PLATE: Color = rgb(0x26, 0x24, 0x23);
+    pub const PLATE_LOW: Color = rgb(0x2e, 0x2b, 0x29);
+    pub const PLATE_RIM_LIGHT: Color = rgb(0xad, 0xaa, 0xa5);
+    pub const PLATE_RIM: Color = rgb(0x94, 0x96, 0x94);
+    /// Black outlines around plates and buttons.
+    pub const OUTLINE: Color = rgb(0x08, 0x08, 0x08);
+    /// The black edge of a red plate (a hint of red in it).
+    pub const OUTLINE_RED: Color = rgb(0x08, 0x00, 0x00);
+    /// The title on the plate.
+    pub const TITLE: Color = rgb(0xf0, 0xf0, 0xf0);
+    /// Footer bar.
+    pub const FOOTER: Color = rgb(0x34, 0x30, 0x29);
+    pub const FOOTER_LOW: Color = rgb(0x2b, 0x27, 0x21);
+    /// Metal rim around buttons: lit top / shadowed bottom.
+    pub const RIM_LIGHT: Color = rgb(0x73, 0x71, 0x73);
+    pub const RIM_DARK: Color = rgb(0x42, 0x41, 0x42);
+    /// Button plate: top highlight, body top, body bottom, lowest line.
+    pub const BUTTON_LIGHT: Color = rgb(0x73, 0x04, 0x00);
+    pub const BUTTON: Color = rgb(0x65, 0x03, 0x05);
+    pub const BUTTON_DEEP: Color = rgb(0x5a, 0x00, 0x00);
+    pub const BUTTON_LOW: Color = rgb(0x39, 0x00, 0x00);
+    /// Button text, and the shadow under it.
+    pub const BUTTON_TEXT: Color = rgb(0xeb, 0xb6, 0x01);
+    pub const TEXT_SHADOW: Color = rgb(0x12, 0x00, 0x00);
+    /// Close plate and its X.
+    pub const CLOSE: Color = rgb(0x42, 0x00, 0x00);
+    pub const CLOSE_X: Color = rgb(0xd6, 0xb6, 0x21);
+}
+
+/// The window button plate (v0.9.1, colours sampled from the reference): a
+/// lit top line, the red body darkening downward, a deep bottom line, a 1 px
+/// black edge; the metal rim around it is drawn by the window
+/// (`ui/quest_window.rs`). Hover warms the body slightly, pressed turns the
+/// bevel over and darkens, disabled is desaturated.
+pub fn window_button(status: button::Status) -> button::Style {
+    use sampled as s;
+    let (light, body, deep, low, black) = (
+        s::BUTTON_LIGHT,
+        s::BUTTON,
+        s::BUTTON_DEEP,
+        s::BUTTON_LOW,
+        s::OUTLINE_RED,
+    );
+    let plate = |l: Color, b: Color, d: Color, w: Color| {
+        vertical(&[
+            (0.0, l),
+            (0.08, l),
+            (0.1, b),
+            (0.85, d),
+            (0.88, w),
+            (1.0, w),
+        ])
+    };
+    let bg = match status {
+        button::Status::Active => plate(light, body, deep, low),
+        button::Status::Hovered => plate(
+            mix(light, q::RED_LIGHT, 0.4),
+            mix(body, q::RED_LIGHT, 0.18),
+            mix(deep, body, 0.4),
+            low,
         ),
-        button::Status::Hovered => (
-            bevel(
-                mix(q::RED, q::RED_LIGHT, 0.25),
-                mix(q::RED_DEEP, q::RED, 0.3),
-                mix(q::RED_LIGHT, q::GOLD, 0.15),
-                shadow_rim,
-                false,
-            ),
-            q::GOLD,
-            q::GOLD_TRIM,
-        ),
-        button::Status::Pressed => (
-            bevel(
-                mix(q::RED_DEEP, shadow_rim, 0.3),
-                mix(q::RED, q::RED_DEEP, 0.6),
-                q::RED,
-                shadow_rim,
-                true,
-            ),
-            mix(q::GOLD, q::GOLD_TRIM_DARK, 0.2),
-            q::GOLD_TRIM_DARK,
-        ),
-        button::Status::Disabled => (
-            bevel(
-                desaturate(q::RED),
-                desaturate(q::RED_DEEP),
-                desaturate(q::RED_LIGHT),
-                desaturate(shadow_rim),
-                false,
-            ),
-            desaturate(mix(q::GOLD, q::PARCHMENT, 0.4)),
-            desaturate(q::GOLD_TRIM_DARK),
+        button::Status::Pressed => plate(low, mix(deep, low, 0.6), mix(body, low, 0.4), deep),
+        button::Status::Disabled => plate(
+            desaturate(light),
+            desaturate(body),
+            desaturate(deep),
+            desaturate(low),
         ),
     };
     button::Style {
         background: Some(bg),
-        text_color: text,
-        border: edge(trim, stroke::HAIRLINE, R),
+        text_color: sampled::BUTTON_TEXT,
+        border: edge(black, stroke::HAIRLINE, 0.0),
         shadow: Shadow::default(),
         snap: true,
     }
+}
+
+/// Primary: the window button's red plate (v0.9.1), gold text.
+pub fn button_primary(status: button::Status) -> button::Style {
+    let mut s = window_button(status);
+    if matches!(status, button::Status::Disabled) {
+        s.text_color = desaturate(mix(q::GOLD, q::PARCHMENT, 0.4));
+    }
+    s
 }
 
 /// Secondary: a parchment plate, ink text, brown trim.
@@ -421,8 +465,8 @@ mod tests {
         let disabled = button_primary(button::Status::Disabled);
         let sat = |c: Color| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
         assert!(sat(disabled.text_color) < sat(active.text_color));
-        // Gold text on the red plate.
-        assert_eq!(active.text_color, q::GOLD);
+        // Gold text on the red plate (v0.9.1: the sampled button gold).
+        assert_eq!(active.text_color, sampled::BUTTON_TEXT);
         // Calm: no state ever casts a shadow.
         for s in [
             button::Status::Active,

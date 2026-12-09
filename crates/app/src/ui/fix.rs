@@ -1472,11 +1472,27 @@ pub(super) fn action_card<'a>(
                 theme::button_primary
             })
             .on_press_maybe(ready.then_some(Message::Fix(approve.clone())));
+            // Quest: the window's red buttons (a dangerous action keeps
+            // its own warning plate).
+            let quest = theme::quest();
+            let confirm: Element<'a, Message> = if quest && !view.danger {
+                super::quest_window::action(
+                    if armed {
+                        "Confirm".to_owned()
+                    } else {
+                        view.confirm_text.clone()
+                    },
+                    ready.then_some(Message::Fix(approve.clone())),
+                )
+            } else {
+                confirm.into()
+            };
             let mut r = row![confirm].spacing(space::SM).align_y(Alignment::Center);
-            r = r.push(super::widgets::ghost(
-                "Dismiss",
-                Some(Message::Fix(dismiss.clone())),
-            ));
+            r = r.push(if quest {
+                super::quest_window::action("Dismiss", Some(Message::Fix(dismiss.clone())))
+            } else {
+                super::widgets::ghost("Dismiss", Some(Message::Fix(dismiss.clone())))
+            });
             if armed {
                 r = r.push(
                     text("Press Confirm to go ahead.")
