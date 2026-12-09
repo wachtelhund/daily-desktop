@@ -271,6 +271,42 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "settings-behavior",
+            "Settings > Behavior: instructions, language, tone, surface/mute lists, quiet hours",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Settings;
+                a.settings_tab = super::settings::Tab::Behavior;
+                a.behavior = super::behavior::State::new(demo_preferences());
+                let _ = a.update(Message::Behavior(super::behavior::Msg::Saved(0, Ok(()))));
+            }),
+        ),
+        (
+            "settings-behavior-kinds",
+            "Settings > Behavior: ask before only these kinds (suggested from proposals)",
+            with(demo_app(demo::snapshot()), |a| {
+                a.page = Page::Settings;
+                a.settings_tab = super::settings::Tab::Behavior;
+                let mut p = demo_preferences();
+                p.confirm.policy = super::behavior::Policy::Kinds;
+                p.confirm.kinds = vec!["mail.send".into(), "calendar.reply".into()];
+                a.behavior = super::behavior::State::new(p);
+                for (m, kind) in a.snap.matters.iter_mut().zip([
+                    "mail.send",
+                    "tracker.comment",
+                    "calendar.reply",
+                    "doc.share",
+                ]) {
+                    m.actions.push(
+                        serde_json::from_value(serde_json::json!({
+                            "id": format!("a-{kind}"), "kind": kind, "label": "Example action"
+                        }))
+                        .expect("fixture action"),
+                    );
+                }
+                let _ = a.update(Message::Behavior(super::behavior::Msg::Saved(0, Ok(()))));
+            }),
+        ),
+        (
             "onboarding-no-sources",
             "Agent connected, no sources declared yet",
             with(demo_app(first_run.clone()), |a| {
@@ -1024,6 +1060,23 @@ fn link_app(stage: u8) -> App {
     a.modal = Some(Modal::Connect);
     a.modal_since = a.clock.boot;
     a
+}
+
+/// Fabricated Behavior settings (neutral names, example domains).
+fn demo_preferences() -> super::behavior::Preferences {
+    let mut p = super::behavior::Preferences {
+        instructions: "I run the depot projects. Keep customer replies short and friendly; \
+            anything about contracts goes past me first."
+            .into(),
+        language: "sv".into(),
+        ..Default::default()
+    };
+    p.surface.people = vec!["anna@example.invalid".into(), "Example Person".into()];
+    p.surface.domains = vec!["northwind.example".into()];
+    p.surface.projects = vec!["Depot grid".into()];
+    p.mute.domains = vec!["newsletter.example.invalid".into()];
+    p.quiet_hours.enabled = true;
+    p
 }
 
 /// Settings > Agent status card (fabricated): all well, or the last

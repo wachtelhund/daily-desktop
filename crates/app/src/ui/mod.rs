@@ -11,6 +11,7 @@ mod action;
 mod ai_page;
 mod ai_sheet;
 mod anim;
+mod behavior;
 mod bench;
 mod chat;
 mod connect;
@@ -322,6 +323,10 @@ pub struct App {
     read_local: HashMap<String, (bool, Instant)>,
     /// Evidence open on Ongoing: (matter id, source index).
     evidence: Option<(String, usize)>,
+    /// Settings > General or Behavior.
+    settings_tab: settings::Tab,
+    /// Settings > Behavior: the preferences sent with every request.
+    behavior: behavior::State,
 
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
@@ -365,6 +370,9 @@ pub enum Message {
     Navigate(Page),
     Bus(Bus),
     Tick,
+    /// Settings > Behavior.
+    Behavior(behavior::Msg),
+    SettingsTab(settings::Tab),
     /// "Sync now" (top bar, palette, `r`).
     SyncNow,
     /// One second passed while "Sync now" counts down (redraw only).
@@ -486,7 +494,7 @@ fn boot() -> (App, Task<Message>) {
     // No agent yet (a fresh install has none): ask for it, skippable.
     app.offer_onboarding();
     startup::mark("boot done");
-    (app, Task::none())
+    (app, behavior::load())
 }
 
 impl App {
@@ -544,6 +552,8 @@ impl App {
             show_quoted: false,
             read_local: HashMap::new(),
             evidence: None,
+            settings_tab: settings::Tab::General,
+            behavior: behavior::State::default(),
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
@@ -2447,6 +2457,8 @@ impl App {
             }
             Message::Chat(chat::Msg::Send) => self.chat_send(),
             Message::Connect(m) => return self.connect_msg(m),
+            Message::Behavior(m) => return self.behavior.update(m),
+            Message::SettingsTab(t) => self.settings_tab = t,
             Message::Pair(m) => return self.pair_msg(m),
             Message::Chat(chat::Msg::Memory(m)) => {
                 let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));
