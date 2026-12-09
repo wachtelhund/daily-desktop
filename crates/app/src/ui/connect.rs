@@ -1,18 +1,17 @@
-//! Agent connection: onboarding sheet and Settings > Agent (v0.6.0).
-//! Name, webhook URL, auth mode (HMAC signature or a custom header), the
-//! secret pasted or generated (a generated one is shown once, then lives only
-//! in the Keychain), Test connection (explicit only), Done.
-//!
-//! The form is pure state: [`Form::update`] returns an [`Effect`] the app
-//! runs against [`backend`] (dd-update's connection layer) off the UI thread.
+//! Agent connection: the onboarding sheet (one button, "Copy connection
+//! link") and the Settings > Agent status card (v0.8.0): agent name, webhook
+//! host, last answer, last delivery, pending/retrying, Test connection, and
+//! the link again to re-pair. The link is the only way to connect from the
+//! UI (`nod agent connect` stays for ops).
 
 use super::Message;
 use super::widgets::{faint, ghost, mono, muted, primary};
 use crate::theme::{self, color, size, space};
-use iced::widget::{Space, button, column, container, row, text, text_input};
+use chrono::{DateTime, Local, Utc};
+use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Length};
 
-/// A secret in memory: never printed (Debug shows dots), dropped with the form.
+/// A secret (or a link with a pairing code) in memory: never printed.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Hidden(String);
 
@@ -23,24 +22,12 @@ impl Hidden {
     pub fn expose(&self) -> &str {
         &self.0
     }
-    pub fn is_empty(&self) -> bool {
-        self.0.trim().is_empty()
-    }
 }
 
 impl std::fmt::Debug for Hidden {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Hidden(…)")
     }
-}
-
-/// The saved connection, as Settings shows it (no secret).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Current {
-    pub name: String,
-    pub url: String,
-    /// `Some(header name)` in header mode, `None` for HMAC.
-    pub header: Option<String>,
 }
 
 /// One "Test connection" answer.
@@ -64,320 +51,71 @@ impl Ping {
     }
 }
 
-/// What to save.
+/// The last delivery attempt from the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Request {
+pub struct Delivery {
+    pub ok: bool,
+    pub at: DateTime<Utc>,
+    pub error: Option<String>,
+}
+
+/// What the status card shows (no secret, no full URL).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Status {
     pub name: String,
-    pub url: String,
-    /// `Some(header name)` in header mode.
-    pub header: Option<String>,
-    /// `None`: generate an HMAC secret.
-    pub secret: Option<Hidden>,
-}
-
-/// What happens after a save.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum After {
-    Stay,
-    Test,
-    Close,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Busy {
-    Saving,
-    Testing,
+    /// The webhook URL's host only.
+    pub host: Option<String>,
+    /// The last result received from the agent.
+    pub last_answered: Option<DateTime<Utc>>,
+    pub last_delivery: Option<Delivery>,
+    pub pending: usize,
+    pub retrying: usize,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// Open the form: the onboarding sheet, or inline in Settings.
-    Open {
-        onboarding: bool,
-    },
-    Name(String),
-    Url(String),
-    /// `true` = header mode.
-    Header(bool),
-    HeaderName(String),
-    Secret(Hidden),
-    Generate,
-    Test,
-    Done,
-    /// Close without saving (onboarding: "Later").
-    Cancel,
-    /// Onboarding: show the manual form (`true`) or the connection link.
-    Manual(bool),
-    CopySecret,
-    Saved(Result<Option<Hidden>, String>, After),
-    Tested(Result<Ping, String>),
-    /// Settings, form closed: test the saved connection.
-    PingSaved,
-}
-
-/// Work for the app.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Effect {
-    Save(Request, After),
-    Ping,
+    /// Close the onboarding sheet ("Later" / "Done").
     Close,
-    Copy(Hidden),
+    Loaded(Option<Status>),
+    /// "Test connection": one signed ping now.
+    Test,
+    Tested(Result<Ping, String>),
 }
 
-#[derive(Debug, Default)]
-pub struct Form {
-    pub onboarding: bool,
-    /// Onboarding: the manual form instead of the connection link.
-    pub manual: bool,
-    pub name: String,
-    pub url: String,
-    pub header: bool,
-    pub header_name: String,
-    pub secret: Hidden,
-    /// A generated HMAC secret, shown once (until the form closes).
-    pub generated: Option<Hidden>,
-    /// The values on screen are saved.
-    pub saved: bool,
-    pub busy: Option<Busy>,
-    pub test: Option<Result<Ping, String>>,
-    pub error: Option<String>,
-}
-
-pub const URL_ID: &str = "connect-url";
-pub const NAME_ID: &str = "connect-name";
-
-/// A webhook URL Nod will post to: https, or http on this Mac only.
-fn url_ok(u: &str) -> bool {
-    let u = u.trim();
-    let rest = u
-        .strip_prefix("https://")
-        .or_else(|| {
-            ["http://127.0.0.1", "http://localhost", "http://[::1]"]
-                .iter()
-                .find(|p| u.starts_with(**p))
-                .map(|_| u)
-        })
-        .unwrap_or("");
-    !rest.is_empty() && !rest.contains(char::is_whitespace)
-}
-
-impl Form {
-    pub fn new(onboarding: bool, current: Option<Current>) -> Self {
-        let mut f = Self {
-            onboarding,
-            header_name: "Authorization".into(),
-            ..Self::default()
-        };
-        if let Some(c) = current {
-            f.name = c.name;
-            f.url = c.url;
-            if let Some(h) = c.header {
-                f.header = true;
-                f.header_name = h;
-            }
-        }
-        f
-    }
-
-    /// Why the values can't be saved yet (shown under the form).
-    pub fn problem(&self) -> Option<&'static str> {
-        if self.name.trim().is_empty() {
-            Some("Give your agent a name.")
-        } else if !url_ok(&self.url) {
-            Some(
-                "The webhook URL starts with https:// (or http://127.0.0.1 for an agent on this Mac).",
-            )
-        } else if self.header && self.header_name.trim().is_empty() {
-            Some("Name the header your agent checks, e.g. Authorization.")
-        } else {
-            None
-        }
-    }
-
-    fn request(&self, secret: Option<Hidden>) -> Request {
-        Request {
-            name: self.name.trim().to_owned(),
-            url: self.url.trim().to_owned(),
-            header: self.header.then(|| self.header_name.trim().to_owned()),
-            secret,
-        }
-    }
-
-    /// Save with the pasted (or just generated) secret, then `after`.
-    fn save(&mut self, after: After) -> Option<Effect> {
-        if let Some(p) = self.problem() {
-            self.error = Some(p.to_owned());
-            return None;
-        }
-        let secret = if !self.secret.is_empty() {
-            Hidden::new(self.secret.expose().trim())
-        } else if let Some(g) = self.generated.clone().filter(|_| !self.header) {
-            g
-        } else {
-            self.error = Some(if self.header {
-                "Paste the header value your agent gave you.".to_owned()
-            } else {
-                "Paste the secret from your agent, or generate one.".to_owned()
-            });
-            return None;
-        };
-        self.busy = Some(Busy::Saving);
-        Some(Effect::Save(self.request(Some(secret)), after))
-    }
-
-    fn changed(&mut self) {
-        self.saved = false;
-        self.test = None;
-        self.error = None;
-    }
-
-    pub fn update(&mut self, msg: Msg) -> Option<Effect> {
-        if self.busy.is_some() && !matches!(msg, Msg::Saved(..) | Msg::Tested(_)) {
-            return None;
-        }
-        match msg {
-            Msg::Open { .. } | Msg::PingSaved => None,
-            Msg::Name(s) => {
-                self.name = s;
-                self.changed();
-                None
-            }
-            Msg::Url(s) => {
-                self.url = s;
-                self.changed();
-                None
-            }
-            Msg::Header(h) => {
-                if self.header != h {
-                    self.header = h;
-                    self.secret = Hidden::default();
-                    self.changed();
-                }
-                None
-            }
-            Msg::HeaderName(s) => {
-                self.header_name = s;
-                self.changed();
-                None
-            }
-            Msg::Secret(s) => {
-                self.secret = s;
-                self.changed();
-                None
-            }
-            Msg::Generate => {
-                if self.header {
-                    return None;
-                }
-                if let Some(p) = self.problem() {
-                    self.error = Some(p.to_owned());
-                    return None;
-                }
-                self.secret = Hidden::default();
-                self.changed();
-                self.busy = Some(Busy::Saving);
-                Some(Effect::Save(self.request(None), After::Stay))
-            }
-            Msg::Test => {
-                if self.saved {
-                    self.busy = Some(Busy::Testing);
-                    self.test = None;
-                    Some(Effect::Ping)
-                } else {
-                    self.save(After::Test)
-                }
-            }
-            Msg::Done => {
-                if self.saved {
-                    Some(Effect::Close)
-                } else {
-                    self.save(After::Close)
-                }
-            }
-            Msg::Cancel => Some(Effect::Close),
-            Msg::Manual(m) => {
-                self.manual = m;
-                None
-            }
-            Msg::CopySecret => self.generated.clone().map(Effect::Copy),
-            Msg::Saved(r, after) => {
-                self.busy = None;
-                match r {
-                    Err(e) => {
-                        self.error = Some(e);
-                        None
-                    }
-                    Ok(generated) => {
-                        self.saved = true;
-                        self.error = None;
-                        // The pasted value now lives in the Keychain only.
-                        self.secret = Hidden::default();
-                        if generated.is_some() {
-                            self.generated = generated;
-                        }
-                        match after {
-                            After::Stay => None,
-                            After::Close => Some(Effect::Close),
-                            After::Test => {
-                                self.busy = Some(Busy::Testing);
-                                Some(Effect::Ping)
-                            }
-                        }
-                    }
-                }
-            }
-            Msg::Tested(r) => {
-                self.busy = None;
-                self.test = Some(r);
-                None
-            }
-        }
-    }
-}
-
-/// dd-update's connection layer (Keychain + ~/.nod/agent.json). Blocking:
-/// the app calls it off the UI thread. Never logs or returns a stored secret;
-/// only a freshly generated one comes back (shown once).
+/// The connection status and the ping. Blocking: the app calls them off the
+/// UI thread. Never returns a secret or the full webhook URL.
 pub mod backend {
-    use super::{Current, Hidden, Ping, Request};
+    use super::{Ping, Status};
 
-    /// The saved connection (agent.json), without its secret.
+    /// `None`: no agent connected.
     #[cfg(not(test))]
-    pub fn current() -> Option<Current> {
+    pub fn status() -> Option<Status> {
         let c = daily_connection::load(&crate::agent::dir())
             .ok()
             .flatten()?;
-        Some(Current {
-            name: c.agent_name.clone().unwrap_or_default(),
-            url: c.webhook_url.clone(),
-            header: match &c.auth {
-                daily_connection::AuthMode::Header { name } => Some(name.clone()),
-                daily_connection::AuthMode::Hmac => None,
-            },
+        let counts = daily_store::Store::open(&daily_store::default_path())
+            .and_then(|s| s.outbox_counts())
+            .ok();
+        let host = daily_connection::pair::host_of(&c.webhook_url);
+        Some(Status {
+            name: c.display_name(),
+            host: (!host.is_empty()).then_some(host),
+            // Last answer / last delivery outcome: dd-link's status data.
+            last_answered: None,
+            last_delivery: counts
+                .as_ref()
+                .and_then(|c| c.last_delivery)
+                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                .map(|at| super::Delivery {
+                    ok: true,
+                    at,
+                    error: None,
+                }),
+            pending: counts.as_ref().map_or(0, |c| c.pending),
+            retrying: counts.as_ref().map_or(0, |c| c.retrying),
         })
     }
 
-    /// Save to agent.json + Keychain; returns a generated secret (shown once).
-    #[cfg(not(test))]
-    pub fn save(r: Request) -> Result<Option<Hidden>, String> {
-        use crate::connect::{ConnectArgs, SecretSource};
-        let v = crate::connect::connect(ConnectArgs {
-            url: r.url,
-            name: Some(r.name),
-            auth: match r.header {
-                Some(name) => daily_connection::AuthMode::Header { name },
-                None => daily_connection::AuthMode::Hmac,
-            },
-            secret: match r.secret {
-                Some(s) => SecretSource::Stdin(s.expose().to_owned()),
-                None => SecretSource::Generate,
-            },
-        })
-        .map_err(|e| e.to_string())?;
-        Ok(v["generated_secret"].as_str().map(Hidden::new))
-    }
-
-    /// One signed ping now (explicit "Test connection" only).
     #[cfg(not(test))]
     pub fn ping() -> Result<Ping, String> {
         let v = crate::connect::ping().map_err(|e| e.to_string())?;
@@ -389,15 +127,10 @@ pub mod backend {
         })
     }
 
-    // Tests and snapshots never touch the Keychain, ~/.nod or the network.
+    // Tests and snapshots never touch ~/.nod, the Keychain or the network.
     #[cfg(test)]
-    pub fn current() -> Option<Current> {
+    pub fn status() -> Option<Status> {
         None
-    }
-
-    #[cfg(test)]
-    pub fn save(_r: Request) -> Result<Option<Hidden>, String> {
-        Err("not in tests".into())
     }
 
     #[cfg(test)]
@@ -408,216 +141,131 @@ pub mod backend {
 
 // --- View -------------------------------------------------------------------------------
 
-fn field_label<'a>(s: &'a str) -> Element<'a, Message> {
-    text(s)
-        .size(size::SMALL)
-        .font(theme::SANS_SEMIBOLD)
-        .color(color::TEXT_MUTED)
+/// "Last delivery: ok 2m ago" / "Last delivery failed 3m ago: …".
+pub fn delivery_line(d: &Delivery, now: DateTime<Local>) -> String {
+    let ago = super::ongoing::ago(d.at, now);
+    match (d.ok, &d.error) {
+        (true, _) => format!("Last delivery: ok {ago}"),
+        (false, Some(e)) => format!("Last delivery failed {ago}: {e}"),
+        (false, None) => format!("Last delivery failed {ago}"),
+    }
+}
+
+/// "2 pending · 1 retrying" (`None` when nothing waits).
+pub fn queue_line(s: &Status) -> Option<String> {
+    let mut parts = Vec::new();
+    if s.pending > 0 {
+        parts.push(format!("{} pending", s.pending));
+    }
+    if s.retrying > 0 {
+        parts.push(format!("{} retrying", s.retrying));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn dot<'a>(c: iced::Color) -> Element<'a, Message> {
+    container(Space::new().width(8).height(8))
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(c.into()),
+            border: iced::border::rounded(4),
+            ..container::Style::default()
+        })
         .into()
 }
 
-fn input<'a>(
-    id: Option<&'static str>,
-    placeholder: &'a str,
-    value: &'a str,
-    on: impl Fn(String) -> Msg + 'a,
-) -> text_input::TextInput<'a, Message> {
-    let mut t = text_input(placeholder, value)
-        .on_input(move |s| Message::Connect(on(s)))
-        .size(size::BODY)
-        .padding([space::SM, space::MD])
-        .style(super::memory::field);
-    if let Some(id) = id {
-        t = t.id(id);
-    }
-    t
-}
-
-fn mode<'a>(label: &'a str, selected: bool, header: bool) -> Element<'a, Message> {
-    button(text(label).size(size::SMALL))
-        .padding([space::XS, space::MD])
-        .style(theme::chip(selected))
-        .on_press(Message::Connect(Msg::Header(header)))
-        .into()
-}
-
-/// The status line under the form: working, the test result, or what's missing.
-fn status<'a>(f: &'a Form) -> Element<'a, Message> {
-    let line = |s: String, c: iced::Color| -> Element<'a, Message> {
-        text(s).size(size::SMALL).color(c).into()
-    };
-    match (&f.busy, &f.test, &f.error) {
-        (Some(Busy::Saving), ..) => line("Saving to the Keychain…".into(), color::TEXT_MUTED),
-        (Some(Busy::Testing), ..) => line("Testing…".into(), color::TEXT_MUTED),
-        (_, _, Some(e)) => line(e.clone(), color::URGENT),
-        (_, Some(Ok(p)), _) => line(p.line(), if p.ok { color::OK } else { color::URGENT }),
-        (_, Some(Err(e)), _) => line(e.clone(), color::URGENT),
-        _ if f.saved => line(
-            "Saved. The secret is in your Keychain.".into(),
-            color::TEXT_MUTED,
-        ),
-        _ => Space::new().into(),
-    }
-}
-
-/// The form body (shared by the onboarding sheet and Settings).
-pub fn form<'a>(f: &'a Form) -> Element<'a, Message> {
-    let secret: Element<'a, Message> = match &f.generated {
-        Some(g) if !f.header => column![
-            field_label("Secret (generated)"),
-            container(
-                row![
-                    mono(g.expose())
-                        .size(size::SMALL)
-                        .width(Length::Fill)
-                        .wrapping(text::Wrapping::Glyph),
-                    ghost("Copy", Some(Message::Connect(Msg::CopySecret))),
-                ]
-                .spacing(space::MD)
-                .align_y(Alignment::Center),
-            )
-            .padding([space::SM, space::MD])
-            .style(theme::preview),
-            faint("Shown once. Give it to your agent; Nod keeps it only in the Keychain.")
-                .size(size::SMALL),
-        ]
-        .spacing(space::XS)
-        .into(),
-        _ => {
-            let (label, hint) = match (f.header, f.saved) {
-                (_, true) => (
-                    if f.header { "Header value" } else { "Secret" },
-                    "Saved in your Keychain (paste to replace)",
-                ),
-                (true, false) => ("Header value", "e.g. Bearer … (from your agent)"),
-                (false, false) => ("Secret", "Paste the secret from your agent"),
-            };
-            let mut r = row![
-                input(None, hint, f.secret.expose(), |s| Msg::Secret(Hidden::new(
-                    s
-                )))
-                .secure(true)
-                .width(Length::Fill)
-            ]
-            .spacing(space::SM)
-            .align_y(Alignment::Center);
-            if !f.header {
-                r = r.push(ghost(
-                    "Generate HMAC secret",
-                    f.busy.is_none().then_some(Message::Connect(Msg::Generate)),
-                ));
-            }
-            column![
-                field_label(label),
-                r,
-                faint("Stored only in your Mac's Keychain, never in a file.").size(size::SMALL),
-            ]
-            .spacing(space::XS)
-            .into()
-        }
-    };
-    let mut auth = column![
-        field_label("Authentication"),
-        row![
-            mode("HMAC signature", !f.header, false),
-            mode("Header", f.header, true),
-        ]
-        .spacing(space::SM),
-    ]
-    .spacing(space::XS);
-    if f.header {
-        auth = auth.push(
-            column![
-                field_label("Header name"),
-                input(None, "Authorization", &f.header_name, Msg::HeaderName),
-            ]
-            .spacing(space::XS)
-            .padding(iced::Padding::ZERO.top(space::SM)),
-        );
-    }
-    let idle = f.busy.is_none();
-    let mut actions = row![
-        ghost(
-            "Test connection",
-            idle.then_some(Message::Connect(Msg::Test))
-        ),
-        Space::new().width(Length::Fill),
+/// Settings > Agent with an agent connected.
+pub fn status_card<'a>(
+    s: &'a Status,
+    ping: Option<&'a Option<Result<Ping, String>>>,
+    pair: &'a super::pair::Pair,
+    now: DateTime<Local>,
+) -> Element<'a, Message> {
+    let failed = s.last_delivery.as_ref().is_some_and(|d| !d.ok);
+    let mut head = row![
+        dot(if failed { color::URGENT } else { color::OK }),
+        text(s.name.as_str())
+            .size(size::BODY)
+            .font(theme::SANS_SEMIBOLD),
     ]
     .spacing(space::SM)
     .align_y(Alignment::Center);
-    let cancel = if f.onboarding { "Later" } else { "Cancel" };
-    actions = actions.push(ghost(cancel, idle.then_some(Message::Connect(Msg::Cancel))));
-    actions = actions.push(primary("Done", idle.then_some(Message::Connect(Msg::Done))));
+    if let Some(h) = &s.host {
+        head = head.push(mono(h.as_str()).size(size::SMALL).color(color::TEXT_FAINT));
+    }
+    let answered = match s.last_answered {
+        Some(t) => format!("Last answered {}", super::ongoing::ago(t, now)),
+        None => "No answer from your agent yet".to_owned(),
+    };
+    let mut facts = column![muted(answered).size(size::SMALL)].spacing(space::XXS);
+    if let Some(d) = &s.last_delivery {
+        facts = facts.push(
+            text(delivery_line(d, now))
+                .size(size::SMALL)
+                .color(if d.ok {
+                    color::TEXT_MUTED
+                } else {
+                    color::URGENT
+                }),
+        );
+    }
+    if let Some(q) = queue_line(s) {
+        facts = facts.push(faint(q).size(size::SMALL));
+    }
+    let testing = matches!(ping, Some(None));
+    let result: Element<'a, Message> = match ping {
+        Some(None) => faint("Testing…").size(size::SMALL).into(),
+        Some(Some(Ok(p))) => text(p.line())
+            .size(size::SMALL)
+            .color(if p.ok { color::OK } else { color::URGENT })
+            .into(),
+        Some(Some(Err(e))) => text(e.as_str())
+            .size(size::SMALL)
+            .color(color::URGENT)
+            .into(),
+        None => Space::new().into(),
+    };
     column![
-        column![
-            field_label("Agent name"),
-            input(Some(NAME_ID), "e.g. Atlas", &f.name, Msg::Name),
+        head,
+        facts,
+        row![
+            ghost(
+                "Test connection",
+                (!testing).then_some(Message::Connect(Msg::Test))
+            ),
+            result,
         ]
-        .spacing(space::XS),
-        column![
-            field_label("Webhook URL"),
-            input(Some(URL_ID), "https://…", &f.url, Msg::Url),
-        ]
-        .spacing(space::XS),
-        auth,
-        secret,
-        status(f),
-        actions,
+        .spacing(space::MD)
+        .align_y(Alignment::Center),
+        // Re-pair / rotate the secret: a new link any time.
+        super::pair::view(pair, false),
     ]
-    .spacing(space::LG)
+    .spacing(space::MD)
     .into()
 }
 
-/// The onboarding sheet (first start without an agent).
-pub fn sheet<'a>(f: &'a Form, pair: &'a super::pair::Pair) -> Element<'a, Message> {
+/// The onboarding sheet (first start without an agent): the link only.
+pub fn sheet<'a>(pair: &'a super::pair::Pair) -> Element<'a, Message> {
     use crate::theme::{layout, overlay, radius};
-    let lead = if f.manual {
-        "Enter your agent's webhook and secret."
+    let connected = matches!(pair.state, super::pair::State::Connected { .. });
+    let close = if connected {
+        primary("Done", Some(Message::Connect(Msg::Close)))
     } else {
-        "Copy the link and paste it to your agent (Grok Bot, Claude, …). It sets \
-         itself up. Nothing happens outside Nod until you approve it."
-    };
-    let main: Element<'a, Message> = if f.manual {
-        column![
-            form(f),
-            super::widgets::link(
-                "Use a connection link instead",
-                Message::Connect(Msg::Manual(false))
-            ),
-        ]
-        .spacing(space::LG)
-        .into()
-    } else {
-        let connected = matches!(pair.state, super::pair::State::Connected { .. });
-        let close = if connected {
-            primary("Done", Some(Message::Connect(Msg::Cancel)))
-        } else {
-            ghost("Later", Some(Message::Connect(Msg::Cancel)))
-        };
-        column![
-            super::pair::view(pair, true),
-            row![
-                super::widgets::link(
-                    "Enter details manually",
-                    Message::Connect(Msg::Manual(true))
-                ),
-                Space::new().width(Length::Fill),
-                close,
-            ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(space::XL)
-        .into()
+        ghost("Later", Some(Message::Connect(Msg::Close)))
     };
     let body = column![
         column![
             text("Connect your agent")
                 .size(size::PAGE)
                 .font(theme::SANS_BOLD),
-            muted(lead).size(size::BODY),
+            muted(
+                "Copy the link and paste it to your agent (Grok Bot, Claude, …). It sets \
+                 itself up. Nothing happens outside Nod until you approve it."
+            )
+            .size(size::BODY),
         ]
         .spacing(space::XS),
-        main,
+        super::pair::view(pair, true),
+        row![Space::new().width(Length::Fill), close],
     ]
     .spacing(space::XL);
     container(
@@ -636,100 +284,68 @@ pub fn sheet<'a>(f: &'a Form, pair: &'a super::pair::Pair) -> Element<'a, Messag
 mod tests {
     use super::*;
 
-    fn filled(header: bool) -> Form {
-        let mut f = Form::new(true, None);
-        f.update(Msg::Name("Atlas".into()));
-        f.update(Msg::Url("https://agent.example.invalid/nod".into()));
-        f.update(Msg::Header(header));
-        f
+    fn at(min: i64) -> (DateTime<Utc>, DateTime<Local>) {
+        let now = DateTime::from_timestamp(1_765_000_000, 0).unwrap();
+        (
+            now - chrono::Duration::minutes(min),
+            now.with_timezone(&Local),
+        )
     }
 
     #[test]
-    fn nothing_is_saved_until_the_form_is_complete() {
-        let mut f = Form::new(true, None);
-        assert_eq!(f.update(Msg::Done), None);
-        assert_eq!(f.error.as_deref(), Some("Give your agent a name."));
-        f.update(Msg::Name("Atlas".into()));
-        f.update(Msg::Url("http://agent.example.invalid/nod".into()));
-        assert_eq!(f.update(Msg::Test), None);
-        assert!(f.error.as_deref().unwrap().starts_with("The webhook URL"));
-        f.update(Msg::Url("http://127.0.0.1:8765/nod".into()));
-        // No secret yet.
-        assert_eq!(f.update(Msg::Done), None);
-        assert!(f.error.as_deref().unwrap().starts_with("Paste the secret"));
-    }
-
-    #[test]
-    fn generate_saves_once_and_shows_the_secret_until_close() {
-        let mut f = filled(false);
-        let Some(Effect::Save(r, After::Stay)) = f.update(Msg::Generate) else {
-            panic!("no save")
+    fn delivery_lines_say_ok_or_why_it_failed() {
+        let (t, now) = at(3);
+        let ok = Delivery {
+            ok: true,
+            at: t,
+            error: None,
         };
-        assert_eq!(r.secret, None);
-        assert_eq!(r.header, None);
-        // Busy: a second press does nothing.
-        assert_eq!(f.update(Msg::Generate), None);
-        let g = Hidden::new("demo-generated-value");
-        f.update(Msg::Saved(Ok(Some(g.clone())), After::Stay));
-        assert!(f.saved);
-        assert_eq!(f.update(Msg::CopySecret), Some(Effect::Copy(g)));
-        // Saved: Test pings without saving again, Done just closes.
-        assert_eq!(f.update(Msg::Test), Some(Effect::Ping));
-        f.update(Msg::Tested(Ok(Ping {
+        assert!(delivery_line(&ok, now).starts_with("Last delivery: ok "));
+        let bad = Delivery {
+            ok: false,
+            at: t,
+            error: Some("HTTP 502".into()),
+        };
+        let l = delivery_line(&bad, now);
+        assert!(
+            l.starts_with("Last delivery failed ") && l.ends_with(": HTTP 502"),
+            "{l}"
+        );
+    }
+
+    #[test]
+    fn the_queue_line_shows_only_what_is_waiting() {
+        let mut s = Status::default();
+        assert_eq!(queue_line(&s), None);
+        s.pending = 2;
+        assert_eq!(queue_line(&s).as_deref(), Some("2 pending"));
+        s.retrying = 1;
+        assert_eq!(queue_line(&s).as_deref(), Some("2 pending · 1 retrying"));
+    }
+
+    #[test]
+    fn a_link_is_never_printed() {
+        assert_eq!(
+            format!("{:?}", Hidden::new("https://x.invalid/#nod-pair=NODP")),
+            "Hidden(…)"
+        );
+    }
+
+    #[test]
+    fn ping_lines() {
+        let p = Ping {
             ok: true,
             http: Some(200),
-            latency_ms: 140,
+            latency_ms: 142,
             error: None,
-        })));
-        assert_eq!(f.update(Msg::Done), Some(Effect::Close));
-        // Never printed.
-        assert!(!format!("{f:?}").contains("demo-generated-value"));
-    }
-
-    #[test]
-    fn header_mode_saves_the_pasted_value_then_tests() {
-        let mut f = filled(true);
-        f.update(Msg::HeaderName("X-Agent-Key".into()));
-        f.update(Msg::Secret(Hidden::new("  test-value  ")));
-        assert_eq!(f.update(Msg::Generate), None);
-        let Some(Effect::Save(r, After::Test)) = f.update(Msg::Test) else {
-            panic!("no save")
         };
-        assert_eq!(r.header.as_deref(), Some("X-Agent-Key"));
-        assert_eq!(r.secret.as_ref().map(Hidden::expose), Some("test-value"));
-        assert_eq!(
-            f.update(Msg::Saved(Ok(None), After::Test)),
-            Some(Effect::Ping)
-        );
-        assert!(f.secret.is_empty());
-        f.update(Msg::Tested(Ok(Ping {
+        assert_eq!(p.line(), "Connected · HTTP 200 · 142 ms");
+        let p = Ping {
             ok: false,
-            http: Some(401),
-            latency_ms: 80,
-            error: None,
-        })));
-        assert_eq!(
-            f.test.as_ref().unwrap().as_ref().unwrap().line(),
-            "Your agent answered HTTP 401"
-        );
-        // An edit means unsaved again.
-        f.update(Msg::Url("https://agent.example.invalid/nod2".into()));
-        assert!(!f.saved && f.test.is_none());
-    }
-
-    #[test]
-    fn a_failed_save_shows_why_and_stays_open() {
-        let mut f = filled(false);
-        f.update(Msg::Secret(Hidden::new("pasted")));
-        assert!(matches!(
-            f.update(Msg::Done),
-            Some(Effect::Save(_, After::Close))
-        ));
-        assert_eq!(
-            f.update(Msg::Saved(Err("Keychain is locked".into()), After::Close)),
-            None
-        );
-        assert_eq!(f.error.as_deref(), Some("Keychain is locked"));
-        assert!(!f.saved);
+            http: None,
+            latency_ms: 0,
+            error: Some("timed out".into()),
+        };
+        assert_eq!(p.line(), "No answer: timed out");
     }
 }
