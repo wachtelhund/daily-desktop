@@ -531,6 +531,22 @@ use `{"source_id","id"}` refs to items they pushed:
    "state":"active","priority":2,"updated_at":"2026-12-08T14:00:00Z"}]}
 ```
 
+#### 3.5.1 The user's own matters (Nod >= 0.10.0)
+
+The user can create matters in Nod themselves ("New matter", ⌘N). Their ids start with
+`user-` (for example `user-6b7c8d9e-…`). They are not the agent's:
+
+- A `mode:"replace"` push never deletes them, and `deleted` ids starting with `user-` are ignored.
+- Pushed items whose `id` starts with `user-` are ignored with a warning in the receipt. Use your
+  own ids (`m-<slug>`).
+- Nod sends nothing about them on its own (step ticks and Complete stay local). Only when the
+  user presses **Hand to agent** does Nod send an ordinary `act` request (section 4) with
+  `item:{"type":"matter","id":"user-…"}`. Its `prompt` carries the title, notes, due date,
+  rarity and steps, since you never saw this matter. Treat it as the user handing the work over:
+  answer like any `act`, and if you keep tracking it, push it back as a matter with **your own**
+  id. The user's copy stays until they delete or complete it.
+- Nod has no command that lists matters, so personal matters reach you only through Hand to agent.
+
 ### 3.6 Agent results: `nod ingest agent`
 
 See [section 5](#5-results).

@@ -45,6 +45,7 @@ mod quest_draw;
 mod quest_frame;
 mod quest_tex;
 mod quest_window;
+mod quick_add;
 mod rich;
 mod settings;
 mod shell;
@@ -53,6 +54,8 @@ mod shift;
 mod snap;
 #[cfg(test)]
 mod snap_find;
+#[cfg(test)]
+mod snap_quick;
 #[cfg(test)]
 mod snap_theme;
 #[cfg(test)]
@@ -223,6 +226,8 @@ enum Modal {
     Tray,
     /// "Connect your agent" (onboarding without an agent).
     Connect,
+    /// "New matter" / "New quest", or editing a personal matter (v0.10.0).
+    QuickAdd(Box<quick_add::Sheet>),
     /// The snooze menu for a matter (by id).
     Snooze(String),
 }
@@ -391,6 +396,8 @@ pub struct App {
     palette_sel: usize,
 
     ai_seq: u64,
+    /// Personal matters (v0.10.0): Undo after delete, an unsaved new draft.
+    quick: quick_add::State,
 }
 
 /// Optimistic read state wins over refreshes for this long.
@@ -499,6 +506,18 @@ pub enum Message {
     AiCopy,
     AiCopyAction(usize),
     AiShow(usize),
+
+    /// ⌘N, "+ New", palette: the new matter sheet (v0.10.0).
+    NewMatter,
+    /// The new matter sheet's fields and buttons.
+    QuickAdd(quick_add::Msg),
+    /// Edit personal matter (index).
+    EditMatter(u32),
+    /// Delete personal matter (index); Undo brings it back.
+    DeleteMatter(u32),
+    UndoDelete,
+    /// Send personal matter (index) to the agent as an `act`.
+    HandToAgent(u32),
 }
 
 pub fn run() -> iced::Result {
@@ -635,6 +654,7 @@ impl App {
             results: Vec::new(),
             palette_sel: 0,
             ai_seq: 0,
+            quick: quick_add::State::default(),
         };
         app.refresh_find();
         app
@@ -695,6 +715,10 @@ impl App {
         if (si as usize) >= m.next_steps.len() {
             return Task::none();
         }
+        if m.is_personal() {
+            self.personal_tick(mi, si);
+            return Task::none();
+        }
         let done = !ongoing::step_done(self, m, si as usize);
         let key = (m.id.clone(), m.next_steps[si as usize].id.clone());
         self.step_overrides.insert(key.clone(), done);
@@ -736,6 +760,10 @@ impl App {
             return;
         };
         if m.state == daily_core::matters::MatterState::Done {
+            return;
+        }
+        if m.is_personal() {
+            self.personal_complete(mi);
             return;
         }
         let shown = if self.agent_live {
@@ -2230,6 +2258,11 @@ impl App {
     fn close_modal(&mut self) {
         self.fixes.compose = None;
         self.chat = None;
+        if matches!(self.modal, Some(Modal::QuickAdd(_)))
+            && let Some(Modal::QuickAdd(s)) = self.modal.take()
+        {
+            self.stash_quick_add(s);
+        }
         // Side panels slide out; the palette and help just go.
         if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
             && self.drawn
@@ -2274,6 +2307,7 @@ impl App {
                 }
                 Task::none()
             }
+            Target::NewMatter => self.open_quick_add(None),
             Target::Snooze(i) => self.on_snooze(snooze::Msg::Menu(i)),
             Target::ShowSnoozed => self.show_snoozed(),
         }
@@ -2420,6 +2454,8 @@ impl App {
                 Task::none()
             }
             A::Palette => self.open_palette(),
+            A::NewMatter if matches!(self.modal, Some(Modal::QuickAdd(_))) => Task::none(),
+            A::NewMatter => self.open_quick_add(None),
             A::Help => {
                 self.modal = Some(Modal::Help);
                 Task::none()
@@ -2472,6 +2508,7 @@ impl App {
             A::Snooze => self.snooze_key(),
             A::ShowSnoozed => self.shift_z(),
             A::CommandEnter => match &self.modal {
+                Some(Modal::QuickAdd(_)) => self.update(Message::QuickAdd(quick_add::Msg::Save)),
                 Some(Modal::Ai(_)) if self.chat.is_some() => {
                     self.update(Message::Chat(chat::Msg::Send))
                 }
@@ -2651,6 +2688,7 @@ impl App {
                 self.tray.prune(Instant::now());
                 self.now = Local::now();
                 self.notice = None;
+                self.quick.undo = None;
                 self.rebuild();
             }
             Message::Key(p) => return self.on_key(p),
@@ -2706,6 +2744,8 @@ impl App {
             Message::SetLook(k) => {
                 self.look = k;
                 theme::set_kind(k);
+                // The palette names "New matter" / "New quest" by look.
+                self.rebuild();
                 if crate::appearance::save(k).is_err() {
                     self.notice = Some("Couldn't save the appearance; it applies until you quit.");
                 }
@@ -2777,6 +2817,12 @@ impl App {
                 self.sync_tray_cards();
             }
             Message::PaletteOpen => return self.open_palette(),
+            Message::NewMatter => return self.open_quick_add(None),
+            Message::QuickAdd(m) => return self.quick_add_msg(m),
+            Message::EditMatter(mi) => return self.open_quick_add(Some(mi)),
+            Message::DeleteMatter(mi) => self.delete_personal(mi),
+            Message::UndoDelete => self.undo_delete(),
+            Message::HandToAgent(mi) => return self.hand_to_agent(mi),
             Message::PaletteQuery(q) => {
                 self.results = self.derived.search(&q);
                 self.query = q;
@@ -3179,6 +3225,15 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         ),
         Modal::Help => (palette::help(), false),
         Modal::Connect => (connect::sheet(&app.pair), false),
+        Modal::QuickAdd(s) => (
+            anim::scale_in(
+                quick_add::view(app, s),
+                motion::Tween::new(app.modal_since, motion::dur::PANEL, motion::ease::out_cubic)
+                    .at(app.clock.now),
+                theme::color::BG_RAISED.get(),
+            ),
+            false,
+        ),
         Modal::Snooze(id) => (snooze::menu(app, id), false),
         Modal::Ai(s) => (
             anim::slide_from(
@@ -3208,7 +3263,7 @@ fn view_inner(app: &App) -> Element<'_, Message> {
         Modal::Ai(_) | Modal::Tray => container(opaque(sheet))
             .align_right(Length::Fill)
             .padding(space::MD),
-        Modal::Help | Modal::Connect | Modal::Snooze(_) => {
+        Modal::Help | Modal::Connect | Modal::Snooze(_) | Modal::QuickAdd(_) => {
             container(opaque(sheet)).center(Length::Fill)
         }
     };

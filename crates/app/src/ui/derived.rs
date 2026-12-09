@@ -87,6 +87,8 @@ pub enum Target {
     ReduceMotion,
     /// A matter (index into `snap.matters`): opens it on Ongoing.
     Matter(u32),
+    /// The new personal matter sheet (v0.10.0).
+    NewMatter,
     /// "Snooze <matter>": its snooze menu (v0.10.0).
     Snooze(u32),
     /// "Show snoozed": Ongoing with the Snoozed section open.
@@ -208,6 +210,13 @@ impl Derived {
             "Sync now".to_owned(),
             "sync every source and ask your agent for fresh matters".to_owned(),
             "r",
+        ));
+        palette.push(Entry::new(
+            Target::NewMatter,
+            Group::Actions,
+            super::quick_add::new_label().to_owned(),
+            "your own, kept on this Mac".to_owned(),
+            "⌘N",
         ));
         palette.push(Entry::new(
             Target::Ai,
@@ -347,6 +356,7 @@ mod tests {
                 | Target::Help
                 | Target::Ai
                 | Target::ReduceMotion
+                | Target::NewMatter
                 | Target::Snooze(_)
                 | Target::ShowSnoozed
         )));

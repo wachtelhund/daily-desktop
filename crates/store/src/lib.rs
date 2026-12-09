@@ -690,6 +690,23 @@ impl Store {
         Ok(())
     }
 
+    /// [`Store::replace`] that keeps every row whose id starts with `keep_prefix` (the user's
+    /// own matters survive an agent's `mode:"replace"` push, v0.10.0).
+    pub fn replace_keeping<T: Item>(&mut self, items: &[T], keep_prefix: &str) -> Result<()> {
+        let tx = self.conn.transaction().map_err(st)?;
+        tx.prepare_cached("DELETE FROM items WHERE kind = ?1 AND substr(id, 1, length(?2)) != ?2")
+            .map_err(st)?
+            .execute(params![T::COLLECTION.as_str(), keep_prefix])
+            .map_err(st)?;
+        Self::write_rows(&tx, items)?;
+        tx.commit().map_err(st)?;
+        self.notify(Change::Items {
+            collection: T::COLLECTION,
+            count: items.len(),
+        });
+        Ok(())
+    }
+
     /// Delete rows by id in one transaction.
     pub fn delete(&mut self, c: Collection, ids: &[&str]) -> Result<usize> {
         let tx = self.conn.transaction().map_err(st)?;
@@ -1780,5 +1797,49 @@ mod tests {
         assert_eq!(s.kv_keys_with_prefix("p.a%").unwrap(), ["p.a%"]);
         assert_eq!(s.delete_kv_prefix("p.").unwrap(), 3);
         assert_eq!(s.kv_keys_with_prefix("p").unwrap(), ["p/", "pa"]);
+    }
+
+    #[test]
+    fn personal_matters_round_trip_and_survive_replace() {
+        use daily_core::matters::Matter;
+        use daily_core::personal::{Draft, PERSONAL_PREFIX};
+        let mut s = Store::open_in_memory().unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let now = Utc::now();
+        let draft = |t: &str, steps: &str| Draft {
+            title: t.into(),
+            steps: steps.into(),
+            ..Draft::default()
+        };
+        let agent = |id: &str| {
+            let mut m = draft("Agent matter", "")
+                .build(id, None, today, now)
+                .unwrap();
+            m.id = id.into();
+            m
+        };
+        // Create.
+        let mine = draft("Book the dentist", "Call\nPick a time")
+            .build("user-1", None, today, now)
+            .unwrap();
+        s.upsert_shared(std::slice::from_ref(&mine)).unwrap();
+        s.upsert(&[agent("m-1"), agent("m-2")]).unwrap();
+        assert_eq!(s.matters().unwrap().len(), 3);
+        // Edit.
+        let mut e = Draft::of(&mine);
+        e.title = "Book the dentist (Tue)".into();
+        let edited = e.build("ignored", Some(&mine), today, now).unwrap();
+        s.upsert_shared(std::slice::from_ref(&edited)).unwrap();
+        let got: Vec<Matter> = s.get_many(&["user-1"]).unwrap();
+        assert_eq!(got[0].title, "Book the dentist (Tue)");
+        assert_eq!(got[0].next_steps.len(), 2);
+        // An agent replace drops its own old matters, never the user's.
+        s.replace_keeping(&[agent("m-3")], PERSONAL_PREFIX).unwrap();
+        let mut ids = s.ids(Collection::Matters).unwrap();
+        ids.sort();
+        assert_eq!(ids, ["m-3", "user-1"]);
+        // Delete.
+        assert_eq!(s.delete(Collection::Matters, &["user-1"]).unwrap(), 1);
+        assert_eq!(s.ids(Collection::Matters).unwrap(), ["m-3"]);
     }
 }

@@ -178,6 +178,11 @@ impl Rarity {
 pub const DONE_VISIBLE_HOURS: i64 = 24;
 
 impl Matter {
+    /// Made by the user in the app (v0.10.0), not pushed by the agent: see [`crate::personal`].
+    pub fn is_personal(&self) -> bool {
+        crate::personal::is_personal_id(&self.id)
+    }
+
     /// Progress as a fraction 0.0 ..= 1.0 (for a progress bar).
     pub fn progress(&self) -> Option<f32> {
         self.progress_permille

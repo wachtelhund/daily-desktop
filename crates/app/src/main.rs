@@ -15,6 +15,7 @@ mod link;
 mod memory;
 mod motion;
 mod notify;
+mod personal;
 mod preferences;
 mod providers;
 mod runtime;
