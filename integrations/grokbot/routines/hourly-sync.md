@@ -7,6 +7,13 @@ proactive proposals.
 
 Nod marks a source stale after 6 hours without a push, so never skip more than a few runs.
 
+## 0. Declare sources (Nod >= 0.6.0)
+
+Push the list of sources you deliver with `nod ingest sources <file> --json`,
+`mode:"replace"`: one entry per connector (`id`, `label`, `kind`, `icon`, `status`,
+`item_count`, `synced_at`, and `error` when a connector fails). Do this at the end of the run
+too, with the final counts and statuses. A source you stop delivering disappears from Nod.
+
 ## 1. Mail
 
 - Fetch the inbox of the last 7 days (about 50 threads): ids, thread ids, sender, recipients,
@@ -31,12 +38,16 @@ Nod marks a source stale after 6 hours without a push, so never skip more than a
 - Push the whole window: `mode:"replace"` with `window:{"from","to"}`. This also removes
   events deleted inside the window.
 
-## 3. Projects (optional)
+## 3. Other sources (optional)
 
-If the user has a project tool connected: list active projects and sites, with phase,
-status, owner, due date, the next pending step, and the tool's https link. Push with
-`nod ingest arc <file> --json`, `mode:"replace"`. The links must start with the base URL the
-user configured in Nod. Use the project tool **read-only**.
+For every other connected tool (ticket system, code host, project tool, documents, chat), push
+the items that matter for the user's matters as generic evidence: `nod ingest items <file>
+--json` with the declared `source_id`, each item with `id`, `title`, optional `subtitle`,
+`url` (https), `timestamp`, a few `fields` (state, owner, due) and a short plain-text `body`.
+Use `mode:"replace"` for the full current set of that source. Use every tool **read-only**.
+
+(Nod < 0.6.0 has no `items` feed; there, a project tool can use the older `arc` feed with the
+base URL the user configured in Nod.)
 
 ## 4. Matters (the important part)
 

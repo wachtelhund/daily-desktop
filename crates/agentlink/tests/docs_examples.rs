@@ -3,9 +3,10 @@
 //!
 //! Each ```json block must be directly preceded by a marker line `<!-- check: <what> -->`:
 //! `mail`, `calendar`, `projects`, `matters`, `memory`, `agent` (results), `request` (a webhook
-//! body), or `pending-request` / `pending-agent` for shapes of a Nod version that has not
-//! shipped yet. Pending examples must be valid JSON, and today's parser must still reject them.
-//! When the code lands, that check fails: switch the marker to `request` / `agent`.
+//! body), or `pending-request` / `pending-agent` / `pending-matters` for shapes of a Nod version
+//! that has not shipped yet. Pending examples must be valid JSON, and today's parser must still
+//! reject them. When the code lands, that check fails: switch the marker to `request` / `agent`
+//! / `matters`. `pending-json` is for feeds with no parser yet (only checked as JSON).
 
 use daily_agentlink::ingest;
 use daily_agentlink::webhook::{RequestBody, hmac_sha256};
@@ -121,6 +122,15 @@ fn check(ex: &Example) -> Result<(), String> {
         "pending-request" => match request(&v) {
             Ok(()) => Err("this Nod now accepts it: change the marker to `request`".into()),
             Err(_) => Ok(()),
+        },
+        // A feed whose parser does not exist yet (sources, items): valid JSON only. Switch the
+        // marker to the feed's own check once the parser lands.
+        "pending-json" => Ok(()),
+        "pending-matters" => match ingest::parse_matters(&v) {
+            Ok(b) if b.warnings.is_empty() => {
+                Err("this Nod now accepts it: change the marker to `matters`".into())
+            }
+            _ => Ok(()),
         },
         "pending-agent" => match agent(&v) {
             Ok(()) => Err("this Nod now accepts it: change the marker to `agent`".into()),
