@@ -20,8 +20,6 @@ use std::time::{Duration, Instant};
 pub const POLL: Duration = Duration::from_secs(2);
 
 /// What the pairing store says about the active link.
-// Built by the stub only in tests until dd-update's pairing store lands.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Waiting,
@@ -162,14 +160,35 @@ pub mod backend {
     use crate::ui::connect::Hidden;
     use chrono::{DateTime, Utc};
 
+    /// A new one-time link (the previous one stops working at once).
     #[cfg(not(test))]
     pub fn start() -> Result<(Hidden, DateTime<Utc>), String> {
-        Err("Connection links need the new pairing backend (not in this build yet).".into())
+        let now = Utc::now().timestamp();
+        let s =
+            daily_connection::pair::start(&crate::agent::dir(), now).map_err(|e| e.to_string())?;
+        let until = DateTime::from_timestamp(s.expires_at, 0).ok_or("bad expiry time")?;
+        Ok((Hidden::new(s.link), until))
     }
 
     #[cfg(not(test))]
     pub fn status() -> Result<Status, String> {
-        Ok(Status::Expired)
+        use daily_connection::pair::Status as S;
+        let now = Utc::now().timestamp();
+        Ok(
+            match daily_connection::pair::status(&crate::agent::dir(), now)
+                .map_err(|e| e.to_string())?
+            {
+                S::Waiting { .. } => Status::Waiting,
+                S::Connected {
+                    agent_name, host, ..
+                } => Status::Connected {
+                    name: agent_name,
+                    host: (!host.is_empty()).then_some(host),
+                },
+                // Expired, burned by wrong codes, or cleared: copy a new one.
+                S::Expired { .. } | S::None => Status::Expired,
+            },
+        )
     }
 
     // Tests and snapshots never touch ~/.nod.
