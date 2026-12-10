@@ -9,6 +9,7 @@ use super::widgets::{faint, label, mono};
 use super::{App, Message};
 use crate::theme::{self, color, layout, size, space};
 use crate::ui::widgets::text;
+use daily_updater::UpdateState;
 use iced::widget::{Column, Space, column, container, row};
 use iced::{Alignment, Element, Length};
 
@@ -193,10 +194,134 @@ fn agent(app: &App) -> Element<'_, Message> {
     card("AGENT", body)
 }
 
+/// The updater is busy with something a new check would not help.
+pub fn update_busy(s: &UpdateState) -> bool {
+    matches!(
+        s,
+        UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+    )
+}
+
+/// The quiet status after the version (`None`: nothing to say yet).
+pub fn update_line(s: &UpdateState) -> Option<String> {
+    Some(match s {
+        UpdateState::Idle => return None,
+        UpdateState::Checking => "Checking…".into(),
+        UpdateState::UpToDate { .. } => "Up to date".into(),
+        UpdateState::Available { version } | UpdateState::Downloading { version } => {
+            format!("Update available · {version}")
+        }
+        UpdateState::Ready { version } => format!("Update {version} ready"),
+        UpdateState::Installing { .. } => "Restarting…".into(),
+        UpdateState::RolledBack { to, .. } => format!("Rolled back to {to}"),
+        UpdateState::Failed { .. } => "Could not check".into(),
+    })
+}
+
+/// The version, how updates stand and one understated "Check for updates"
+/// (v0.10.6). The sidebar pill stays the place to restart.
+fn updates(app: &App) -> Element<'_, Message> {
+    let busy = update_busy(&app.update);
+    let mut r = row![mono(super::shell::footer_label()).size(size::SMALL)]
+        .spacing(space::MD)
+        .align_y(Alignment::Center);
+    if let Some(l) = update_line(&app.update) {
+        r = r.push(faint(l).size(size::SMALL));
+    }
+    r = r.push(Space::new().width(Length::Fill)).push(
+        iced::widget::button(
+            text(if busy {
+                "Checking…"
+            } else {
+                "Check for updates"
+            })
+            .size(size::SMALL)
+            .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([space::SM, space::MD])
+        .style(theme::button_ghost)
+        .on_press_maybe((!busy).then_some(Message::CheckUpdates)),
+    );
+    card("APP", r)
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     match app.settings_tab {
-        Tab::General => column![agent(app), sources(app)].spacing(space::LG).into(),
+        Tab::General => column![agent(app), sources(app), updates(app)]
+            .spacing(space::LG)
+            .into(),
         Tab::Behavior => super::behavior::view(app),
         Tab::Appearance => super::appearance::view(app),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Handles, Page, snap, view as app_view};
+    use super::*;
+    use daily_agentlink::UpdateAction;
+    use std::sync::mpsc::{Receiver, channel};
+
+    fn app() -> (App, Receiver<UpdateAction>) {
+        let (sync, _) = channel();
+        let (update, rx) = channel();
+        let a = App::new(
+            daily_core::fixtures::snapshot(),
+            None,
+            Handles { sync, update },
+        );
+        (a, rx)
+    }
+
+    /// (c) Cold start: the app asks for nothing itself; the update thread
+    /// checks once after the first frame (see the updater's
+    /// `launch_checks_once_even_within_the_interval`), so a launch never
+    /// checks twice.
+    #[test]
+    fn first_frame_sends_no_second_update_check() {
+        let (mut a, rx) = app();
+        let _ = a.update(Message::Drawn);
+        let _ = a.update(Message::Drawn);
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// (d) Settings → General: "Check for updates" asks for a check and
+    /// shows how it went, from the update thread's states.
+    #[test]
+    fn check_for_updates_asks_and_shows_the_state() {
+        let (mut a, rx) = app();
+        a.page = Page::Settings;
+        a.settings_tab = Tab::General;
+        let on = |a: &App, label: &str| {
+            iced_test::Simulator::with_size(snap::settings(), snap::SIZE, app_view(a))
+                .find(label)
+                .is_ok()
+        };
+        assert!(on(&a, "Check for updates"));
+        let _ = a.update(Message::CheckUpdates);
+        assert!(matches!(rx.try_recv(), Ok(UpdateAction::Check)));
+        assert_eq!(a.update, UpdateState::Checking);
+        assert!(on(&a, "Checking…"));
+        // A second click while checking does nothing.
+        let _ = a.update(Message::CheckUpdates);
+        assert!(rx.try_recv().is_err());
+        let _ = a.update(Message::Bus(crate::runtime::Bus::Update(
+            UpdateState::UpToDate {
+                checked: "2026-12-10T09:00:00Z".into(),
+            },
+        )));
+        assert!(on(&a, "Up to date"));
+        let _ = a.update(Message::Bus(crate::runtime::Bus::Update(
+            UpdateState::Available {
+                version: "0.10.7".parse().unwrap(),
+            },
+        )));
+        assert!(on(&a, "Update available · 0.10.7"));
+        // No update thread (checks off): says so instead of spinning.
+        let (mut b, rx) = app();
+        drop(rx);
+        let _ = b.update(Message::CheckUpdates);
+        assert!(matches!(b.update, UpdateState::Failed { .. }));
+        assert_eq!(update_line(&b.update).as_deref(), Some("Could not check"));
     }
 }

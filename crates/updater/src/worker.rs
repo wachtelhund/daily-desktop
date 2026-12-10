@@ -2,8 +2,9 @@
 //! one-shot operations the `daily update …` CLI uses when no app is running.
 //!
 //! Check pacing (persisted in `update-state.json`, so restarts do not hammer):
-//! - automatic checks run at most every [`CHECK_INTERVAL`] (+ jitter); a launch
-//!   within that window skips its check;
+//! - automatic checks run at most every [`CHECK_INTERVAL`] (+ jitter); each
+//!   launch checks once (after the first frame), also within that window,
+//!   unless a server `Retry-After` is in force (v0.10.6);
 //! - transient failures (403/429/5xx/network) back off exponentially from
 //!   [`CHECK_INTERVAL`] up to [`MAX_BACKOFF`], with jitter, never below the
 //!   server's `Retry-After`; they are never shown to the user as a failure;
@@ -293,8 +294,11 @@ impl Updater {
             emit(s);
         };
         let mut staged: Option<Staged> = None;
-        // A launch within the check interval skips its check.
-        let mut next = (self.secs_until_due() == 0).then_some((Action::Check, false));
+        // Every launch checks once (v0.10.6), also within the check
+        // interval, so a freshly published release shows at once. Like a
+        // manual check it still waits out a server `Retry-After` (and stays
+        // quiet when offline).
+        let mut next = Some((Action::Check, true));
         loop {
             match next.take() {
                 Some((Action::Check, manual)) => {
@@ -611,10 +615,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// v0.10.6: a launch checks once even right after a successful check
+    /// (a release published since shows at once); automatic checks still
+    /// keep the interval.
     #[test]
-    fn recent_success_skips_launch_check_but_not_manual() {
+    fn launch_checks_once_even_within_the_interval() {
         let base = tmpdir("recent");
         let mut u = updater(&base, "0.0.1");
+        u.cfg.managed = false;
         make_release(&base.join("releases"), "0.0.2");
         assert!(u.check(false).unwrap().is_some());
         assert!(u.secs_until_due() >= CHECK_INTERVAL.as_secs());
@@ -625,9 +633,15 @@ mod tests {
         let (tx, rx) = channel();
         drop(tx);
         u.run(&rx, &|s| seen.lock().unwrap().push(s), &|| false, &|| {});
-        assert!(
-            seen.into_inner().unwrap().is_empty(),
-            "launch check must be skipped"
+        assert_eq!(
+            seen.into_inner().unwrap(),
+            vec![
+                UpdateState::Checking,
+                UpdateState::Available {
+                    version: v("0.0.2")
+                }
+            ],
+            "exactly one launch check"
         );
         let _ = std::fs::remove_dir_all(base);
     }
