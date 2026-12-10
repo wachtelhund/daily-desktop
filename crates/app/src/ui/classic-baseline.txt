@@ -48,6 +48,7 @@ ongoing-step-struck-long ff76a526b78ebab5
 ongoing-rarity b400ad942dcd5233
 ongoing-rarity-working 04d54f2d5a342b73
 matter-detail-rarity b966c3bcbcbfb830
+ongoing-card-done-markdown 77cae9fac125ce63
 fix-actions-settled e79f382cbf169449
 topbar-sync-now 6dc86613328f4e01
 topbar-sync-running 71c8c031aa99e2cd
@@ -82,9 +83,9 @@ act-primary-detail 2df758cbc8db6d77
 act-quick-mail a736452b05778aa7
 act-quick-github 4ccf91ab448cc49c
 act-quick-suggested aefe5443f7fa6eea
-act-turns 1ba71bd8a0cd3e20
+act-turns 6204191e353699bb
 act-long-title e794c6b98401dd99
 act-composer-typed ac4cb7e49fc8f914
-act-quick-sent 2af223649c43fc37
+act-quick-sent 6d0da58522254156
 undo-resolved 320d27aa0fac7cce
 undo-snoozed 39c881a04e0dd414
