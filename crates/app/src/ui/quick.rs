@@ -25,16 +25,72 @@ pub enum Family {
 
 /// The family of `m`: its first source that says something (Arc / doc /
 /// other sources do not decide while a mail or PR follows).
+///
+/// A source is code only when its own fields prove a real code-host pull
+/// request or issue ([`is_code_ref`]); tags, titles and labels never decide.
 pub fn family(m: &Matter) -> Family {
     for s in &m.sources {
+        if is_code_ref(s) {
+            return Family::Code;
+        }
         match s.kind {
             S::Mail | S::Thread | S::Discord => return Family::Conversation,
-            S::Pr | S::Issue => return Family::Code,
             S::Event => return Family::Other,
-            S::Arc | S::Doc | S::Other => {}
+            // A `pr` / `issue` ref with no code-host evidence (an agent's
+            // "issue" meaning a problem, a ticket id) says nothing.
+            S::Pr | S::Issue | S::Arc | S::Doc | S::Other => {}
         }
     }
     Family::Other
+}
+
+/// Code-host source ids that hold pull requests and issues.
+const CODE_SOURCES: [&str; 1] = ["github"];
+
+/// `s` is a real pull request or issue: a new-style ref into the GitHub source
+/// (`source_id`), or a `pr` / `issue` ref whose reference is `owner/repo#N` or
+/// whose link is a code-host PR / issue page (`…/pull/N`, `…/issues/N`,
+/// `…/merge_requests/N`). Exact field checks only, never text matching.
+pub fn is_code_ref(s: &daily_core::matters::MatterSource) -> bool {
+    if let Some(id) = s.source_id.as_deref() {
+        return CODE_SOURCES.contains(&id);
+    }
+    matches!(s.kind, S::Pr | S::Issue)
+        && (is_repo_number(&s.reference) || s.url.as_deref().is_some_and(is_code_url))
+}
+
+/// `owner/repo#123`.
+fn is_repo_number(r: &str) -> bool {
+    let Some((repo, n)) = r.trim().rsplit_once('#') else {
+        return false;
+    };
+    let name = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+        && repo
+            .split_once('/')
+            .is_some_and(|(o, r)| name(o) && name(r))
+}
+
+/// `https://host/owner/repo/(pull|pulls|issues|merge_requests)/123[...]`.
+fn is_code_url(u: &str) -> bool {
+    let Some(rest) = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    let seg: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    seg.windows(2).skip(3).any(|w| {
+        matches!(w[0], "pull" | "pulls" | "issues" | "merge_requests")
+            && !w[1].is_empty()
+            && w[1].chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 /// The default one-tap actions of a family: (label, what the agent should do).
@@ -296,11 +352,16 @@ mod tests {
             "priority": 1, "updated_at": "2026-12-10T08:00:00Z"
         }))
         .unwrap();
+        // A `pr` / `issue` here is a real one (`owner/repo#N`).
         m.sources = kinds
             .iter()
             .map(|&kind| MatterSource {
                 kind,
-                reference: "r".into(),
+                reference: if matches!(kind, S::Pr | S::Issue) {
+                    "example/app#12".into()
+                } else {
+                    "r".into()
+                },
                 label: "l".into(),
                 url: None,
                 source_id: None,
@@ -349,6 +410,141 @@ mod tests {
                     .iter()
                     .all(|(l, p)| !l.is_empty() && p.len() > 20)
             );
+        }
+    }
+
+    fn src(kind: S, reference: &str, url: Option<&str>, source_id: Option<&str>) -> MatterSource {
+        MatterSource {
+            kind,
+            reference: reference.into(),
+            label: "l".into(),
+            url: url.map(Into::into),
+            source_id: source_id.map(Into::into),
+        }
+    }
+
+    fn with(sources: Vec<MatterSource>, tags: &[&str]) -> Matter {
+        let mut m = matter(&[]);
+        m.sources = sources;
+        m.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        m
+    }
+
+    /// v0.10.4 regression: the PR / issue set only for real code-host PRs and
+    /// issues, decided by the source fields, never by tags or text.
+    #[test]
+    fn code_actions_only_for_real_prs_and_issues() {
+        // An email matter tagged like a project, with a loose "issue" ref.
+        let mail = with(
+            vec![
+                src(S::Issue, "#bess", None, None),
+                src(S::Mail, "msg-1", None, None),
+            ],
+            &["#bess", "#resilion"],
+        );
+        assert_eq!(family(&mail), Family::Conversation);
+        assert_eq!(labels(&mail)[0], "Draft a reply");
+        // A project: arc + doc + an "issue" that is a ticket name, PR-ish tags.
+        let project = with(
+            vec![
+                src(
+                    S::Arc,
+                    "site:s-7",
+                    Some("https://projects.example.invalid/sites/s-7"),
+                    None,
+                ),
+                src(S::Issue, "grid connection delay", None, None),
+                src(
+                    S::Pr,
+                    "PR-review",
+                    Some("https://docs.example.invalid/pr/review"),
+                    None,
+                ),
+                src(S::Doc, "plan", None, None),
+            ],
+            &["pr", "github", "issue"],
+        );
+        assert_eq!(family(&project), Family::Other);
+        // A declared non-code source whose ids look like PRs.
+        let tickets = with(vec![src(S::Other, "PR-123", None, Some("tickets"))], &[]);
+        assert_eq!(family(&tickets), Family::Other);
+        // A calendar matter.
+        let cal = with(vec![src(S::Event, "ev-1", None, None)], &["bess"]);
+        assert_eq!(family(&cal), Family::Other);
+        assert_eq!(labels(&cal)[0], "Dig up context");
+        // A real PR (legacy ref), a real issue (by its link), a new-style
+        // GitHub ref, and a merge request link.
+        let pr = with(vec![src(S::Pr, "example/app#412", None, None)], &["bess"]);
+        assert_eq!(family(&pr), Family::Code);
+        assert_eq!(labels(&pr)[0], "Summarize & review");
+        let issue = with(
+            vec![src(
+                S::Issue,
+                "meter export",
+                Some("https://code.example.com/example/app/issues/398"),
+                None,
+            )],
+            &[],
+        );
+        assert_eq!(family(&issue), Family::Code);
+        let new_style = with(
+            vec![src(S::Other, "example/app#7", None, Some("github"))],
+            &[],
+        );
+        assert_eq!(family(&new_style), Family::Code);
+        let mr = with(
+            vec![src(
+                S::Pr,
+                "mr",
+                Some("https://git.example.com/group/repo/-/merge_requests/5?tab=diff"),
+                None,
+            )],
+            &[],
+        );
+        assert_eq!(family(&mr), Family::Code);
+        // Order still decides: a mail first wins over a real PR after it.
+        let mail_then_pr = with(
+            vec![
+                src(S::Mail, "msg-1", None, None),
+                src(S::Pr, "example/app#412", None, None),
+            ],
+            &[],
+        );
+        assert_eq!(family(&mail_then_pr), Family::Conversation);
+    }
+
+    #[test]
+    fn code_ref_shapes() {
+        for r in ["example/app#1", "ex-org/app.rs#4096", "a_b/c#0"] {
+            assert!(is_repo_number(r), "{r}");
+        }
+        for r in [
+            "#12",
+            "app#12",
+            "example/app#",
+            "example/app#12a",
+            "a/b/c#1",
+            "/x#1",
+            "#bess",
+        ] {
+            assert!(!is_repo_number(r), "{r}");
+        }
+        for u in [
+            "https://code.example.com/example/app/pull/412",
+            "https://code.example.com/example/app/pulls/412/files",
+            "https://code.example.com/example/app/issues/9#issuecomment-1",
+        ] {
+            assert!(is_code_url(u), "{u}");
+        }
+        for u in [
+            "https://code.example.com/pull/412",
+            "https://code.example.com/example/app/pull/",
+            "https://code.example.com/example/app/pull/new",
+            "https://example.com/blog/issues/the-pull-request",
+            "ftp://code.example.com/example/app/pull/1",
+            "",
+        ] {
+            assert!(!is_code_url(u), "{u}");
         }
     }
 
