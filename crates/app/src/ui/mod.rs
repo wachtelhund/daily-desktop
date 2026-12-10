@@ -160,6 +160,8 @@ const CASCADE_MAX: usize = 8;
 
 /// How often the clock ticks (now line, relative times, day change).
 const CLOCK_TICK: Duration = Duration::from_secs(60);
+/// How often running frames re-check that the window is still on screen.
+const VISIBILITY_PROBE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -279,6 +281,9 @@ pub struct App {
     drawn: bool,
     /// Frame clock for motion (advances only while something animates).
     clock: motion::Clock,
+    /// When the window's visibility was last asked (at most every
+    /// [`VISIBILITY_PROBE`] while frames run).
+    visibility_probed: Instant,
     /// When the current page was entered by navigation (view transition).
     page_since: Instant,
     /// Origin of the card entrance cascade (boot and page changes).
@@ -581,6 +586,7 @@ impl App {
             update: UpdateState::Idle,
             load_error,
             drawn: false,
+            visibility_probed: Instant::now(),
             clock: motion::Clock::new(boot_t),
             page_since: boot_t - Duration::from_secs(60),
             cards_since: boot_t,
@@ -687,6 +693,15 @@ impl App {
             || self.fixes.animating()
             || self.tray.animating(Instant::now())
             || matches!(self.modal, Some(Modal::Tray));
+    }
+
+    /// Ask AppKit whether the window is on screen; unknown keeps the last
+    /// answer.
+    fn probe_visibility(&mut self, t: Instant) {
+        self.visibility_probed = t;
+        if let Some(v) = visibility() {
+            self.clock.visible = v;
+        }
     }
 
     /// Tick/untick a next step: local at once (kept across pushes), and the
@@ -2671,6 +2686,11 @@ impl App {
             }
             Message::Frame(t) => {
                 self.clock.tick(t);
+                // Frames run: check now and then that the window is still on
+                // screen (minimized / hidden / covered stops ambient motion).
+                if t.saturating_duration_since(self.visibility_probed) >= VISIBILITY_PROBE {
+                    self.probe_visibility(t);
+                }
                 if self.anim_bench.is_some() {
                     return bench::anim_frame(self, t);
                 }
@@ -2678,13 +2698,24 @@ impl App {
                     return task;
                 }
             }
+            // Focus only decides banners. Motion and live updates keep
+            // running while the window is visible but unfocused (v0.10.4).
             Message::Focus(f) => {
-                self.clock.focused = f;
                 crate::notify::set_app_active(f);
+                if f {
+                    self.clock.visible = true;
+                } else {
+                    self.probe_visibility(Instant::now());
+                }
             }
             Message::Notify(ev) => return self.on_notify(ev),
             Message::SyncNow => return self.sync_now(),
             Message::Second => {
+                // Paused off screen: resume once the window shows again
+                // (uncovered without being focused).
+                if !self.clock.visible {
+                    self.probe_visibility(Instant::now());
+                }
                 if let Some(c) = &mut self.chat
                     && c.memory.refresh(&c.matter_id)
                 {
@@ -3010,13 +3041,10 @@ fn subscription(app: &App) -> Subscription<Message> {
     // The "Sync now" countdown redraws once a second, only while it counts.
     // Also while a matter chat is open: it re-reads memory when the store
     // revision moves (agent results, `nod ingest memory`).
-    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready)
-        || app.chat.is_some()
-        || app.pair.waiting()
-    {
+    if wants_second(app) {
         base.push(Subscription::run(second_stream));
     }
-    if app.drawn && app.clock.animating() {
+    if wants_frames(app) {
         Subscription::batch(
             base.into_iter()
                 .chain([iced::window::frames().map(Message::Frame)]),
@@ -3030,6 +3058,21 @@ fn subscription(app: &App) -> Subscription<Message> {
                 .chain([iced::window::frames().map(|_| Message::Drawn)]),
         )
     }
+}
+
+/// The once-a-second stream: the "Sync now" countdown, an open matter chat,
+/// pairing, and (v0.10.4) a window paused off screen waiting to show again.
+fn wants_second(app: &App) -> bool {
+    !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready)
+        || app.chat.is_some()
+        || app.pair.waiting()
+        || (!app.clock.visible && app.clock.continuous)
+}
+
+/// Window frames: only while something animates and the window is on
+/// screen. Focus plays no part (v0.10.4).
+fn wants_frames(app: &App) -> bool {
+    app.drawn && app.clock.animating()
 }
 
 fn on_event(e: iced::Event, status: iced::event::Status, _: iced::window::Id) -> Option<Message> {
@@ -3591,6 +3634,81 @@ mod tests {
         a.note_cards(Instant::now() - Duration::from_secs(10));
         a.page = Page::Ongoing;
         a
+    }
+
+    /// v0.10.4: an app with the agent "working" sweep running (continuous
+    /// motion), drawn, and the visibility probe answering `vis`.
+    fn working_app(vis: Option<bool>) -> App {
+        VISIBLE.with(|c| c.set(vis));
+        let mut a = home(1);
+        a.drawn = true;
+        let _ = super::update(&mut a, Message::DoIt(0, None));
+        a.close_modal();
+        a.after_update(a.page, false);
+        assert!(a.clock.continuous, "a pending Do it sweeps");
+        a
+    }
+
+    /// Frames run (Reduce motion, a process-wide flag other tests flip, stops
+    /// ambient motion on purpose).
+    fn frames(a: &App) -> bool {
+        wants_frames(a) || motion::reduced()
+    }
+
+    #[test]
+    fn unfocused_but_visible_keeps_animating() {
+        let mut a = working_app(Some(true));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(a.clock.visible);
+        assert!(frames(&a), "unfocused + visible: frames keep coming");
+        // Frames keep advancing the clock (and re-probe: still visible).
+        let t = a.clock.now + Duration::from_secs(1);
+        let _ = super::update(&mut a, Message::Frame(t));
+        assert_eq!(a.clock.now, t);
+        assert!(a.clock.visible && frames(&a));
+        // Live data still lands while unfocused: the minute tick rebuilds.
+        let _ = super::update(&mut a, Message::Tick);
+        assert!(frames(&a));
+        VISIBLE.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn minimized_or_covered_pauses_and_resumes_when_shown() {
+        // Minimized (or ⌘H, or fully covered) when focus goes.
+        let mut a = working_app(Some(false));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(!a.clock.visible);
+        assert!(!wants_frames(&a), "off screen: no frames");
+        assert!(wants_second(&a), "a slow check waits for it to show");
+        // Uncovered without being focused: the next second resumes motion.
+        VISIBLE.with(|c| c.set(Some(true)));
+        let _ = super::update(&mut a, Message::Second);
+        assert!(a.clock.visible && frames(&a));
+        // Covered while frames run: the frame probe pauses it.
+        VISIBLE.with(|c| c.set(Some(false)));
+        let t = Instant::now() + VISIBILITY_PROBE;
+        let _ = super::update(&mut a, Message::Frame(t));
+        assert!(!wants_frames(&a));
+        // Focus brings it back at once.
+        let _ = super::update(&mut a, Message::Focus(true));
+        assert!(a.clock.visible && frames(&a));
+        VISIBLE.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn idle_and_unfocused_is_no_redraw_loop() {
+        VISIBLE.with(|c| c.set(Some(false)));
+        let mut a = home(1);
+        a.drawn = true;
+        a.clock.tick(Instant::now() + Duration::from_secs(5));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(!a.clock.continuous);
+        assert!(!wants_frames(&a), "nothing animates: no frames");
+        assert!(!wants_second(&a), "and no visibility polling");
+        // Unknown visibility keeps the last answer.
+        VISIBLE.with(|c| c.set(None));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(!a.clock.visible);
     }
 
     /// v0.10.4: a matter with one proposed action carrying a draft (subject + body).
@@ -4870,5 +4988,24 @@ mod tests {
         })));
         assert!(!a.first_run.is_first_run());
         assert!(a.snap.setup_complete);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: what the visibility probe answers (`None` = unknown).
+    static VISIBLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the window is on screen (AppKit's occlusion state), `None` when
+/// unknown.
+fn visibility() -> Option<bool> {
+    #[cfg(test)]
+    {
+        VISIBLE.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        daily_notify::app_visible()
     }
 }
