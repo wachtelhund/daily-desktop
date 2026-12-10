@@ -173,3 +173,18 @@ impl Backend for System {
         self.banners && !self.denied.load(Ordering::Relaxed)
     }
 }
+
+/// Whether any of the app's windows is on screen (not hidden with ⌘H,
+/// minimized, or fully covered by other windows). `None` off the main
+/// thread. Focus does not matter: a visible window behind another app counts.
+pub fn app_visible() -> Option<bool> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    if app.isHidden() {
+        return Some(false);
+    }
+    Some(
+        app.occlusionState()
+            .contains(objc2_app_kit::NSApplicationOcclusionState::Visible),
+    )
+}

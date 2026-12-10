@@ -59,6 +59,20 @@ impl Backend for Quiet {
 #[cfg(target_os = "macos")]
 pub use macos::System;
 
+/// Whether the app's window is on screen at all (hidden, minimized or fully
+/// covered = `false`; unfocused but visible = `true`). `None` when unknown
+/// (off the main thread, other platforms). Used to pause ambient motion.
+pub fn app_visible() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::app_visible()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 /// The backend for this process: [`Quiet`] when `quiet` (tests, snapshot or
 /// fixture mode) or `DAILY_NO_NOTIFY=1`, else the system one.
 pub fn backend(quiet: bool) -> Box<dyn Backend> {
