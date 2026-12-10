@@ -76,8 +76,6 @@ pub enum Action {
     Activate,
     /// Delete / Backspace on a sheet's focused row (Activity: dismiss it).
     Delete,
-    /// ⌘N: a new personal matter (v0.10.0).
-    NewMatter,
     /// `z`: snooze the open matter (v0.10.0).
     Snooze,
     /// `⇧Z`: show the snoozed matters.
@@ -102,11 +100,6 @@ impl Shortcuts {
         if p.command && !p.other_modifier && p.key == K::Char('k') {
             self.prefix_at = None;
             return Some(Action::Palette);
-        }
-        // ⌘N: also while typing and over a sheet.
-        if p.command && !p.other_modifier && p.key == K::Char('n') {
-            self.prefix_at = None;
-            return Some(Action::NewMatter);
         }
         if p.command && p.key == K::Enter {
             return Some(Action::CommandEnter);
@@ -193,7 +186,6 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         "General",
         &[
             ("⌘K /", "Open the command palette"),
-            ("⌘N", "New matter of your own"),
             ("r", "Refresh sources"),
             ("?", "Show keyboard shortcuts"),
             ("Esc", "Close"),
@@ -265,21 +257,6 @@ mod tests {
         };
         assert_eq!(s.handle(p, t, false), Some(Action::Palette));
         assert_eq!(s.handle(p, t, true), Some(Action::Palette));
-    }
-
-    #[test]
-    fn command_n_works_everywhere() {
-        let t = Instant::now();
-        let mut s = Shortcuts::default();
-        let p = Press {
-            command: true,
-            captured: true,
-            ..Press::plain(K::Char('n'))
-        };
-        assert_eq!(s.handle(p, t, false), Some(Action::NewMatter));
-        assert_eq!(s.handle(p, t, true), Some(Action::NewMatter));
-        // A plain "n" is nothing.
-        assert_eq!(s.handle(Press::plain(K::Char('n')), t, false), None);
     }
 
     #[test]

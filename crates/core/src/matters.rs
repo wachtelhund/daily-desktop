@@ -177,12 +177,17 @@ impl Rarity {
 /// Done matters stay this long after their last update.
 pub const DONE_VISIBLE_HOURS: i64 = 24;
 
-impl Matter {
-    /// Made by the user in the app (v0.10.0), not pushed by the agent: see [`crate::personal`].
-    pub fn is_personal(&self) -> bool {
-        crate::personal::is_personal_id(&self.id)
-    }
+/// Id prefix of the hand-made matters Nod 0.10.0 kept. Matters are agent-driven only since
+/// 0.10.1: stored rows with it are dropped when the store opens, and pushed matters with it
+/// are ignored with a warning, so the prefix stays reserved.
+pub const RETIRED_ID_PREFIX: &str = "user-";
 
+/// Whether `id` is reserved by [`RETIRED_ID_PREFIX`].
+pub fn is_retired_id(id: &str) -> bool {
+    id.starts_with(RETIRED_ID_PREFIX)
+}
+
+impl Matter {
     /// Progress as a fraction 0.0 ..= 1.0 (for a progress bar).
     pub fn progress(&self) -> Option<f32> {
         self.progress_permille
