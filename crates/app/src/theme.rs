@@ -21,6 +21,7 @@
 use iced::widget::{button, container};
 use iced::{Background, Border, Color, Font, Shadow, Theme, font};
 
+pub mod chat_style;
 pub mod quest_style;
 
 // ---------------------------------------------------------------------------

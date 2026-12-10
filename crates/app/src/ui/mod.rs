@@ -3636,6 +3636,40 @@ mod tests {
         assert!(!on_home(&a, "Open"));
     }
 
+    /// v0.10.4: the one-tap set follows the matter's source fields, never its
+    /// tags: a tagged email matter (with a loose "issue" ref) sends "Draft a
+    /// reply", a real PR sends "Summarize & review".
+    #[test]
+    fn one_tap_category_comes_from_the_sources() {
+        use daily_core::matters::{MatterSource, MatterSourceType as S};
+        let src = |kind, r: &str, url: Option<&str>| MatterSource {
+            kind,
+            reference: r.into(),
+            label: "l".into(),
+            url: url.map(Into::into),
+            source_id: None,
+        };
+        let sent = |a: &App| match a.agent_out.last() {
+            Some(fix::Outgoing::Act { prompt, .. }) => prompt.clone(),
+            other => panic!("not an act: {other:?}"),
+        };
+        let mut a = home(2);
+        a.snap.matters[0].tags = vec!["#bess".into(), "#resilion".into()];
+        a.snap.matters[0].sources = vec![src(S::Issue, "#bess", None), src(S::Mail, "msg-1", None)];
+        a.snap.matters[1].sources = vec![src(
+            S::Pr,
+            "Release",
+            Some("https://code.example.com/example/app/pull/412"),
+        )];
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let _ = a.update(Message::Quick(0));
+        assert!(sent(&a).starts_with("Draft a reply for this matter: Matter 0."));
+        a.close_modal();
+        let _ = a.update(Message::ActFor(FixSubject::Matter(1)));
+        let _ = a.update(Message::Quick(0));
+        assert!(sent(&a).starts_with("Summarize & review for this matter: Matter 1."));
+    }
+
     /// v0.10.2: a one-tap action in Act sends exactly what typing its text
     /// and pressing Send would (same Act request, same target), the matter
     /// shows it working at once, and nothing else goes out while it is in

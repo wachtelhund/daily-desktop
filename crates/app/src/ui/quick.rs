@@ -284,6 +284,15 @@ pub fn screens() -> Vec<(&'static str, &'static str, super::App)> {
         a.modal_since = a.clock.boot;
         a
     };
+    // A request sent in a screen: started a fixed 12 s before the snap clock
+    // (not the real `Instant::now()`), so "working… 12s" and its time never
+    // drift with how long the screens take to build.
+    let pin = |a: &mut super::App| {
+        let at = a.clock.now - std::time::Duration::from_secs(12);
+        for f in &mut a.fixes.list {
+            f.since = at;
+        }
+    };
     vec![
         (
             "act-primary-card",
@@ -330,11 +339,74 @@ pub fn screens() -> Vec<(&'static str, &'static str, super::App)> {
             }),
         ),
         (
+            "act-turns",
+            "v0.10.4: Act drawer with several turns: each on its own surface, three zones",
+            {
+                let mut a = chat(demo::snapshot(), Some(Family::Conversation), &|_| {});
+                // Sent first: sending reloads the stored thread.
+                let _ = a.update(Message::Quick(1));
+                pin(&mut a);
+                use super::chat::{Role, Turn};
+                let at = |m: i64| {
+                    (demo::now() - chrono::Duration::minutes(m)).with_timezone(&chrono::Utc)
+                };
+                let turn = |role, text: &str, m, rid: &str| Turn {
+                    format: Default::default(),
+                    role,
+                    text: text.into(),
+                    ts: at(m),
+                    request_id: rid.into(),
+                };
+                if let Some(c) = a.chat.as_mut() {
+                    c.history = vec![
+                        turn(
+                            Role::User,
+                            "Where do we stand with the grid operator?",
+                            52,
+                            "t1",
+                        ),
+                        turn(
+                            Role::Agent,
+                            "The application is complete on their side. They are waiting for \
+                             the revised single-line diagram before they schedule the survey.",
+                            51,
+                            "t1",
+                        ),
+                        turn(Role::User, "Who has the latest diagram?", 40, "t2"),
+                        turn(
+                            Role::Agent,
+                            "Lena Ortiz sent **revision C** on Monday. It already includes the \
+                             second transformer bay.",
+                            39,
+                            "t2",
+                        ),
+                        turn(
+                            Role::User,
+                            "Good. Send it over and ask for a survey date.",
+                            12,
+                            "t3",
+                        ),
+                    ];
+                }
+                a
+            },
+        ),
+        (
+            "act-long-title",
+            "v0.10.4: a very long matter title: the composer placeholder stays on one line",
+            chat(demo::snapshot(), Some(Family::Conversation), &|m| {
+                m.title = "Harbor Street bus depot: grid connection, transformer survey, \
+                           revised single-line diagram and the second charging bay extension"
+                    .into();
+            }),
+        ),
+        (
             "act-quick-sent",
             "v0.10.2: a one-tap action sent: the turn shows, the buttons wait",
             {
                 let mut a = chat(demo::snapshot(), Some(Family::Conversation), &|_| {});
                 let _ = a.update(Message::Quick(0));
+                pin(&mut a);
                 a
             },
         ),

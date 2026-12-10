@@ -10,7 +10,7 @@
 use super::fix::{self, Fixes, Kind, State};
 use super::widgets::{faint, keys, muted};
 use super::{App, Message};
-use crate::theme::{color, radius, size, space};
+use crate::theme::{chat_style, color, radius, size, space};
 use crate::ui::widgets::text;
 use chrono::{DateTime, Local};
 use iced::widget::{Column, Space, button, column, container, row, scrollable, text_editor};
@@ -107,21 +107,15 @@ fn entries<'a>(fixes: &'a Fixes, c: &'a Chat) -> Vec<Entry<'a>> {
 // --- Style ------------------------------------------------------------------------------
 // Calm: neutral surfaces, no shadow, no glow, nothing moves on hover.
 
-fn user_bubble(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(color::SURFACE_HOVER.get())),
-        border: iced::Border {
-            radius: radius::MD.into(),
-            ..Default::default()
-        },
-        text_color: Some(color::TEXT.get()),
-        ..Default::default()
-    }
-}
-
 fn composer_box(_: &Theme) -> container::Style {
+    // The field sits on the dock: Classic a step darker, Quest the light card.
+    let fill = if crate::theme::quest() {
+        color::SURFACE.get()
+    } else {
+        color::BG.get()
+    };
     container::Style {
-        background: Some(Background::Color(color::SURFACE.get())),
+        background: Some(Background::Color(fill)),
         border: iced::Border {
             color: color::BORDER.get(),
             width: 1.0,
@@ -163,32 +157,80 @@ fn meta<'a>(who: String, when: String) -> Element<'a, Message> {
     .into()
 }
 
+/// One of your turns: a tinted surface to the right, at most 5/6 wide.
 fn user<'a>(t: String, when: String) -> Element<'a, Message> {
-    column![
-        container(meta("You".into(), when)).align_right(Length::Fill),
-        row![
-            Space::new().width(Length::FillPortion(1)),
-            container(
-                container(
-                    text(t)
-                        .size(size::BODY)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                )
-                .padding([space::SM, space::MD])
-                .style(user_bubble)
-            )
-            .align_right(Length::FillPortion(5)),
-        ],
+    let bubble = container(
+        column![
+            meta("You".into(), when),
+            text(t)
+                .size(size::BODY)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(space::XXS),
+    )
+    .padding([space::SM, space::MD])
+    .style(|_: &Theme| chat_style::user_turn());
+    row![
+        Space::new().width(Length::FillPortion(1)),
+        container(bubble).align_right(Length::FillPortion(5)),
     ]
-    .spacing(space::XS)
     .into()
 }
 
+/// One of the agent's turns: a raised surface across the width.
 fn agent<'a>(name: &str, when: String, body: Element<'a, Message>) -> Element<'a, Message> {
-    column![meta(name.to_owned(), when), body]
-        .spacing(space::XS)
+    container(
+        column![meta(name.to_owned(), when), body]
+            .spacing(space::XS)
+            .width(Length::Fill),
+    )
+    .padding([space::SM, space::MD])
+    .width(Length::Fill)
+    .style(|_: &Theme| chat_style::agent_turn())
+    .into()
+}
+
+/// The header zone, capped at [`chat_style::HEAD_MAX_H`]: it scrolls on its
+/// own past that, so the conversation and the dock keep their room.
+fn header_zone(head: Element<'_, Message>) -> Element<'_, Message> {
+    container(
+        scrollable(container(head).padding(iced::Padding {
+            right: space::MD,
+            ..Default::default()
+        }))
+        .style(crate::theme::scrollbar)
+        .width(Length::Fill),
+    )
+    .max_height(chat_style::HEAD_MAX_H)
+    .into()
+}
+
+/// The hairline between the drawer's zones.
+fn rule<'a>() -> Element<'a, Message> {
+    container(Space::new())
         .width(Length::Fill)
+        .height(crate::theme::stroke::HAIRLINE)
+        .style(|_: &Theme| chat_style::rule())
         .into()
+}
+
+/// The composer's placeholder on one line: "What should I do about <title>?",
+/// cut with "…" to the box's width so it never wraps or clips.
+pub fn composer_placeholder(title: &str) -> String {
+    let p = super::summary::placeholder(title);
+    super::textfit::fit(
+        &p,
+        chat_style::composer_text_w(),
+        size::BODY.get(),
+        super::textfit::SANS_EM,
+    )
+    .into_owned()
+}
+
+/// The editor's least height: one body line (iced's 1.3 line height) and its
+/// padding, so the first line and the placeholder are never cut.
+fn composer_min_h() -> f32 {
+    (size::BODY.get() * 1.3 + 2.0 * space::SM).ceil()
 }
 
 /// An agent message in its format (per result / turn; markdown by default).
@@ -284,10 +326,19 @@ pub fn thread_empty(app: &App, c: &Chat) -> bool {
 
 fn composer(c: &Chat) -> Element<'_, Message> {
     let ready = !c.content.text().trim().is_empty();
+    // Empty: the placeholder alone, on one line (iced draws it with the
+    // editor's wrapping and never grows for it). Typed text wraps and the box
+    // grows up to its max height, then scrolls.
+    let wrap = if c.content.is_empty() {
+        text::Wrapping::None
+    } else {
+        text::Wrapping::WordOrGlyph
+    };
     let editor = text_editor(&c.content)
         .font(crate::theme::SANS.get())
         .id(INPUT_ID)
-        .placeholder(super::summary::placeholder(&c.title))
+        .placeholder(composer_placeholder(&c.title))
+        .wrapping(wrap)
         .on_action(|a| Message::Chat(Msg::Edit(a)))
         .key_binding(|kp| {
             let enter = matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter));
@@ -298,7 +349,7 @@ fn composer(c: &Chat) -> Element<'_, Message> {
             }
         })
         .size(size::BODY)
-        .min_height(space::XXL)
+        .min_height(composer_min_h())
         .max_height(160.0)
         .padding([space::SM, space::MD])
         .style(input);
@@ -317,9 +368,15 @@ fn composer(c: &Chat) -> Element<'_, Message> {
     };
     column![
         container(
+            // One line (or the placeholder): Send beside it; more lines:
+            // Send stays at the bottom, by the cursor.
             row![editor, send]
                 .spacing(space::SM)
-                .align_y(Alignment::End)
+                .align_y(if c.content.line_count() <= 1 {
+                    Alignment::Center
+                } else {
+                    Alignment::End
+                })
         )
         .padding(space::XS)
         .style(composer_box),
@@ -485,33 +542,64 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         }
         None => Space::new().into(),
     };
+    // The bottom action dock: one-tap actions and the composer, on its own
+    // surface under a hairline.
+    let dock_body = Column::new()
+        .push(quick(app, c).unwrap_or_else(|| Space::new().into()))
+        .push(composer(c))
+        .spacing(space::MD);
     if crate::theme::quest() {
         // The same panel as a quest window: the title on the plate, with
-        // Accept and the close X; the conversation on the parchment.
+        // Accept and the close X; the conversation on the parchment, the
+        // dock a warm inset below it.
         let banner = super::quest_window::banner(name, Some(Message::CloseModal));
         let foot = super::quest_window::footer(vec![do_it(app, c)], Vec::new());
         let rest = column![
-            super::quest_window::title_block(&c.title, Some(format!("Conversation with {name}"))),
-            summary,
-            super::memory::view(app, &c.memory),
+            header_zone(
+                column![
+                    super::quest_window::title_block(
+                        &c.title,
+                        Some(format!("Conversation with {name}"))
+                    ),
+                    summary,
+                    super::memory::view(app, &c.memory),
+                ]
+                .spacing(space::LG)
+                .into()
+            ),
+            rule(),
             container(body).height(Length::Fill),
+            container(dock_body)
+                .padding(space::MD)
+                .width(Length::Fill)
+                .style(|_: &Theme| chat_style::dock()),
         ]
-        .push(quick(app, c).unwrap_or_else(|| Space::new().into()))
-        .push(composer(c))
         .spacing(space::LG)
         .height(Length::Fill);
         return super::quest_window::window(banner, rest, Some(foot), true);
     }
     column![
-        head,
-        summary,
-        super::memory::view(app, &c.memory),
-        container(body).height(Length::Fill),
+        container(header_zone(
+            column![head, summary, super::memory::view(app, &c.memory)]
+                .spacing(space::LG)
+                .into()
+        ))
+        .padding(iced::Padding {
+            top: space::XL,
+            right: space::XL,
+            bottom: space::LG,
+            left: space::XL,
+        }),
+        rule(),
+        container(body)
+            .padding([space::LG, space::XL])
+            .height(Length::Fill),
+        rule(),
+        container(dock_body)
+            .padding([space::LG, space::XL])
+            .width(Length::Fill)
+            .style(|_: &Theme| chat_style::dock()),
     ]
-    .push(quick(app, c).unwrap_or_else(|| Space::new().into()))
-    .push(composer(c))
-    .spacing(space::LG)
-    .padding(space::XL)
     .height(Length::Fill)
     .into()
 }
@@ -537,6 +625,29 @@ mod tests {
             since: Instant::now(),
             state: State::Pending,
         }
+    }
+
+    /// v0.10.4: the composer's placeholder is one line that fits the box, in
+    /// both looks, and the box always has room for a whole line.
+    #[test]
+    fn composer_placeholder_fits_one_line() {
+        let long = "Harbor Street bus depot: grid connection, transformer survey, revised \
+                    single-line diagram and the second charging bay extension";
+        for k in [crate::theme::Kind::Classic, crate::theme::Kind::Quest] {
+            crate::theme::set_kind(k);
+            let p = composer_placeholder(long);
+            assert!(p.starts_with("What should I do about Harbor"), "{p}");
+            assert!(p.ends_with('…'), "{p}");
+            let w = p.chars().count() as f32 * size::BODY.get() * super::super::textfit::SANS_EM;
+            assert!(w <= chat_style::composer_text_w() + size::BODY.get(), "{p}");
+            assert!(!p.contains('\n'));
+            assert_eq!(
+                composer_placeholder("Short"),
+                "What should I do about Short?"
+            );
+            assert!(composer_min_h() >= size::BODY.get() * 1.3 + 2.0 * space::SM);
+        }
+        crate::theme::set_kind(crate::theme::Kind::Classic);
     }
 
     #[test]
