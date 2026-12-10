@@ -401,6 +401,22 @@ pub fn screens() -> Vec<(&'static str, &'static str, super::App)> {
             }),
         ),
         (
+            "act-composer-typed",
+            "v0.10.4: a long message typed: the composer grew to six lines and scrolls",
+            {
+                let mut a = chat(demo::snapshot(), Some(Family::Conversation), &|_| {});
+                super::snap_ui3::type_into(
+                    &mut a,
+                    "Please send Lena the revised diagram today.\nAsk her for two survey slots \
+                     next week, mornings if possible, and mention the second bay.\nCopy the \
+                     grid operator on the reply so they see the date.\nIf she has not answered \
+                     by Thursday, remind her once.\nKeep it short and friendly.\nThen note \
+                     the date in the matter.\nAnd book the room.",
+                );
+                a
+            },
+        ),
+        (
             "act-quick-sent",
             "v0.10.2: a one-tap action sent: the turn shows, the buttons wait",
             {

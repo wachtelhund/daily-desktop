@@ -215,6 +215,26 @@ pub enum FixSubject {
     Matter(u32),
 }
 
+/// Whether closing `m` plays the slide-out: side panels (Act / AI,
+/// Activity) once the window has drawn, unless Reduce motion is on (then
+/// they just close). The palette, help and menus always just go.
+fn slides_out(m: &Modal, drawn: bool, reduced: bool) -> bool {
+    matches!(m, Modal::Ai(_) | Modal::Tray) && drawn && !reduced
+}
+
+/// A side panel that just closed (v0.10.4): what it showed, kept until its
+/// slide-out ends so it never slides away empty. Cleared once the slide is
+/// done, or at once when another modal opens (reopening mid-close).
+#[derive(Debug)]
+struct Closing {
+    modal: Modal,
+    since: Instant,
+    /// The Act chat it showed (the panel's conversation, composer, dock).
+    chat: Option<chat::Chat>,
+    /// The Act box it showed.
+    compose: Option<fix::Compose>,
+}
+
 #[derive(Debug)]
 enum Modal {
     Palette,
@@ -287,8 +307,9 @@ pub struct App {
     handles: Handles,
     shortcuts: keys::Shortcuts,
     modal: Option<Modal>,
-    /// A side panel (AI, Activity) that just closed, drawn sliding out.
-    closing: Option<(Modal, Instant)>,
+    /// A side panel (AI, Activity) that just closed, drawn sliding out with
+    /// the content it had (v0.10.4).
+    closing: Option<Closing>,
     /// One-line feedback in the rail ("Kopierat", "Synkar …").
     notice: Option<&'static str>,
 
@@ -650,7 +671,7 @@ impl App {
             || self
                 .closing
                 .as_ref()
-                .is_some_and(|(_, t)| self.panel_progress(*t) >= 0.999)
+                .is_some_and(|c| self.panel_progress(c.since) >= 0.999)
         {
             self.closing = None;
         }
@@ -2265,15 +2286,23 @@ impl App {
     }
 
     fn close_modal(&mut self) {
-        self.fixes.compose = None;
-        self.chat = None;
-        // Side panels slide out; the palette and help just go.
-        if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
-            && self.drawn
+        // The open chat and Act box leave the app now (nothing acts on them
+        // any more) but go with the panel, so it slides out showing them.
+        let compose = self.fixes.compose.take();
+        let chat = self.chat.take();
+        // Side panels slide out; the palette and help just go, and so does
+        // everything with Reduce motion on.
+        if let Some(modal) = self.modal.take()
+            && slides_out(&modal, self.drawn, motion::reduced())
         {
-            let t = Instant::now();
-            self.clock.keep_until(t + motion::dur::PANEL);
-            self.closing = Some((m, t));
+            let since = Instant::now();
+            self.clock.keep_until(since + motion::dur::PANEL);
+            self.closing = Some(Closing {
+                modal,
+                since,
+                chat,
+                compose,
+            });
         }
     }
 
@@ -3187,11 +3216,13 @@ fn view_inner(app: &App) -> Element<'_, Message> {
     let base: Element<'_, Message> = base.into();
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
         // A side panel that just closed slides out over the page.
-        if let Some((m, t)) = &app.closing {
-            let p = app.panel_progress(*t);
+        if let Some(c) = &app.closing {
+            let p = app.panel_progress(c.since);
             if p < 0.999 && !first {
-                let sheet = match m {
-                    Modal::Ai(s) => ai_sheet::view(app, s),
+                let sheet = match &c.modal {
+                    Modal::Ai(s) => {
+                        ai_sheet::view_with(app, s, c.chat.as_ref(), c.compose.as_ref())
+                    }
                     _ => tray::panel(app),
                 };
                 let out = anim::slide_from(
@@ -3668,6 +3699,72 @@ mod tests {
         let _ = a.update(Message::ActFor(FixSubject::Matter(1)));
         let _ = a.update(Message::Quick(0));
         assert!(sent(&a).starts_with("Summarize & review for this matter: Matter 1."));
+    }
+
+    /// v0.10.4: a closing Act drawer keeps its content (the chat) through the
+    /// whole slide-out, then lets it go; the live app has no chat meanwhile.
+    #[test]
+    fn closing_drawer_keeps_its_content_until_the_slide_ends() {
+        let mut a = home(2);
+        a.drawn = true;
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        assert!(a.chat.is_some() && a.modal.is_some());
+        let _ = update(&mut a, Message::CloseModal);
+        assert!(a.modal.is_none());
+        assert!(a.chat.is_none(), "nothing acts on a closed chat");
+        let c = a.closing.as_ref().expect("the drawer slides out");
+        assert!(matches!(c.modal, Modal::Ai(_)));
+        assert_eq!(c.chat.as_ref().map(|c| c.matter_id.as_str()), Some("m-0"));
+        let since = c.since;
+        // Halfway through the slide: still there, with its content.
+        let _ = update(&mut a, Message::Frame(since + motion::dur::PANEL / 2));
+        assert!(a.closing.as_ref().is_some_and(|c| c.chat.is_some()));
+        // The slide ends: unmounted.
+        let _ = update(
+            &mut a,
+            Message::Frame(since + motion::dur::PANEL + Duration::from_millis(1)),
+        );
+        assert!(a.closing.is_none());
+        assert!(a.chat.is_none() && a.modal.is_none());
+    }
+
+    /// v0.10.4: reopening mid-close drops the closing snapshot and opens a
+    /// live drawer (no ghost panel, the new chat is the live one).
+    #[test]
+    fn reopening_mid_close_opens_a_live_drawer() {
+        let mut a = home(2);
+        a.drawn = true;
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        let _ = update(&mut a, Message::CloseModal);
+        let since = a.closing.as_ref().map(|c| c.since).expect("closing");
+        let _ = update(&mut a, Message::Frame(since + motion::dur::PANEL / 3));
+        // The same matter again, and then another one.
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        assert!(a.closing.is_none());
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
+        assert_eq!(a.chat.as_ref().map(|c| c.matter_id.as_str()), Some("m-0"));
+        let _ = update(&mut a, Message::CloseModal);
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(1)));
+        assert!(a.closing.is_none());
+        assert_eq!(a.chat.as_ref().map(|c| c.matter_id.as_str()), Some("m-1"));
+        // Closing the reopened drawer slides out with its own chat.
+        let _ = update(&mut a, Message::CloseModal);
+        assert!(a.closing.as_ref().is_some_and(|c| c.chat.is_some()));
+    }
+
+    /// v0.10.4: side panels slide out once drawn, never with Reduce motion
+    /// on (they just close) and never before the first frame; the palette,
+    /// help and menus always just go.
+    #[test]
+    fn which_panels_slide_out() {
+        let ai = Modal::Ai(Box::new(ai_sheet::Sheet::new(&home(1), None)));
+        assert!(slides_out(&ai, true, false));
+        assert!(slides_out(&Modal::Tray, true, false));
+        assert!(!slides_out(&ai, true, true));
+        assert!(!slides_out(&Modal::Tray, true, true));
+        assert!(!slides_out(&ai, false, false));
+        assert!(!slides_out(&Modal::Palette, true, false));
+        assert!(!slides_out(&Modal::Help, true, false));
     }
 
     /// v0.10.2: a one-tap action in Act sends exactly what typing its text

@@ -1645,9 +1645,9 @@ pub fn sends_mail(a: &Action) -> bool {
     a.legacy_sends_mail()
 }
 
-/// The "Act" prompt box: tell the agent what to do with an item.
-pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
-    let c = fixes.compose.as_ref()?;
+/// The "Act" prompt box: tell the agent what to do with an item (the open
+/// panel's `Fixes::compose`, or a closing panel's snapshot of it).
+pub fn compose_box(c: &Compose) -> Element<'_, Message> {
     let ready = !c.content.text().trim().is_empty();
     let send = iced::widget::button(
         row![
@@ -1661,55 +1661,53 @@ pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
     .padding([space::XS + space::XXS, space::LG])
     .style(theme::button_primary)
     .on_press_maybe(ready.then_some(Message::Fix(Msg::ComposeSend)));
-    Some(
-        container(
-            column![
-                row![
-                    text(kind_label(c.target.kind))
+    container(
+        column![
+            row![
+                text(kind_label(c.target.kind))
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::TEXT_MUTED),
+                column![
+                    text("ACT")
                         .size(size::SMALL)
                         .font(theme::SANS_SEMIBOLD)
                         .color(color::TEXT_MUTED),
-                    column![
-                        text("ACT")
-                            .size(size::SMALL)
-                            .font(theme::SANS_SEMIBOLD)
-                            .color(color::TEXT_MUTED),
-                        text(c.title.as_str())
-                            .size(size::BODY)
-                            .font(theme::SANS_SEMIBOLD)
-                            .wrapping(text::Wrapping::WordOrGlyph),
-                    ]
-                    .spacing(space::XXS)
-                    .width(Length::Fill),
+                    text(c.title.as_str())
+                        .size(size::BODY)
+                        .font(theme::SANS_SEMIBOLD)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                 ]
-                .spacing(space::MD)
-                .align_y(Alignment::Center),
-                text_editor(&c.content)
-                    .font(crate::theme::SANS.get())
-                    .id(ACT_INPUT_ID)
-                    .placeholder(super::summary::placeholder(&c.title))
-                    .on_action(|a| Message::Fix(Msg::ComposeAction(a)))
-                    .size(size::BODY)
-                    .height(Length::Fixed(theme::overlay::PROMPT_H))
-                    .padding(space::MD)
-                    .style(theme::editor),
-                row![
-                    muted("The item is attached. You approve every action.")
-                        .size(size::SMALL)
-                        .width(Length::Fill),
-                    super::widgets::ghost("Cancel", Some(Message::Fix(Msg::ComposeCancel))),
-                    send,
-                ]
-                .spacing(space::SM)
-                .align_y(Alignment::Center),
+                .spacing(space::XXS)
+                .width(Length::Fill),
             ]
-            .spacing(space::MD),
-        )
-        .padding(space::LG)
-        .width(Length::Fill)
-        .style(theme::fix_card(color::ACCENT.get(), true))
-        .into(),
+            .spacing(space::MD)
+            .align_y(Alignment::Center),
+            text_editor(&c.content)
+                .font(crate::theme::SANS.get())
+                .id(ACT_INPUT_ID)
+                .placeholder(super::summary::placeholder(&c.title))
+                .on_action(|a| Message::Fix(Msg::ComposeAction(a)))
+                .size(size::BODY)
+                .height(Length::Fixed(theme::overlay::PROMPT_H))
+                .padding(space::MD)
+                .style(theme::editor),
+            row![
+                muted("The item is attached. You approve every action.")
+                    .size(size::SMALL)
+                    .width(Length::Fill),
+                super::widgets::ghost("Cancel", Some(Message::Fix(Msg::ComposeCancel))),
+                send,
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(space::MD),
     )
+    .padding(space::LG)
+    .width(Length::Fill)
+    .style(theme::fix_card(color::ACCENT.get(), true))
+    .into()
 }
 
 /// "Run again" (a new request for the same thing; reopening never sends

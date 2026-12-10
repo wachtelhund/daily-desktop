@@ -214,23 +214,38 @@ fn rule<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// The composer's placeholder on one line: "What should I do about <title>?",
-/// cut with "…" to the box's width so it never wraps or clips.
+/// The composer's placeholder: "What should I do about <title>?", wrapped
+/// in the box and cut with "…" when the title is so long it would need more
+/// lines than the empty box shows ([`chat_style::PLACEHOLDER_LINES`]).
 pub fn composer_placeholder(title: &str) -> String {
     let p = super::summary::placeholder(title);
     super::textfit::fit(
         &p,
-        chat_style::composer_text_w(),
+        chat_style::composer_text_w() * chat_style::PLACEHOLDER_LINES,
         size::BODY.get(),
         super::textfit::SANS_EM,
     )
     .into_owned()
 }
 
-/// The editor's least height: one body line (iced's 1.3 line height) and its
-/// padding, so the first line and the placeholder are never cut.
+/// One body line in the editor (iced's default 1.3 line height).
+fn composer_line() -> f32 {
+    size::BODY.get() * 1.3
+}
+
+/// The editor's padding: generous, the text never touches the edge.
+const COMPOSER_PAD: [f32; 2] = [space::MD, space::LG];
+
+/// The editor's least height: [`chat_style::COMPOSER_MIN_LINES`] lines and
+/// its padding, so the placeholder (wrapped) and the first lines are never cut.
 fn composer_min_h() -> f32 {
-    (size::BODY.get() * 1.3 + 2.0 * space::SM).ceil()
+    (composer_line() * chat_style::COMPOSER_MIN_LINES + 2.0 * COMPOSER_PAD[0]).ceil()
+}
+
+/// The editor's most height: it grows with the text up to
+/// [`chat_style::COMPOSER_MAX_LINES`] lines, then scrolls.
+fn composer_max_h() -> f32 {
+    (composer_line() * chat_style::COMPOSER_MAX_LINES + 2.0 * COMPOSER_PAD[0]).ceil()
 }
 
 /// An agent message in its format (per result / turn; markdown by default).
@@ -326,19 +341,13 @@ pub fn thread_empty(app: &App, c: &Chat) -> bool {
 
 fn composer(c: &Chat) -> Element<'_, Message> {
     let ready = !c.content.text().trim().is_empty();
-    // Empty: the placeholder alone, on one line (iced draws it with the
-    // editor's wrapping and never grows for it). Typed text wraps and the box
-    // grows up to its max height, then scrolls.
-    let wrap = if c.content.is_empty() {
-        text::Wrapping::None
-    } else {
-        text::Wrapping::WordOrGlyph
-    };
+    // At least three lines (the placeholder wraps inside them), growing with
+    // what you type up to six, then it scrolls.
     let editor = text_editor(&c.content)
         .font(crate::theme::SANS.get())
         .id(INPUT_ID)
         .placeholder(composer_placeholder(&c.title))
-        .wrapping(wrap)
+        .wrapping(text::Wrapping::WordOrGlyph)
         .on_action(|a| Message::Chat(Msg::Edit(a)))
         .key_binding(|kp| {
             let enter = matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter));
@@ -350,8 +359,8 @@ fn composer(c: &Chat) -> Element<'_, Message> {
         })
         .size(size::BODY)
         .min_height(composer_min_h())
-        .max_height(160.0)
-        .padding([space::SM, space::MD])
+        .max_height(composer_max_h())
+        .padding(COMPOSER_PAD)
         .style(input);
     let send: Element<'_, Message> = if crate::theme::quest() {
         super::quest_window::action("Send", ready.then_some(Message::Chat(Msg::Send)))
@@ -372,11 +381,7 @@ fn composer(c: &Chat) -> Element<'_, Message> {
             // Send stays at the bottom, by the cursor.
             row![editor, send]
                 .spacing(space::SM)
-                .align_y(if c.content.line_count() <= 1 {
-                    Alignment::Center
-                } else {
-                    Alignment::End
-                })
+                .align_y(Alignment::End)
         )
         .padding(space::XS)
         .style(composer_box),
@@ -627,25 +632,33 @@ mod tests {
         }
     }
 
-    /// v0.10.4: the composer's placeholder is one line that fits the box, in
-    /// both looks, and the box always has room for a whole line.
+    /// v0.10.4: the composer starts at three lines and grows to six; its
+    /// placeholder wraps within the empty box (never clipped), in both looks.
     #[test]
-    fn composer_placeholder_fits_one_line() {
+    fn composer_is_comfortable_and_its_placeholder_fits() {
         let long = "Harbor Street bus depot: grid connection, transformer survey, revised \
                     single-line diagram and the second charging bay extension";
         for k in [crate::theme::Kind::Classic, crate::theme::Kind::Quest] {
             crate::theme::set_kind(k);
+            let line = size::BODY.get() * 1.3;
+            let pad = 2.0 * COMPOSER_PAD[0];
+            assert!(composer_min_h() >= 3.0 * line + pad);
+            assert!(composer_max_h() >= 6.0 * line + pad);
+            assert!(composer_max_h() < 7.0 * line + pad);
             let p = composer_placeholder(long);
             assert!(p.starts_with("What should I do about Harbor"), "{p}");
-            assert!(p.ends_with('…'), "{p}");
+            // Its glyphs take at most two lines of the box, so with wrap
+            // slack it stays inside the three lines the empty box shows.
             let w = p.chars().count() as f32 * size::BODY.get() * super::super::textfit::SANS_EM;
-            assert!(w <= chat_style::composer_text_w() + size::BODY.get(), "{p}");
-            assert!(!p.contains('\n'));
+            assert!(
+                w <= chat_style::composer_text_w() * chat_style::PLACEHOLDER_LINES
+                    + size::BODY.get(),
+                "{p}"
+            );
             assert_eq!(
                 composer_placeholder("Short"),
                 "What should I do about Short?"
             );
-            assert!(composer_min_h() >= size::BODY.get() * 1.3 + 2.0 * space::SM);
         }
         crate::theme::set_kind(crate::theme::Kind::Classic);
     }

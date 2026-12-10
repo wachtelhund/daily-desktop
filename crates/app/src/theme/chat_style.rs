@@ -89,12 +89,22 @@ pub fn dock() -> container::Style {
     }
 }
 
-/// The composer's text width (px) in the drawer, for fitting its one-line
+/// The composer's text width (px) in the drawer, for fitting its
 /// placeholder: the side sheet less the dock's and the box's padding and the
 /// Send button (Quest: the frame and a wider Send). Conservative.
 pub fn composer_text_w() -> f32 {
-    if super::quest() { 280.0 } else { 380.0 }
+    if super::quest() { 270.0 } else { 360.0 }
 }
+
+/// The composer's height in body lines (v0.10.4): it starts comfortable at
+/// [`COMPOSER_MIN_LINES`], grows with what you type up to
+/// [`COMPOSER_MAX_LINES`], then scrolls.
+pub const COMPOSER_MIN_LINES: f32 = 3.0;
+pub const COMPOSER_MAX_LINES: f32 = 6.0;
+/// The placeholder's budget in lines' worth of characters: less than
+/// [`COMPOSER_MIN_LINES`], so even with word-wrap slack it never needs more
+/// lines than the empty box has.
+pub const PLACEHOLDER_LINES: f32 = 2.0;
 
 /// The header zone's most height (title, summary, decisions & facts): past
 /// it the header scrolls on its own, so the conversation and the dock always
