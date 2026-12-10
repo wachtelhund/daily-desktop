@@ -496,6 +496,29 @@ pub mod tone {
     pub const EDGE_LIVE: f32 = 0.45;
 }
 
+/// The matter action bar's button hierarchy (v0.10.2): how far the flat
+/// fills and rims move from their base colour. Calm: no gradient, no shadow;
+/// depth is a lighter rim over the fill (the "inner highlight").
+pub mod cta {
+    /// Primary rim: the accent lifted towards white.
+    pub const RIM: f32 = 0.38;
+    /// Primary hover: fill lifted towards white.
+    pub const HOVER: f32 = 0.14;
+    /// Primary hover rim.
+    pub const HOVER_RIM: f32 = 0.55;
+    /// Primary pressed: fill sunk towards the background.
+    pub const PRESSED: f32 = 0.22;
+    /// Disabled primary: fill / rim opacity.
+    pub const DISABLED: f32 = 0.28;
+    /// Secondary rim: a border tinted this much with the accent.
+    pub const SECONDARY_RIM: f32 = 0.45;
+    /// Secondary hover / pressed fill: the surface tinted with the accent.
+    pub const SECONDARY_HOVER: f32 = 0.12;
+    pub const SECONDARY_PRESSED: f32 = 0.22;
+    /// Disabled secondary text opacity (still legible, clearly not live).
+    pub const DISABLED_TEXT: f32 = 0.6;
+}
+
 /// Lines. v0.5.1: no glow anywhere; surfaces are flat with 1 px borders.
 pub mod stroke {
     /// Every border and outline.
@@ -885,6 +908,74 @@ pub fn button_primary(_: &Theme, status: button::Status) -> button::Style {
             width: stroke::HAIRLINE,
             radius: radius::MD.into(),
         },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The matter's primary action (v0.10.2: "Do it for me", or Act when there
+/// is no offer, "Open" while it works): a rich accent fill, dark crisp text
+/// and a lighter rim for depth; hover brightens, press sinks. Flat (calm).
+/// Quest: the red plate.
+pub fn button_cta(_: &Theme, status: button::Status) -> button::Style {
+    if quest() {
+        return quest_style::button_primary(status);
+    }
+    let a = color::ACCENT.get();
+    let white = Color::WHITE;
+    let (bg, rim, text) = match status {
+        button::Status::Active => (a, mix(a, white, cta::RIM), color::TEXT_ON_ACCENT.get()),
+        button::Status::Hovered => (
+            mix(a, white, cta::HOVER),
+            mix(a, white, cta::HOVER_RIM),
+            color::TEXT_ON_ACCENT.get(),
+        ),
+        button::Status::Pressed => (
+            mix(a, color::BG.get(), cta::PRESSED),
+            mix(a, color::BG.get(), cta::PRESSED * 0.5),
+            color::TEXT_ON_ACCENT.get(),
+        ),
+        button::Status::Disabled => (
+            alpha(a, cta::DISABLED),
+            alpha(a, cta::DISABLED),
+            alpha(color::TEXT.get(), 0.45),
+        ),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: text,
+        border: border(rim, radius::MD),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// The matter's secondary action (v0.10.2: Act next to "Do it for me"): a
+/// raised surface with an accent-tinted rim and full-strength text, so it
+/// reads as live, never as disabled; hover tints it with the accent. Quest:
+/// the parchment plate.
+pub fn button_secondary(_: &Theme, status: button::Status) -> button::Style {
+    if quest() {
+        return quest_style::button_ghost(status);
+    }
+    let a = color::ACCENT.get();
+    let base = color::SURFACE_2.get();
+    let rim = mix(color::BORDER_HOVER.get(), a, cta::SECONDARY_RIM);
+    let (bg, edge, text) = match status {
+        button::Status::Active => (base, rim, color::TEXT.get()),
+        button::Status::Hovered => (mix(base, a, cta::SECONDARY_HOVER), a, color::TEXT.get()),
+        button::Status::Pressed => (mix(base, a, cta::SECONDARY_PRESSED), a, color::TEXT.get()),
+        // Disabled: no fill, a plain dim line, dimmed text (unlike the live rim).
+        button::Status::Disabled => (
+            Color::TRANSPARENT,
+            color::BORDER.get(),
+            alpha(color::TEXT_FAINT.get(), cta::DISABLED_TEXT),
+        ),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: text,
+        border: border(edge, radius::MD),
         shadow: Shadow::default(),
         snap: true,
     }

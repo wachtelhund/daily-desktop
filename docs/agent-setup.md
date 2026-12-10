@@ -161,6 +161,11 @@ a new id from the same evidence (the old mail thread, an open todo in a project 
 pull request). Reopen it only on **new** evidence dated after the close, and then say so: a
 `status` starting with `Reopened: <reason>`, or `"reopen": true` on the matter.
 
+**One-tap actions** (Nod >= 0.10.2): a matter may carry `suggested_actions`, up to 4
+`{"label","prompt"}` buttons for its Act panel (labels up to 40 characters). Each press reaches
+you as an ordinary `act` request with the label, the matter's title and the prompt. Leave it out
+and Nod shows defaults for the matter's kind (`agent-protocol.md`, "One-tap actions in Act").
+
 **Rarity** (Nod >= 0.8.2): give each matter a `rarity`, judged against the user's
 `preferences`. `legendary` is for the highest stakes for this user (a deadline today, money, a
 customer or legal blocked, people or projects in `surface`), at most 1 or 2 at a time. `epic`

@@ -1708,15 +1708,22 @@ pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Messag
     .into()
 }
 
-/// The "Act" button for a row or a reader.
-pub fn act_button<'a>(on_press: Message) -> Element<'a, Message> {
+/// The "Act" button on a matter's action bar (v0.10.2): the primary style
+/// when the matter has no "Do it for me" (Act is then the thing to do), else
+/// the refined secondary. As tall as the bar's other buttons.
+pub fn act_button<'a>(on_press: Message, primary: bool) -> Element<'a, Message> {
     iced::widget::button(
-        row![text("Act").size(size::SMALL).font(theme::SANS_SEMIBOLD)]
-            .spacing(space::XS)
-            .align_y(Alignment::Center),
+        text("Act")
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .wrapping(text::Wrapping::None),
     )
-    .padding([space::XXS + space::XXS, space::MD])
-    .style(theme::chip(false))
+    .padding([space::SM, space::LG])
+    .style(if primary {
+        theme::button_cta
+    } else {
+        theme::button_secondary
+    })
     .on_press(on_press)
     .into()
 }

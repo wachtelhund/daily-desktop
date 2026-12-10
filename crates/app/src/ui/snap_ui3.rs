@@ -381,6 +381,7 @@ pub fn matter() -> daily_core::matters::Matter {
         do_it,
     };
     Matter {
+        suggested_actions: Vec::new(),
         rarity: Default::default(),
         id: "m-harbor-grid".into(),
         title: "Harbor Street battery: grid connection".into(),

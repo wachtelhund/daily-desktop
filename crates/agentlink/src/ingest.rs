@@ -21,7 +21,8 @@
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use daily_core::matters::{
-    DoIt, Matter, MatterSource, MatterSourceType, MatterState, NextStep, sort_matters,
+    DoIt, MAX_SUGGESTED_ACTIONS, Matter, MatterSource, MatterSourceType, MatterState, NextStep,
+    SuggestedAction, sort_matters,
 };
 use daily_core::text::decode_entities;
 use daily_core::{
@@ -1048,6 +1049,40 @@ struct MatterV1 {
     /// v0.8.2: common | rare | epic | legendary (missing or unknown: common).
     #[serde(default)]
     rarity: Option<String>,
+    /// v0.10.2: one-tap actions for Act, `[{label, prompt}]` (see [`suggested_actions`]).
+    #[serde(default)]
+    suggested_actions: Option<Vec<Value>>,
+}
+
+/// A matter's `suggested_actions` (v0.10.2), leniently: entries that are not
+/// `{label, prompt?}` objects or have a blank label are skipped, labels and prompts are
+/// trimmed and capped, and only the first [`MAX_SUGGESTED_ACTIONS`] are kept, each with a
+/// warning, never an error (an older or sloppy agent must not lose its whole push).
+pub fn suggested_actions(
+    matter_id: &str,
+    raw: Option<Vec<Value>>,
+    warnings: &mut Vec<String>,
+) -> Vec<SuggestedAction> {
+    let mut out = Vec::new();
+    let raw = raw.unwrap_or_default();
+    for (j, v) in raw.iter().enumerate() {
+        let label = v.get("label").and_then(Value::as_str);
+        let prompt = v.get("prompt").and_then(Value::as_str).unwrap_or("");
+        match label.and_then(|l| SuggestedAction::clean(&decode_entities(l), prompt)) {
+            Some(a) if out.len() < MAX_SUGGESTED_ACTIONS => out.push(a),
+            Some(_) => {
+                warnings.push(format!(
+                    "{matter_id}: suggested_actions has {} entries; kept the first {MAX_SUGGESTED_ACTIONS}",
+                    raw.len()
+                ));
+                break;
+            }
+            None => warnings.push(format!(
+                "{matter_id}: suggested_actions[{j}] needs a non-empty \"label\"; skipped"
+            )),
+        }
+    }
+    out
 }
 
 /// A validated matters payload.
@@ -1270,8 +1305,10 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
                 daily_core::matters::Rarity::Common
             }),
         };
+        let suggested_actions = suggested_actions(&m.id, m.suggested_actions, &mut warnings);
         items.push(Matter {
             rarity,
+            suggested_actions,
             actions: Vec::new(),
             title,
             status,
@@ -3221,6 +3258,50 @@ mod tests {
         assert!(e.contains(&"items[0].next_steps: at most 20 steps".to_owned()));
         let e = errs(&|v| v["items"][0]["updated_at"] = json!("yesterday"));
         assert!(e[0].contains("RFC 3339"), "{e:?}");
+    }
+
+    /// v0.10.2: `suggested_actions` is optional and lenient (present, absent, oversized,
+    /// blank, malformed): never an error.
+    #[test]
+    fn matter_suggested_actions_parse_leniently() {
+        // Absent: unchanged.
+        let b = parse_matters(&sample_matters()).unwrap();
+        assert!(b.items[0].suggested_actions.is_empty());
+        assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+        // Present: kept in order, trimmed.
+        let mut v = sample_matters();
+        v["items"][0]["suggested_actions"] = json!([
+            {"label": "  Call the vendor ", "prompt": "Call the vendor about the delay."},
+            {"label": "Draft &amp; send", "prompt": ""}
+        ]);
+        let b = parse_matters(&v).unwrap();
+        let s = &b.items[0].suggested_actions;
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].label, "Call the vendor");
+        assert_eq!(s[0].prompt, "Call the vendor about the delay.");
+        assert_eq!(s[1].label, "Draft & send");
+        assert_eq!(s[1].prompt, "Draft & send");
+        // Oversized and blank: capped at 4, blanks and non-objects skipped, with warnings.
+        let mut v = sample_matters();
+        let mut many = vec![json!({"label": " "}), json!("nope")];
+        many.extend((0..6).map(|i| json!({"label": format!("Action {i}"), "prompt": "p"})));
+        many.push(json!({"label": "x".repeat(300), "prompt": "y".repeat(9000)}));
+        v["items"][0]["suggested_actions"] = json!(many);
+        let b = parse_matters(&v).unwrap();
+        let s = &b.items[0].suggested_actions;
+        let labels: Vec<&str> = s.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Action 0", "Action 1", "Action 2", "Action 3"]);
+        assert_eq!(b.warnings.len(), 3, "{:?}", b.warnings);
+        assert!(b.warnings.iter().any(|w| w.contains("kept the first 4")));
+        // One oversized entry alone is cut, not refused.
+        let mut v = sample_matters();
+        v["items"][0]["suggested_actions"] =
+            json!([{"label": "x".repeat(300), "prompt": "y".repeat(9000)}]);
+        let s = parse_matters(&v).unwrap().items[0]
+            .suggested_actions
+            .clone();
+        assert!(s[0].label.chars().count() <= 40);
+        assert_eq!(s[0].prompt.chars().count(), 1000);
     }
 
     #[test]

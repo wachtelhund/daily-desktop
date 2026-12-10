@@ -41,6 +41,48 @@ pub struct DoIt {
     pub preview: String,
 }
 
+/// Most one-tap actions a matter may suggest for Act (`suggested_actions`, v0.10.2).
+pub const MAX_SUGGESTED_ACTIONS: usize = 4;
+/// Longest label of a suggested action, in characters (longer ones are cut with "…").
+pub const MAX_SUGGESTED_LABEL: usize = 40;
+/// Longest prompt of a suggested action, in characters (longer ones are cut).
+pub const MAX_SUGGESTED_PROMPT: usize = 1000;
+
+/// A one-tap action the agent suggests for a matter's Act panel (v0.10.2): the button shows
+/// `label`, pressing it sends `prompt` as an Act request on the matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestedAction {
+    pub label: String,
+    pub prompt: String,
+}
+
+impl SuggestedAction {
+    /// Trimmed and capped (label on one line, at most [`MAX_SUGGESTED_LABEL`] chars; prompt at
+    /// most [`MAX_SUGGESTED_PROMPT`]). `None` when the label is blank; a blank prompt becomes
+    /// the label.
+    pub fn clean(label: &str, prompt: &str) -> Option<Self> {
+        let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+        if label.is_empty() {
+            return None;
+        }
+        let label = if label.chars().count() > MAX_SUGGESTED_LABEL {
+            let mut l: String = label.chars().take(MAX_SUGGESTED_LABEL - 1).collect();
+            l = l.trim_end().to_owned();
+            l.push('…');
+            l
+        } else {
+            label
+        };
+        let prompt = prompt.trim();
+        let prompt = if prompt.is_empty() {
+            label.clone()
+        } else {
+            prompt.chars().take(MAX_SUGGESTED_PROMPT).collect()
+        };
+        Some(Self { label, prompt })
+    }
+}
+
 /// What kind of thing a matter source is (shown as a small chip with an icon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +172,10 @@ pub struct Matter {
     /// How much it matters to this user (v0.8.2); missing or unknown = common.
     #[serde(default, skip_serializing_if = "Rarity::is_common")]
     pub rarity: Rarity,
+    /// One-tap actions the agent suggests for Act (v0.10.2, at most
+    /// [`MAX_SUGGESTED_ACTIONS`]); empty = Nod's defaults for the matter's kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_actions: Vec<SuggestedAction>,
 }
 
 /// A matter's rarity (v0.8.2): the card's glow colour. Unknown values read as `common`.
@@ -506,7 +552,31 @@ mod tests {
             sources: Vec::new(),
             tags: Vec::new(),
             actions: Vec::new(),
+            suggested_actions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn suggested_actions_are_trimmed_capped_and_optional() {
+        // Absent: parses unchanged, and is not written back.
+        let v = serde_json::to_value(m("a", 1, 0, MatterState::Active)).unwrap();
+        assert!(v.get("suggested_actions").is_none());
+        let back: Matter = serde_json::from_value(v).unwrap();
+        assert!(back.suggested_actions.is_empty());
+        // Blank labels are dropped; a blank prompt reads as the label.
+        assert_eq!(SuggestedAction::clean("  \n ", "x"), None);
+        assert_eq!(
+            SuggestedAction::clean("  Call   the\nvendor ", "  "),
+            Some(SuggestedAction {
+                label: "Call the vendor".into(),
+                prompt: "Call the vendor".into()
+            })
+        );
+        // Oversized: cut.
+        let long = SuggestedAction::clean(&"word ".repeat(30), &"p".repeat(5000)).unwrap();
+        assert!(long.label.chars().count() <= MAX_SUGGESTED_LABEL);
+        assert!(long.label.ends_with('…'));
+        assert_eq!(long.prompt.chars().count(), MAX_SUGGESTED_PROMPT);
     }
 
     #[test]

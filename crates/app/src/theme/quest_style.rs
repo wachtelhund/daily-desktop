@@ -152,6 +152,49 @@ pub fn window_button(status: button::Status) -> button::Style {
     }
 }
 
+/// The secondary window button (v0.10.2: Act next to the agent's offer): the
+/// same bevelled plate in dark iron instead of red, so the red plate stays
+/// the one call to action; the gold label is the same.
+pub fn window_button_secondary(status: button::Status) -> button::Style {
+    let light = color::BORDER_HOVER.stone;
+    let body = color::SURFACE_ACTIVE.stone;
+    let deep = color::SURFACE.stone;
+    let low = color::BG.stone;
+    let plate = |l: Color, b: Color, d: Color, w: Color| {
+        vertical(&[
+            (0.0, l),
+            (0.08, l),
+            (0.1, b),
+            (0.85, d),
+            (0.88, w),
+            (1.0, w),
+        ])
+    };
+    let bg = match status {
+        button::Status::Active => plate(light, body, deep, low),
+        button::Status::Hovered => plate(
+            mix(light, Color::WHITE, 0.2),
+            mix(body, light, 0.3),
+            mix(deep, body, 0.5),
+            low,
+        ),
+        button::Status::Pressed => plate(low, mix(deep, low, 0.6), mix(body, low, 0.4), deep),
+        button::Status::Disabled => plate(
+            desaturate(deep),
+            desaturate(deep),
+            desaturate(low),
+            desaturate(low),
+        ),
+    };
+    button::Style {
+        background: Some(bg),
+        text_color: sampled::BUTTON_TEXT,
+        border: edge(sampled::OUTLINE_RED, stroke::HAIRLINE, 0.0),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 /// Primary: the window button's red plate (v0.9.1), gold text.
 pub fn button_primary(status: button::Status) -> button::Style {
     let mut s = window_button(status);

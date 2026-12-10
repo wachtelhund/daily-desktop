@@ -610,6 +610,7 @@ mod tests {
         assert_eq!(store.evidence_keys("ab").unwrap(), ["ab:1"]);
 
         let m = Matter {
+            suggested_actions: Vec::new(),
             rarity: Default::default(),
             id: "m".into(),
             title: "T".into(),

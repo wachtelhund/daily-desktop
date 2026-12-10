@@ -427,9 +427,37 @@ home brief or matter-level priorities.
 | `rarity` | string? | Nod >= 0.8.2: `common` (default; also for missing or unknown values), `rare`, `epic` or `legendary`. A soft glow in the rarity's colour around the card. See "Choosing rarity" below. |
 | `reopen` | bool? | Nod >= 0.8.0: `true` reopens a matter the user closed (see "Closed stays closed" below). Send it only with new evidence. |
 | `actions` | action[] | Up to 10 agent-defined actions on the card (section 6.2). Absent keeps the stored ones. |
+| `suggested_actions` | object[]? | Nod >= 0.10.2: up to 4 one-tap buttons for the matter's Act panel, `{"label" (up to 40), "prompt"? (up to 1000)}`. See "One-tap actions in Act" below. Absent or empty: Nod's defaults. |
 
 At most 200 matters. `mode:"replace"` replaces the whole set. `merge` with `deleted` also works.
 `generated_at` (RFC 3339) is optional.
+
+**One-tap actions in Act** (Nod >= 0.10.2). When the user opens Act on a matter, Nod shows 3-4
+buttons above the message box. Pressing one sends an ordinary `act` request on the matter (the
+same as typing a message; the matter and its `thread` are attached as usual) whose `prompt` is
+`"<label> for this matter: <title>. <instruction>"`. Without `suggested_actions` Nod picks
+defaults from the matter's first telling source: mail, thread or Discord gets "Draft a reply",
+"Gather missing context", "Propose 2–3 options"; a PR or issue gets "Summarize & review",
+"Draft a comment", "Propose next steps"; anything else gets "Dig up context", "Propose 2–3
+options", "Draft a follow-up"; all end with "Prepare a ready action". Give your own when you know
+better ones for this matter:
+
+<!-- check: matters -->
+```json
+{"schema":"v1","source":"agent","mode":"merge",
+ "items":[{"id":"m-example-grid","title":"Example depot: grid connection",
+   "status":"Waiting for the grid operator's offer","state":"waiting","priority":2,
+   "updated_at":"2026-12-10T08:00:00Z",
+   "suggested_actions":[
+     {"label":"Chase the grid operator","prompt":"Draft a short follow-up on the application."},
+     {"label":"Book the transformer survey","prompt":"Find a slot next week and propose it."}]}]}
+```
+
+`suggested_actions` is lenient: labels are trimmed to one line and cut at 40 characters,
+prompts at 1000, an entry with a blank label is skipped, and only the first 4 are kept; each
+of these adds a warning to the receipt, never an error. A blank `prompt` sends the label. An
+older Nod rejects the unknown field, so send it only to Nod >= 0.10.2 (`nod status` shows the
+version). Answer the request like any `act`: a `proposal` the user approves, or `needs_you`.
 
 **Closed stays closed.** Once the user closed a matter, keep pushing it with `state:"done"`
 and the same `id`, or leave it out. Never push it as active again, and never recreate it under

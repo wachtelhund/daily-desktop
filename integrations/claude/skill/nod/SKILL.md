@@ -86,7 +86,9 @@ never invent one. Source ids are stable, `[a-z0-9._-]{1,40}`.
    `{"id"(stable),"title"(<=200),"status"(one line, <=300),"state":"active|waiting|blocked|done",
    "priority"(1 = most important),"phase"?,"progress"?(0..1),"blocking"?,"waiting_on"?,
    "next_steps":[{"id","text","done","do_it"?}](<=20),"do_it"?:{"label","preview"},
-   "due"?,"updated_at","sources":[{"source_id","id","label"?}],"tags"?}`.
+   "due"?,"updated_at","sources":[{"source_id","id","label"?}],"tags"?,
+   "suggested_actions"?:[{"label"(<=40),"prompt"}](<=4, Nod >= 0.10.2)}`. `suggested_actions`
+   are one-tap buttons in the matter's Act panel; each press comes back as an `act` request.
    Each `sources` entry points at evidence you pushed: `{"source_id":"mail","id":"<message
    id>"}`, `{"source_id":"calendar","id":"<event id>"}`, `{"source_id":"tracker","id":"T-123"}`.
    Summarize; never copy mail bodies into matters. Pure FYI is not a matter. Keep ids stable
