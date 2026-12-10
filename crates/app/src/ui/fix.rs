@@ -276,7 +276,12 @@ impl From<&daily_core::AgentResult> for Update {
         };
         Update {
             request_id: r.request_id.clone(),
-            working: !r.status.is_final(),
+            // needs_you is the agent's turn ending (a question or an
+            // approval): the card stops working, like done (v0.10.5).
+            working: matches!(
+                r.status,
+                daily_core::ResultStatus::Pending | daily_core::ResultStatus::Running
+            ),
             failed,
             summary,
             actions,
@@ -830,8 +835,9 @@ impl Fixes {
             }
             State::Dismissed => {}
             // Still working (pending/running without a proposal yet; a
-            // progress line alone does not make a proposal).
-            _ if u.actions.is_empty() && (u.summary.is_none() || u.working) => {}
+            // progress line alone does not make a proposal). A terminal
+            // result always ends the wait, even without a summary.
+            _ if u.actions.is_empty() && u.working => {}
             _ => {
                 f.state = State::Proposal {
                     summary: u.summary.unwrap_or_default(),
@@ -2252,6 +2258,48 @@ mod tests {
             fx.update(Msg::Retry(0), now),
             Some(Outgoing::Fix { .. })
         ));
+    }
+
+    #[test]
+    fn a_needs_you_or_done_result_ends_the_wait() {
+        use daily_core::ResultStatus as R;
+        let r = |status, summary: Option<&str>| {
+            daily_core::AgentResult {
+            format: Default::default(),
+            request_id: "r1".into(),
+            matter_id: None,
+            error_code: None,
+            kind: daily_core::AgentKind::DoIt,
+            status,
+            summary: summary.map(str::to_owned),
+            proposal: None,
+            error: None,
+            ..serde_json::from_str(
+                r#"{"request_id":"x","kind":"do_it","status":"done","received_at":"2026-01-01T00:00:00Z"}"#,
+            )
+                .unwrap()
+        }
+        };
+        assert!(Update::from(&r(R::Running, Some("Looking"))).working);
+        assert!(!Update::from(&r(R::NeedsYou, Some("Which one?"))).working);
+        for (status, summary) in [(R::NeedsYou, Some("Which one?")), (R::Done, None)] {
+            let mut fx = Fixes::default();
+            let out = fx.do_it(
+                Target {
+                    kind: Kind::Matter,
+                    id: "m1".into(),
+                },
+                "M".into(),
+                None,
+                Vec::new(),
+                Instant::now(),
+            );
+            let id = out.map(|o| o.request_id().to_owned()).unwrap();
+            let mut res = r(status, summary);
+            res.request_id = id;
+            assert!(fx.apply(Update::from(&res)));
+            assert!(!matches!(fx.list[0].state, State::Pending), "{status:?}");
+        }
     }
 
     #[test]
