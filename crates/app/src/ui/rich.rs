@@ -1027,7 +1027,22 @@ fn italic(f: Font) -> Font {
 }
 
 fn spans_view<'a>(v: &[Span], size: f32, c: Color, base: Font) -> Element<'a, Message> {
-    let mut out: Vec<iced::widget::text::Span<'a, String>> = Vec::new();
+    rich_text(styled(v, size, c, base))
+        .on_link_click(Message::OpenLink)
+        .size(size)
+        .line_height(1.5)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The styled iced spans of `v` (bold, italic, code, strike, links).
+fn styled<'a>(
+    v: &[Span],
+    size: f32,
+    c: Color,
+    base: Font,
+) -> Vec<iced::widget::text::Span<'a, String, Font>> {
+    let mut out: Vec<iced::widget::text::Span<'a, String, Font>> = Vec::new();
     for s in v {
         let mut font = if s.code {
             theme::MONO.get()
@@ -1066,12 +1081,65 @@ fn spans_view<'a>(v: &[Span], size: f32, c: Color, base: Font) -> Element<'a, Me
         }
         out.push(sp);
     }
-    rich_text(out)
-        .on_link_click(Message::OpenLink)
-        .size(size)
-        .line_height(1.5)
-        .width(Length::Fill)
-        .into()
+    out
+}
+
+// --- One line ----------------------------------------------------------------------
+
+/// A message as one line of inline spans (v0.10.4: the cards' result line).
+/// Inline styling is kept (bold, italic, code, strike, links); blocks are
+/// joined with " · " and line breaks become spaces. Where styling cannot
+/// apply on one line (lists, tables, code blocks) the plain text is used, and
+/// a link that cannot open keeps only its text.
+pub fn line(src: &str, format: Format) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    for b in parse(src, format) {
+        let spans = match b {
+            Block::Para(s) | Block::Heading(_, s) => s,
+            Block::Rule => continue,
+            other => vec![lit(
+                &plain(std::slice::from_ref(&other)).replace('\n', " · ")
+            )],
+        };
+        let spans = tidy(spans);
+        if spans.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(lit(" · "));
+        }
+        out.extend(spans.into_iter().map(|mut s| {
+            s.text = s.text.replace('\n', " ");
+            if s.link
+                .as_deref()
+                .is_some_and(|u| !crate::jobs::is_openable(u))
+            {
+                s.link = None;
+            }
+            s
+        }));
+    }
+    out
+}
+
+/// [`line`]'s spans on one line filling the width, cut with "…" when they
+/// do not fit (the same estimate as `widgets::fit`, and clipped).
+pub fn fit_line<'a>(spans: Vec<Span>, size: f32, c: Color) -> Element<'a, Message> {
+    use super::widgets::{LINE, chars_for};
+    container(
+        iced::widget::responsive(move |area| {
+            let (cut, _, _) = cut_spans(spans.clone(), chars_for(area.width, size, false));
+            rich_text(styled(&cut, size, c, theme::SANS.get()))
+                .on_link_click(Message::OpenLink)
+                .size(size)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .into()
+        })
+        .height(Length::Fixed((size * LINE).ceil())),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .into()
 }
 
 fn blocks_view<'a>(blocks: &[Block], size: f32, c: Color, depth: usize) -> Element<'a, Message> {
@@ -1501,5 +1569,41 @@ mod tests {
         // With line breaks the markdown itself decides.
         let b = parse("a - b - c\nd", Format::Markdown);
         assert!(!b.iter().any(|b| matches!(b, Block::List { .. })), "{b:?}");
+    }
+
+    /// v0.10.4: one line for the cards' result: inline styles kept, blocks
+    /// joined, line breaks and list markers flattened, dead links plain.
+    #[test]
+    fn one_line_keeps_inline_styles_and_strips_the_rest() {
+        let v = line(
+            "**Sent** to *Lena*: `diff` [thread](https://example.com/t)\nsecond",
+            Format::Markdown,
+        );
+        let text: String = v.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "Sent to Lena: diff thread second");
+        assert!(!text.contains('*') && !text.contains('`') && !text.contains('['));
+        assert!(v.iter().any(|s| s.bold && s.text == "Sent"));
+        assert!(v.iter().any(|s| s.italic && s.text == "Lena"));
+        assert!(v.iter().any(|s| s.code && s.text == "diff"));
+        assert!(
+            v.iter()
+                .any(|s| s.link.as_deref() == Some("https://example.com/t"))
+        );
+        // Blocks join with " · "; a list flattens to its plain text.
+        let v = line("Done.\n\n- one\n- two", Format::Markdown);
+        let text: String = v.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "Done. · • one · • two");
+        // A link that cannot open keeps its text only, no address.
+        let v = line("[run](javascript:alert(1)) ok", Format::Markdown);
+        assert!(v.iter().all(|s| s.link.is_none()));
+        assert!(!v.iter().any(|s| s.text.contains("javascript")));
+        // Plain text stays literal.
+        let v = line("a **b**", Format::Text);
+        let text: String = v.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "a **b**");
+        // Cut to fit: styles survive, ends in "…".
+        let (cut, _, done) = cut_spans(line("**Sent** to someone far away", Format::Markdown), 10);
+        assert!(done && cut[0].bold);
+        assert!(cut.last().is_some_and(|s| s.text.ends_with('…')));
     }
 }

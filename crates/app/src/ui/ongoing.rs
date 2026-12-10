@@ -446,8 +446,16 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
             .into();
     }
     if let Some(d) = r.detail {
-        line = line.push(super::widgets::fit_owned(
-            d,
+        // The agent's summary is Markdown (or its stated format): inline
+        // styling renders, on one line with "…" (v0.10.4).
+        let format = app
+            .tray
+            .formats
+            .get(&r.request_id)
+            .copied()
+            .unwrap_or_default();
+        line = line.push(super::rich::fit_line(
+            super::rich::line(&d, format),
             size::SMALL.get(),
             color::TEXT_MUTED.get(),
         ));

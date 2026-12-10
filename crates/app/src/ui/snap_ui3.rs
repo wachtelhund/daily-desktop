@@ -746,6 +746,36 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             }),
         ),
         (
+            "ongoing-card-done-markdown",
+            "v0.10.4: a card's Done line renders the agent's inline Markdown on one line",
+            with(demo_app(demo::snapshot()), |a| {
+                use daily_core::{AgentKind as K, ResultStatus as R};
+                let mi = (0..a.snap.matters.len())
+                    .find(|&i| a.snap.matters[i].do_it.is_some())
+                    .unwrap_or(0);
+                let _ = a.update(Message::DoIt(mi as u32, None));
+                a.close_modal();
+                let id = a
+                    .fixes
+                    .list
+                    .last()
+                    .map(|f| f.request_id.clone())
+                    .unwrap_or_default();
+                push_result(
+                    a,
+                    &id,
+                    K::DoIt,
+                    R::Done,
+                    Some(
+                        "**Sent** to lena@example.invalid: *revision C* of the \
+                         `single-line diagram`, see [the thread](https://example.invalid/t/7) \
+                         and the survey notes from Thursday",
+                    ),
+                    None,
+                );
+            }),
+        ),
+        (
             "fix-actions-settled",
             "Do it for me after approve x2 + dismiss: dismissed, sent (link), done (link); Run again",
             with(base(), |a| {

@@ -286,11 +286,17 @@ pub fn screens() -> Vec<(&'static str, &'static str, super::App)> {
     };
     // A request sent in a screen: started a fixed 12 s before the snap clock
     // (not the real `Instant::now()`), so "working… 12s" and its time never
-    // drift with how long the screens take to build.
+    // drift with how long the screens take to build. The same for its
+    // Activity row: the card's "Working on it" sweep runs from that row's
+    // start, so it is pinned too (v0.10.4: the sweep's phase made
+    // act-quick-sent / act-turns differ between runs).
     let pin = |a: &mut super::App| {
         let at = a.clock.now - std::time::Duration::from_secs(12);
         for f in &mut a.fixes.list {
             f.since = at;
+        }
+        for e in &mut a.tray.list {
+            e.since = at;
         }
     };
     vec![
