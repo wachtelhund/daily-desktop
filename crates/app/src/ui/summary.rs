@@ -167,6 +167,19 @@ pub fn expanded(choice: Option<bool>, thread_empty: bool) -> bool {
     choice.unwrap_or(thread_empty)
 }
 
+/// The title on the collapsed summary row: one line, cut with "…" to the
+/// width the row leaves it ([`crate::theme::chat_style::header_title_w`]).
+pub fn row_title(title: &str) -> String {
+    let t = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    super::textfit::fit(
+        &t,
+        crate::theme::chat_style::header_title_w(),
+        size::SMALL.get(),
+        super::textfit::SANS_EM,
+    )
+    .into_owned()
+}
+
 fn toggle<'a>(open: bool) -> Element<'a, Message> {
     button(
         text(if open { "Hide summary" } else { "Show summary" })
@@ -278,11 +291,16 @@ pub fn view<'a>(
         r
     };
     if !open {
+        // The title takes the rest of the row on one line, cut with "…" to
+        // fit and clipped; the toggle keeps its own width, never overlapped.
         let body = row![
-            text(super::widgets::ellipsize(&s.title, 60).into_owned())
-                .size(size::SMALL)
-                .wrapping(text::Wrapping::None)
-                .width(Length::Fill),
+            container(
+                text(row_title(&s.title))
+                    .size(size::SMALL)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
             toggle(false),
         ]
         .spacing(space::MD)
@@ -364,6 +382,28 @@ pub fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.10.4: the collapsed summary row's title is one line that fits the
+    /// width the row leaves it next to "Show summary", in both looks.
+    #[test]
+    fn row_title_fits_beside_the_toggle() {
+        let long = "Some Company: several questions about the customer contract before \
+                    the meeting";
+        for k in [crate::theme::Kind::Classic, crate::theme::Kind::Quest] {
+            crate::theme::set_kind(k);
+            let t = row_title(long);
+            assert!(t.starts_with("Some Company: several"), "{t}");
+            assert!(t.ends_with('…'), "{t}");
+            assert!(!t.contains('\n'));
+            let w = t.chars().count() as f32 * size::SMALL.get() * super::super::textfit::SANS_EM;
+            assert!(
+                w <= crate::theme::chat_style::header_title_w() + size::SMALL.get(),
+                "{t}"
+            );
+            assert_eq!(row_title("  Harbor   Street "), "Harbor Street");
+        }
+        crate::theme::set_kind(crate::theme::Kind::Classic);
+    }
 
     #[test]
     fn placeholder_is_contextual_and_short() {

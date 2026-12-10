@@ -408,7 +408,11 @@ pub fn view<'a>(_app: &'a App, p: &'a Panel) -> Element<'a, Message> {
             ..Default::default()
         })
         .on_press(wrap(Msg::Toggle)),
-        iced::widget::space::horizontal(),
+        // The label takes the rest of the row (clipped); the two actions keep
+        // their own width, so nothing can draw over them.
+        container(iced::widget::space::horizontal())
+            .width(Length::Fill)
+            .clip(true),
         quiet("Add decision", wrap(Msg::Add(Kind::Decision))),
         quiet("Add fact", wrap(Msg::Add(Kind::Fact))),
     ]
