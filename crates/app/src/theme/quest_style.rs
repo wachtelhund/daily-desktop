@@ -521,26 +521,38 @@ pub mod aura {
     /// The glint on the bezel: a hairline this far inside the frame's edge.
     pub const GLINT_INSET: f32 = 1.5;
     pub const GLINT_W: f32 = 1.0;
+    /// Rare's spread (see [`layers`]).
+    pub const SPREAD: f32 = 1.5;
     /// Common's glint: warm ivory, not the cool white of its badge.
     pub const IVORY: Color = Color::from_rgb8(0xf6, 0xe9, 0xc6);
 
-    /// One rarity's layers: the bloom alphas (per [`BLOOM_BLUR`] layer) and
-    /// the glint's alpha.
+    /// One rarity's layers: the bloom alphas (per [`BLOOM_BLUR`] layer), how
+    /// far the two tight layers sit out from the frame (px), and the glint's
+    /// alpha.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Layers {
         pub bloom: [f32; 3],
+        pub spread: f32,
         pub glint: f32,
     }
 
     /// The layers of rarity `r` (idle; working brightens them in alpha only).
     pub fn layers(r: Rarity) -> Layers {
-        let (bloom, glint) = match r {
-            Rarity::Common => ([0.0, 0.0, 0.0], 0.18),
-            Rarity::Rare => ([0.55, 0.62, 0.70], 0.40),
-            Rarity::Epic => ([0.65, 0.72, 0.78], 0.48),
-            Rarity::Legendary => ([0.75, 0.80, 0.85], 0.56),
+        // Rare (v0.10.4 tune): blue is nearly opposite the parchment's tan,
+        // so a thin blue haze mixes to grey. Its light gathers in a slightly
+        // spread band close to the frame instead, where it reads as blue;
+        // its wide bloom stays the softest of the three.
+        let (bloom, spread, glint) = match r {
+            Rarity::Common => ([0.0, 0.0, 0.0], 0.0, 0.18),
+            Rarity::Rare => ([0.50, 0.66, 0.74], SPREAD, 0.46),
+            Rarity::Epic => ([0.65, 0.72, 0.78], 0.0, 0.48),
+            Rarity::Legendary => ([0.75, 0.80, 0.85], 0.0, 0.56),
         };
-        Layers { bloom, glint }
+        Layers {
+            bloom,
+            spread,
+            glint,
+        }
     }
 
     /// The glint's colour for rarity `r` in rarity colour `c`.
@@ -589,6 +601,12 @@ pub mod aura {
         #[test]
         fn radii_stay_clear_of_the_neighbour() {
             assert_eq!(BLOOM_BLUR[0], REACH);
+            // Only Rare spreads its tight layers, and they stay within reach.
+            const { assert!(SPREAD + BLOOM_BLUR[1] <= REACH) };
+            for r in R {
+                let want = if r == Rarity::Rare { SPREAD } else { 0.0 };
+                assert_eq!(layers(r).spread, want, "{r:?}");
+            }
             assert!(BLOOM_BLUR.windows(2).all(|w| w[0] > w[1] && w[1] > 0.0));
             const {
                 assert!(

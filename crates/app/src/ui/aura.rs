@@ -71,6 +71,8 @@ pub struct Look {
     /// Quest: alphas of the feathered bloom layers (per
     /// `quest_style::aura::BLOOM_BLUR`; all 0 in Classic).
     pub bloom: [f32; 3],
+    /// Quest: how far the two tight bloom layers sit out from the frame (px).
+    pub spread: f32,
     /// Quest: alpha of the glint on the bezel (0 = none, Classic), and its colour.
     pub glint: f32,
     pub glint_color: Color,
@@ -90,12 +92,13 @@ pub fn look(r: Rarity, working: bool) -> Look {
 pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
     let color = theme::rarity_color(r);
     let k = if working { 1.2 } else { 1.0 };
-    let (inner, halo, bloom, glint) = if quest {
+    let (inner, halo, bloom, spread, glint) = if quest {
         let q = qa::layers(r);
         (
             0.0,
             0.0,
             q.bloom.map(|a| (a * k).min(0.95)),
+            q.spread,
             (q.glint * k).min(0.7),
         )
     } else {
@@ -105,13 +108,14 @@ pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
             Rarity::Epic => (0.78, 0.50),
             Rarity::Legendary => (0.86, 0.56),
         };
-        (inner, halo, [0.0; 3], 0.0)
+        (inner, halo, [0.0; 3], 0.0, 0.0)
     };
     Look {
         color,
         inner: (inner * k).min(0.95),
         halo: (halo * k).min(0.85),
         bloom,
+        spread,
         glint,
         glint_color: qa::glint_color(r, color),
         // A slow, calm breath of the whole halo.
@@ -173,9 +177,20 @@ pub fn plan_with(card: Rectangle, corner: f32, l: &Look, t: f32, out: &mut Vec<L
     // Quest: the feathered bloom, widest layer first, following the square
     // frame (the blur rounds it smoothly through the corners).
     let qc = corner.min(qa::CORNER);
-    for (a, blur) in l.bloom.into_iter().zip(qa::BLOOM_BLUR) {
+    for (i, (a, blur)) in l.bloom.into_iter().zip(qa::BLOOM_BLUR).enumerate() {
         if a > 0.0 {
-            out.push(halo(a, blur, qc));
+            let mut h = halo(a, blur, qc);
+            if i > 0 && l.spread > 0.0 {
+                let s = l.spread;
+                h.bounds = Rectangle {
+                    x: card.x - s,
+                    y: card.y - s,
+                    width: card.width + 2.0 * s,
+                    height: card.height + 2.0 * s,
+                };
+                h.radius = if qc > 0.0 { qc + s } else { 0.0 };
+            }
+            out.push(h);
         }
     }
     // Quest: the glint on the bezel's outer edge, over the card.
@@ -861,7 +876,7 @@ mod tests {
                     // Feathered (blurred), soft, exact colour, square-ish shape.
                     assert!(b.blur >= 2.0 && b.color.a <= 0.95, "{r:?} {b:?}");
                     assert_eq!(Color { a: 1.0, ..b.color }, l.color);
-                    assert!(b.radius <= qa::CORNER);
+                    assert!(b.radius <= qa::CORNER + qa::SPREAD);
                     let e = b.extent();
                     assert!(
                         e.x >= c.x - qa::REACH - 1e-3
