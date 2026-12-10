@@ -4364,7 +4364,7 @@ mod tests {
         };
         push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(p)));
         assert_eq!(at(&a), mk(G::Question, T::Ready));
-        // Colours: yellow #ffd100, grey #9d9d9d, dark outline.
+        // Colours (v0.10.4): gold #ffe100 -> orange #ff8e00, a grey ramp, dark outline.
         let rgb = |c: iced::Color| {
             (
                 (c.r * 255.0).round() as u8,
@@ -4372,8 +4372,16 @@ mod tests {
                 (c.b * 255.0).round() as u8,
             )
         };
-        assert_eq!(rgb(marker::fill(T::Ready)), (0xff, 0xd1, 0x00));
-        assert_eq!(rgb(marker::fill(T::Waiting)), (0x9d, 0x9d, 0x9d));
+        let (top, bottom) = marker::ramp(T::Ready);
+        assert_eq!(
+            (rgb(top), rgb(bottom)),
+            ((0xff, 0xe1, 0x00), (0xff, 0x8e, 0x00))
+        );
+        let (top, bottom) = marker::ramp(T::Waiting);
+        assert_eq!(
+            (rgb(top), rgb(bottom)),
+            ((0xbc, 0xbc, 0xbc), (0x89, 0x89, 0x89))
+        );
         assert_eq!(rgb(marker::OUTLINE), (0x1a, 0x10, 0x00));
     }
 

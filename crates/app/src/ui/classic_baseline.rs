@@ -16,6 +16,7 @@ const BASELINE: &str = include_str!("classic-baseline.txt");
 /// recorded.
 const VOLATILE: [&str; 10] = [
     "ongoing-card-working",
+    "topbar-pill-needs-you",
     "activity-fixtures",
     "tray-pill",
     "tray-running-and-done",

@@ -1,8 +1,9 @@
 //! The global activity tray: everything Daily has asked the user's agent to
 //! do, so nothing set in motion is lost when a panel closes.
 //!
-//! - [`pill`]: always in the top bar ("2 running · 1 needs you", animated
-//!   running glyph, badge = unseen finished + needs you).
+//! - [`pill`]: always in the top bar, in a fixed slot (v0.10.4: the most
+//!   urgent state, "1 needs you" / "2 running" / "1 failed", animated running
+//!   glyph, badge = unseen finished + needs you).
 //! - [`panel`]: the tray, grouped Needs you / Running / Queued / Failed /
 //!   Earlier today (done, 24 h): human title, kind icon, live elapsed time,
 //!   summary and result link. A row reopens its Fix/Act card or answer.
@@ -616,84 +617,182 @@ pub fn spinner(app: &App) -> &'static str {
     F[((p * 4.0) as usize).min(3)]
 }
 
-/// The always-visible pill. `None` when nothing was ever asked.
-pub fn pill(app: &App) -> Option<Element<'_, Message>> {
-    let a = &app.tray;
-    if a.list.is_empty() {
-        return None;
-    }
-    let running = a.list.iter().filter(|e| e.in_flight(app.clock.now)).count();
-    let needs = a.count(State::NeedsYou);
-    let failed = a
-        .list
-        .iter()
-        .filter(|e| e.state == State::Failed && e.unseen)
-        .count();
-    let mut parts: Vec<Element<'_, Message>> = Vec::new();
-    if running > 0 {
-        parts.push(
-            row![
-                mono(spinner(app))
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED),
-                mono(format!("{running} running"))
-                    .size(size::SMALL)
-                    .color(color::TEXT),
-            ]
-            .spacing(space::XS)
-            .align_y(Alignment::Center)
-            .into(),
-        );
-    }
-    if needs > 0 {
-        parts.push(
-            mono(format!("{needs} needs you"))
-                .size(size::SMALL)
-                .color(color::ACCENT)
-                .into(),
-        );
-    }
-    if failed > 0 {
-        parts.push(
-            mono(format!("{failed} failed"))
-                .size(size::SMALL)
-                .color(color::URGENT)
-                .into(),
-        );
-    }
-    if parts.is_empty() {
-        parts.push(
-            text("Activity")
-                .size(size::SMALL)
-                .color(color::TEXT_MUTED)
-                .into(),
-        );
-    }
-    let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
-    for (i, p) in parts.into_iter().enumerate() {
-        if i > 0 {
-            r = r.push(mono("·").size(size::SMALL).color(color::TEXT_FAINT));
+/// What the top-bar pill shows (v0.10.4): one state, most urgent first, and
+/// the badge. The full picture is in the tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillState {
+    /// Nothing was ever asked: an empty slot (the bar never shifts).
+    Idle,
+    /// Asked before, nothing live now.
+    Quiet,
+    NeedsYou(usize),
+    Running(usize),
+    Failed(usize),
+}
+
+/// The pill's state and badge count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PillModel {
+    pub state: PillState,
+    pub badge: usize,
+}
+
+impl PillModel {
+    pub fn of(app: &App) -> Self {
+        let a = &app.tray;
+        if a.list.is_empty() {
+            return Self {
+                state: PillState::Idle,
+                badge: 0,
+            };
         }
-        r = r.push(p);
+        let running = a.list.iter().filter(|e| e.in_flight(app.clock.now)).count();
+        let needs = a.count(State::NeedsYou);
+        let failed = a
+            .list
+            .iter()
+            .filter(|e| e.state == State::Failed && e.unseen)
+            .count();
+        let state = if needs > 0 {
+            PillState::NeedsYou(needs)
+        } else if running > 0 {
+            PillState::Running(running)
+        } else if failed > 0 {
+            PillState::Failed(failed)
+        } else {
+            PillState::Quiet
+        };
+        Self {
+            state,
+            badge: a.badge(),
+        }
     }
-    let badge = a.badge();
-    if badge > 0 {
-        r = r.push(
-            container(
-                mono(badge.to_string())
-                    .size(size::SMALL)
-                    .color(color::TEXT_ON_ACCENT),
-            )
-            .padding([0.0, space::XS + space::XXS])
-            .style(if theme::quest() {
-                quest::badge
-            } else {
-                theme::activity_badge
-            }),
-        );
+
+    /// The pill's label (counts over 99 read "99+").
+    pub fn label(&self) -> String {
+        match self.state {
+            PillState::Idle => String::new(),
+            PillState::Quiet => "Activity".to_owned(),
+            PillState::NeedsYou(n) => format!("{} needs you", count(n)),
+            PillState::Running(n) => format!("{} running", count(n)),
+            PillState::Failed(n) => format!("{} failed", count(n)),
+        }
     }
-    let hot = needs > 0 || running > 0;
-    let pill = button(r).padding([space::XS, space::MD]);
+
+    fn hot(&self) -> bool {
+        matches!(self.state, PillState::NeedsYou(_) | PillState::Running(_))
+    }
+}
+
+/// A count as shown in the pill: at most "99+".
+pub fn count(n: usize) -> String {
+    if n > 99 {
+        "99+".to_owned()
+    } else {
+        n.to_string()
+    }
+}
+
+/// The pill's fixed slot (v0.10.4): wide enough for the longest label
+/// ("99+ needs you", [`LABEL_CHARS`] glyphs) and a 3-glyph badge at a
+/// conservative glyph width, so the controls beside it never move when the
+/// state or a count changes, in either look.
+pub const LABEL_CHARS: f32 = 13.0;
+pub const BADGE_CHARS: f32 = 3.0;
+
+/// The badge cell's width (right-anchored in the slot).
+pub fn badge_w() -> f32 {
+    BADGE_CHARS * size::SMALL.get() * super::textfit::MONO_EM + 2.0 * (space::XS + space::XXS)
+}
+
+/// The label's budget inside the slot.
+pub fn label_w() -> f32 {
+    LABEL_CHARS * size::SMALL.get() * super::textfit::MONO_EM
+}
+
+/// The whole slot's width.
+pub fn slot_w() -> f32 {
+    2.0 * space::MD + label_w() + space::SM + badge_w()
+}
+
+/// A pill text colour (Quest: crisp ink on the parchment plate; Classic
+/// unchanged).
+fn pill_ink(c: theme::Tok) -> Color {
+    if theme::quest() {
+        quest::pill_ink(c)
+    } else {
+        c.get()
+    }
+}
+
+/// The always-visible pill, in a fixed slot (empty when nothing was ever
+/// asked).
+pub fn pill(app: &App) -> Element<'_, Message> {
+    pill_view(PillModel::of(app), spinner(app))
+}
+
+/// The pill for `m` (`glyph`: the running glyph).
+pub fn pill_view<'a>(m: PillModel, glyph: &'static str) -> Element<'a, Message> {
+    if m.state == PillState::Idle {
+        return iced::widget::Space::new()
+            .width(Length::Fixed(slot_w()))
+            .into();
+    }
+    let label = m.label();
+    let label: Element<'a, Message> = match m.state {
+        PillState::Running(_) => row![
+            mono(glyph)
+                .size(size::SMALL)
+                .color(pill_ink(color::TEXT_MUTED)),
+            mono(label).size(size::SMALL).color(pill_ink(color::TEXT)),
+        ]
+        .spacing(space::XS)
+        .align_y(Alignment::Center)
+        .into(),
+        PillState::NeedsYou(_) => mono(label)
+            .size(size::SMALL)
+            .color(pill_ink(color::ACCENT))
+            .into(),
+        PillState::Failed(_) => mono(label)
+            .size(size::SMALL)
+            .color(pill_ink(color::URGENT))
+            .into(),
+        _ => text(label)
+            .size(size::SMALL)
+            .color(pill_ink(color::TEXT_MUTED))
+            .into(),
+    };
+    // The badge sits right-anchored in its own cell (empty without one).
+    let badge: Element<'a, Message> = if m.badge > 0 {
+        let digits = mono(count(m.badge)).size(size::SMALL);
+        let digits = if theme::quest() {
+            digits.color(quest::BADGE_INK)
+        } else {
+            digits.color(color::TEXT_ON_ACCENT)
+        };
+        container(
+            container(digits)
+                .padding([0.0, space::XS + space::XXS])
+                .style(if theme::quest() {
+                    quest::badge
+                } else {
+                    theme::activity_badge
+                }),
+        )
+        .align_right(Length::Fixed(badge_w()))
+        .into()
+    } else {
+        iced::widget::Space::new()
+            .width(Length::Fixed(badge_w()))
+            .into()
+    };
+    let r = row![container(label).width(Length::Fill).clip(true), badge]
+        .spacing(space::SM)
+        .align_y(Alignment::Center);
+    let hot = m.hot();
+    let pill = button(r)
+        .padding([space::XS, space::MD])
+        .width(Length::Fixed(slot_w()));
     let pill = if theme::quest() {
         pill.style(quest::pill(hot))
     } else {
@@ -703,7 +802,7 @@ pub fn pill(app: &App) -> Option<Element<'_, Message>> {
             color::TEXT_FAINT.get()
         }))
     };
-    Some(pill.on_press(Message::Tray(Msg::Open)).into())
+    pill.on_press(Message::Tray(Msg::Open)).into()
 }
 
 /// A known row target (lists saved before v0.5.3 have an empty one).
@@ -1045,6 +1144,56 @@ pub fn panel(app: &App) -> Element<'_, Message> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// v0.10.4: the pill's slot is the same width in every state and for
+    /// every count 0-99 (badge too), in both looks, so the control after it
+    /// never moves; and every label fits its budget.
+    #[test]
+    fn pill_slot_is_stable_across_states_and_counts() {
+        use iced::widget::{row, text};
+        for kind in [theme::Kind::Classic, theme::Kind::Quest] {
+            theme::set_kind(kind);
+            let want = slot_w();
+            let mut ends = std::collections::HashSet::new();
+            for n in 0..=99usize {
+                let states = [
+                    PillState::Idle,
+                    PillState::Quiet,
+                    PillState::NeedsYou(n.max(1)),
+                    PillState::Running(n.max(1)),
+                    PillState::Failed(n.max(1)),
+                ];
+                for state in states {
+                    let m = PillModel { state, badge: n };
+                    let el = row![pill_view(m, "◐"), text("END")];
+                    let mut sim = iced_test::Simulator::with_size(
+                        crate::ui::snap::settings(),
+                        crate::ui::snap::SIZE,
+                        el,
+                    );
+                    let end = sim.find("END").expect("marker").bounds().x;
+                    ends.insert(end.to_bits());
+                    assert!((end - want).abs() < 0.01, "{kind:?} {m:?}: {end} vs {want}");
+                    let label = m.label();
+                    if !label.is_empty() {
+                        let w = sim.find(label.as_str()).expect("label").bounds().width;
+                        let budget = label_w()
+                            - if matches!(state, PillState::Running(_)) {
+                                size::SMALL.get() * super::super::textfit::MONO_EM + space::XS
+                            } else {
+                                0.0
+                            };
+                        assert!(w <= budget, "{kind:?} {label:?}: {w} > {budget}");
+                    }
+                }
+            }
+            assert_eq!(ends.len(), 1, "{kind:?}: the next control never moves");
+        }
+        theme::set_kind(theme::Kind::Classic);
+        assert_eq!(count(7), "7");
+        assert_eq!(count(120), "99+");
+    }
+
     use super::*;
     use daily_core::ResultStatus;
 

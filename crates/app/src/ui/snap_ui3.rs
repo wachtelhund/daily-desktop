@@ -535,6 +535,11 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(false, false),
         ),
         (
+            "topbar-pill-needs-you",
+            "v0.10.4: top bar, panel closed: the pill reads '1 needs you' in its fixed slot",
+            tray_app(true, false),
+        ),
+        (
             "tray-running-and-done",
             "Activity tray after closing the panels: running + finished",
             tray_app(false, true),
