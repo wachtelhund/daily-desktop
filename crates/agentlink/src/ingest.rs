@@ -1450,6 +1450,10 @@ pub fn sample_matters() -> Value {
 
 /// Longest draft or editable text the agent may send.
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
+/// An agent result's summary (and a proposal's) is the full text the matter
+/// page shows, kept whole (v0.10.9; was 4000 / 1000 chars, cut silently).
+/// Only a sanity bound, same size as a draft; cards shorten at render time.
+pub const MAX_SUMMARY_CHARS: usize = MAX_DRAFT_BYTES;
 /// Most actions in one proposal.
 pub const MAX_PROPOSAL_ACTIONS: usize = 3;
 /// Most actions on one matter.
@@ -1878,7 +1882,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
                     format!("at most {MAX_PROPOSAL_ACTIONS} actions"),
                 );
             }
-            proposal_summary = message(pr.summary, MAX_TEXT_CHARS);
+            proposal_summary = message(pr.summary, MAX_SUMMARY_CHARS);
             proposal_actions = Some(parse_actions(
                 &p("proposal.actions"),
                 &raw_actions,
@@ -1892,7 +1896,7 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             status_derived,
             format,
             notes,
-            summary: message(a.summary, MAX_TEXT_CHARS * 4),
+            summary: message(a.summary, MAX_SUMMARY_CHARS),
             draft: long_text(&mut e, &p("draft"), a.draft),
             error: short(a.error, MAX_TEXT_CHARS),
             link: a.link,
@@ -2737,6 +2741,33 @@ mod tests {
 
     fn errs(r: Result<impl std::fmt::Debug, IngestError>) -> Vec<String> {
         r.unwrap_err().errors
+    }
+
+    /// v0.10.9: a long multi-line summary (and a proposal's) is kept whole:
+    /// no 4000 / 1000 char cut, line breaks and bullets intact.
+    #[test]
+    fn long_summaries_are_kept_whole() {
+        let long: String = (1..=60)
+            .map(|i| format!("- Item {i}: call the installer about cabinet slot {i}\n"))
+            .collect::<String>()
+            + "\nLast paragraph.";
+        assert!(long.chars().count() > 3000);
+        let b = parse_agent(&json!({"schema": "v1", "source": "agent", "items": [
+            {"request_id": "r-1", "kind": "do_it", "status": "done", "summary": long},
+            {"request_id": "r-2", "kind": "do_it", "status": "needs_you",
+             "proposal": {"summary": long, "actions": []}}]}))
+        .unwrap();
+        assert_eq!(b.items[0].summary.as_deref(), Some(long.as_str()));
+        assert_eq!(b.items[1].proposal_summary.as_deref(), Some(long.as_str()));
+        // Only a sanity bound remains.
+        let huge = "x".repeat(MAX_SUMMARY_CHARS + 10);
+        let b = parse_agent(&json!({"schema": "v1", "source": "agent", "items": [
+            {"request_id": "r-3", "kind": "do_it", "status": "done", "summary": huge}]}))
+        .unwrap();
+        assert_eq!(
+            b.items[0].summary.as_ref().map(|s| s.chars().count()),
+            Some(MAX_SUMMARY_CHARS)
+        );
     }
 
     /// v0.10.8: a proactive do_it with top-level proposal actions reads them as its
