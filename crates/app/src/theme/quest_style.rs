@@ -379,26 +379,6 @@ pub fn rarity_badge(c: Color) -> container::Style {
     }
 }
 
-/// A tinted home filter chip (v0.10.0): a stone plate with the name in the
-/// colour (every rarity colour reads on stone); selected = the lighter stone
-/// and a gold edge.
-pub fn tint_chip(c: Color, selected: bool, hovered: bool) -> button::Style {
-    let (bg, trim, w) = if selected {
-        (q::STONE_LIGHT, q::GOLD, stroke::CONTROL)
-    } else if hovered {
-        (q::STONE_LIGHT, alpha(c, 0.9), stroke::HAIRLINE)
-    } else {
-        (q::STONE, alpha(c, 0.7), stroke::HAIRLINE)
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: c,
-        border: edge(trim, w, R),
-        shadow: Shadow::default(),
-        snap: true,
-    }
-}
-
 /// Fields are a paler parchment than the page.
 /// (Derived: the sampled parchment, 35 % toward white.)
 pub const FIELD: Color = Color::from_rgb(

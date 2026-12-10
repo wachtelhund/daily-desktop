@@ -1,32 +1,29 @@
-//! The rarity aura (v0.8.3; v0.8.4 polish) behind the Ongoing cards and around
-//! the full-page matter panel, in the matter's rarity colour, like loot in a fantasy game.
+//! The rarity aura (v0.8.3; v0.10.3 steady halo) behind the Ongoing cards and
+//! around the full-page matter panel and the Quest window, in the matter's
+//! rarity colour, like loot in a fantasy game.
 //!
-//! Per card: a tight halo hugging the edge (a few px, quick falloff), bands of
-//! light sliding along the rounded border at a constant speed, and for epic and
-//! legendary a few twinkles on the edge. The bands move by ARC LENGTH along the
-//! rounded rectangle ([`Path`]), so their speed is the same on the straight
-//! edges and through the corners, and they bend round a corner smoothly (v0.8.3
-//! walked the sharp rectangle and swapped each band's width and height at a
-//! corner: the 90° snap was the stutter). Nothing reaches further than
-//! [`MAX_REACH`] outside the card, so no light bleeds onto a neighbour. A
-//! working matter pulses in intensity only. Every light is a small quad whose
-//! analytic blur (GPU) makes it a soft glow; no gradients, no images.
+//! Per card: two halos hugging the edge, a tight bright one and a softer wider
+//! one, both the card's own rounded (or square, for Quest) shape blurred by the
+//! GPU into a smooth glow, even through the corners. Nothing travels, orbits or
+//! twinkles along the border any more (v0.10.3): the light is steady. A working
+//! matter breathes slowly in intensity only (the whole halo, never its place or
+//! size). Nothing reaches further than [`MAX_REACH`] outside the card, so no
+//! light bleeds onto a neighbour (the gap is 16 px).
 //!
-//! Cheap by construction: one layer behind ALL the cards draws at most
-//! [`MAX_LIGHTS`] quads per card at the places the cards were last drawn
-//! (`App::card_rects`). It animates by asking for the next frame from inside
-//! the widget on each redraw: no app message, no view rebuild and no relayout
-//! per frame, and no frames at all when nothing animates, motion is reduced
-//! or the window is not drawn (hidden windows get no redraws).
+//! Cheap by construction: one layer behind ALL the cards draws [`MAX_LIGHTS`]
+//! quads per card at the places the cards were last drawn (`App::card_rects`).
+//! Only a working matter animates, by asking for the next frame from inside the
+//! widget on each redraw: no app message, no view rebuild and no relayout per
+//! frame, and no frames at all when nothing works, motion is reduced or the
+//! window is not drawn (hidden windows get no redraws).
 //!
-//! Reduce motion: the same lights at a fixed phase (static), working cards
-//! still brighter.
+//! Reduce motion: static; working cards still brighter.
 
 use super::Message;
 use crate::motion;
 use crate::theme;
 use daily_core::matters::Rarity;
-use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Shadow, Size, Vector};
+use iced::{Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Vector};
 use iced_graphics::core::layout::{self, Layout};
 use iced_graphics::core::widget::{self, Tree, Widget, tree};
 use iced_graphics::core::{Clipboard, Shell, mouse, overlay, renderer, window};
@@ -35,21 +32,14 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-/// Light bands sliding along each card's edge.
-pub const BANDS: usize = 3;
-/// Dots per band (a band is a short chain of soft dots laid along the path, so it
-/// bends through a corner instead of snapping 90°).
-pub const BAND_DOTS: usize = 24;
-/// The most twinkles on one edge (epic, legendary).
-pub const MAX_TWINKLES: usize = 4;
-/// The most lights one card's aura draws (halo + bands + twinkles).
-pub const MAX_LIGHTS: usize = 1 + BANDS * BAND_DOTS + MAX_TWINKLES;
+/// The lights one card's aura draws: the tight inner halo and the wider soft one.
+pub const MAX_LIGHTS: usize = 2;
 /// How far any light may reach outside the card (glow included): it hugs the edge
 /// and never reaches a neighbouring card (the gap is 16 px) or far into the page.
-pub const MAX_REACH: f32 = 6.0;
-/// The bands' speed along the edge (px/s): the same on straight edges and in corners.
-pub const SPEED: f32 = 90.0;
-/// Corner radius of the cards (and the detail panel) the path follows.
+pub const MAX_REACH: f32 = 7.0;
+/// Blur of the tight, bright inner halo (px).
+pub const INNER_BLUR: f32 = 3.0;
+/// Corner radius of the cards (and the detail panel) the halo follows.
 pub const CORNER: f32 = theme::radius::LG;
 
 /// One card's aura: which card (matter id), its rarity, and whether its
@@ -62,50 +52,40 @@ pub struct Item {
 }
 
 /// How a rarity's aura looks. Working changes intensity only (alphas and the
-/// pulse), never sizes, places or speed.
+/// breath), never sizes or places.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     pub color: Color,
-    /// A hotter tint for one band (legendary's warm core).
-    pub core: Color,
-    /// Alpha of the halo hugging the edge.
+    /// Alpha of the tight, bright halo right on the edge.
+    pub inner: f32,
+    /// Alpha of the softer, wider halo.
     pub halo: f32,
-    /// Peak alpha of a band.
-    pub light: f32,
-    pub twinkles: usize,
-    /// One breath (s) and its depth (0 = steady; working cards pulse).
+    /// One breath (s) and its depth (0 = steady; working cards breathe).
     pub pulse: f32,
     pub pulse_depth: f32,
 }
 
-/// The aura of `r` (working = brighter and pulsing).
+/// The aura of `r` (working = brighter and breathing).
 pub fn look(r: Rarity, working: bool) -> Look {
     let color = theme::rarity_color(r);
-    let (halo, light, twinkles): (f32, f32, usize) = match r {
-        Rarity::Common => (0.16, 0.20, 0),
-        Rarity::Rare => (0.34, 0.50, 0),
-        Rarity::Epic => (0.40, 0.56, 3),
-        Rarity::Legendary => (0.46, 0.64, 4),
+    let (inner, halo): (f32, f32) = match r {
+        Rarity::Common => (0.42, 0.26),
+        Rarity::Rare => (0.72, 0.46),
+        Rarity::Epic => (0.78, 0.50),
+        Rarity::Legendary => (0.86, 0.56),
     };
-    let core = if r == Rarity::Legendary {
-        theme::color::RARITY_LEGENDARY_CORE.get()
-    } else {
-        color
-    };
-    let k = if working { 1.35 } else { 1.0 };
+    let k = if working { 1.2 } else { 1.0 };
     Look {
         color,
-        core,
+        inner: (inner * k).min(0.95),
         halo: (halo * k).min(0.8),
-        light: (light * k).min(0.9),
-        twinkles,
-        // ~2.4 s, calm and low amplitude.
-        pulse: 2.4,
-        pulse_depth: if working { 0.3 } else { 0.0 },
+        // A slow, calm breath of the whole halo.
+        pulse: 3.2,
+        pulse_depth: if working { 0.22 } else { 0.0 },
     }
 }
 
-/// One light: a small soft shape, blurred into a glow.
+/// One light: a soft shape, blurred into a glow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Light {
     pub bounds: Rectangle,
@@ -127,109 +107,6 @@ impl Light {
     }
 }
 
-/// A rounded rectangle's border as one path, measured by arc length: four straight
-/// edges joined by quarter circles, clockwise from the top edge's start.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Path {
-    r: Rectangle,
-    rad: f32,
-    w: f32,
-    h: f32,
-    arc: f32,
-}
-
-impl Path {
-    pub fn new(r: Rectangle, radius: f32) -> Self {
-        let rad = radius.clamp(0.0, r.width.min(r.height) / 2.0);
-        Self {
-            r,
-            rad,
-            w: (r.width - 2.0 * rad).max(0.0),
-            h: (r.height - 2.0 * rad).max(0.0),
-            arc: std::f32::consts::FRAC_PI_2 * rad,
-        }
-    }
-
-    /// Total length.
-    pub fn len(&self) -> f32 {
-        2.0 * (self.w + self.h) + 4.0 * self.arc
-    }
-
-    /// The point at arc length `s` (wrapping) and the unit tangent there
-    /// (direction of travel; the outward normal is the tangent turned left).
-    pub fn at(&self, s: f32) -> (Point, Vector) {
-        let Rectangle {
-            x,
-            y,
-            width,
-            height,
-        } = self.r;
-        let (rad, w, h, arc) = (self.rad, self.w, self.h, self.arc);
-        let mut d = s.rem_euclid(self.len().max(f32::EPSILON));
-        // Corner centres: top-right, bottom-right, bottom-left, top-left.
-        let corner = |cx: f32, cy: f32, a0: f32, d: f32| {
-            let a = a0 + if rad > 0.0 { d / rad } else { 0.0 };
-            (
-                Point::new(cx + rad * a.cos(), cy + rad * a.sin()),
-                Vector::new(-a.sin(), a.cos()),
-            )
-        };
-        use std::f32::consts::{FRAC_PI_2, PI};
-        // Top edge, left to right.
-        if d < w {
-            return (Point::new(x + rad + d, y), Vector::new(1.0, 0.0));
-        }
-        d -= w;
-        if d < arc {
-            return corner(x + width - rad, y + rad, -FRAC_PI_2, d);
-        }
-        d -= arc;
-        if d < h {
-            return (Point::new(x + width, y + rad + d), Vector::new(0.0, 1.0));
-        }
-        d -= h;
-        if d < arc {
-            return corner(x + width - rad, y + height - rad, 0.0, d);
-        }
-        d -= arc;
-        if d < w {
-            return (
-                Point::new(x + width - rad - d, y + height),
-                Vector::new(-1.0, 0.0),
-            );
-        }
-        d -= w;
-        if d < arc {
-            return corner(x + rad, y + height - rad, FRAC_PI_2, d);
-        }
-        d -= arc;
-        if d < h {
-            return (Point::new(x, y + height - rad - d), Vector::new(0.0, -1.0));
-        }
-        d -= h;
-        corner(x + rad, y + rad, PI, d.min(arc))
-    }
-
-    /// Arc lengths where segments meet (for tests).
-    #[cfg(test)]
-    fn joins(&self) -> Vec<f32> {
-        let mut s = 0.0;
-        let mut out = Vec::new();
-        for seg in [
-            self.w, self.arc, self.h, self.arc, self.w, self.arc, self.h, self.arc,
-        ] {
-            s += seg;
-            out.push(s);
-        }
-        out
-    }
-}
-
-/// Where band `i` is centred at time `t` (arc length): constant speed, evenly spaced.
-pub fn band_s(path: &Path, i: usize, t: f32) -> f32 {
-    (SPEED * t + path.len() * i as f32 / BANDS as f32).rem_euclid(path.len().max(f32::EPSILON))
-}
-
 /// The lights of one card's aura at time `t` (seconds; fixed under Reduce
 /// motion), appended to `out`. Every light stays within [`MAX_REACH`] of `card`.
 #[cfg(test)]
@@ -237,69 +114,25 @@ pub fn plan(card: Rectangle, l: &Look, t: f32, out: &mut Vec<Light>) {
     plan_with(card, CORNER, l, t, out);
 }
 
-/// [`plan`] for a shape with corners of radius `corner` (0 = square).
+/// [`plan`] for a shape with corners of radius `corner` (0 = square). The
+/// geometry never depends on `t`: only the breath (alpha) does.
 pub fn plan_with(card: Rectangle, corner: f32, l: &Look, t: f32, out: &mut Vec<Light>) {
-    let path = Path::new(card, corner);
     let breath = 1.0 + l.pulse_depth * (TAU * t / l.pulse).sin();
-    // The halo: a tight glow hugging the edge (under the card, so only the rim shows).
-    let halo_blur = MAX_REACH;
+    let corner = corner.clamp(0.0, card.width.min(card.height) / 2.0);
+    // The wide, soft halo (under the card, so only the rim shows).
     out.push(Light {
         bounds: card,
         radius: corner,
         color: with_alpha(l.color, l.halo * breath),
-        blur: halo_blur,
+        blur: MAX_REACH,
     });
-    // Bands sliding along the edge at a constant speed, corners included.
-    // Dots overlap (spacing ~ half a dot), so a band reads as one smooth stroke.
-    let dot = 5.0;
-    let blur = MAX_REACH - dot / 2.0;
-    let band = (path.len() * 0.045).clamp(44.0, 64.0);
-    for i in 0..BANDS {
-        let mid = band_s(&path, i, t);
-        let c = if i == 1 { l.core } else { l.color };
-        for k in 0..BAND_DOTS {
-            let f = k as f32 / (BAND_DOTS - 1) as f32;
-            let (p, _) = path.at(mid + (f - 0.5) * band);
-            // Brightest in the middle, fading to both ends.
-            let a = l.light * breath * (std::f32::consts::PI * f).sin().max(0.0).powf(1.5);
-            out.push(Light {
-                bounds: Rectangle {
-                    x: p.x - dot / 2.0,
-                    y: p.y - dot / 2.0,
-                    width: dot,
-                    height: dot,
-                },
-                radius: dot / 2.0,
-                color: with_alpha(c, a),
-                blur,
-            });
-        }
-    }
-    // Twinkles on the edge (epic, legendary): each fades in and out, then
-    // reappears elsewhere. They stay on the edge (no drifting off).
-    let spark = mix_white(l.core, 0.55);
-    for j in 0..l.twinkles.min(MAX_TWINKLES) {
-        let cycle = 2.6 + 0.4 * (j % 3) as f32;
-        let s = t / cycle + j as f32 * 0.618;
-        let life = s.rem_euclid(1.0);
-        let at = (j as f32 * 0.381 + s.floor() * 0.27).rem_euclid(1.0) * path.len();
-        let (p, _) = path.at(at);
-        let size = 2.5;
-        out.push(Light {
-            bounds: Rectangle {
-                x: p.x - size / 2.0,
-                y: p.y - size / 2.0,
-                width: size,
-                height: size,
-            },
-            radius: size / 2.0,
-            color: with_alpha(
-                spark,
-                (std::f32::consts::PI * life).sin() * 0.7 * breath.min(1.0),
-            ),
-            blur: 2.0,
-        });
-    }
+    // The tight, bright halo hugging the edge, on top of the wide one.
+    out.push(Light {
+        bounds: card,
+        radius: corner,
+        color: with_alpha(l.color, l.inner * breath),
+        blur: INNER_BLUR,
+    });
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
@@ -310,15 +143,6 @@ fn with_alpha(c: Color, a: f32) -> Color {
             0.0
         },
         ..c
-    }
-}
-
-fn mix_white(c: Color, k: f32) -> Color {
-    Color {
-        r: c.r + (1.0 - c.r) * k,
-        g: c.g + (1.0 - c.g) * k,
-        b: c.b + (1.0 - c.b) * k,
-        a: c.a,
     }
 }
 
@@ -415,6 +239,10 @@ struct Aura<'a> {
 struct State {
     /// The last redraw's time.
     now: Option<Instant>,
+    /// Where the cards were when the aura was last drawn: the cards record
+    /// their places while drawing (after the aura behind them), so after a
+    /// layout change one more frame puts a static aura where they now are.
+    seen: Vec<Option<Rectangle>>,
 }
 
 #[cfg(test)]
@@ -425,8 +253,20 @@ thread_local! {
 }
 
 impl Aura<'_> {
+    /// Only a working matter breathes; idle auras are static (no frames).
     fn animates(&self) -> bool {
-        !self.hidden && !self.items.is_empty() && !motion::reduced()
+        !self.hidden && !motion::reduced() && self.items.iter().any(|i| i.working)
+    }
+
+    /// The recorded places of this layer's cards (empty around own bounds).
+    fn places(&self) -> Vec<Option<Rectangle>> {
+        match self.rects {
+            Some(r) => {
+                let r = r.borrow();
+                self.items.iter().map(|i| r.get(&i.id).copied()).collect()
+            }
+            None => Vec::new(),
+        }
     }
 }
 
@@ -480,9 +320,18 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
         viewport: &Rectangle,
     ) {
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            tree.state.downcast_mut::<State>().now = Some(*now);
+            let places = if self.hidden {
+                Vec::new()
+            } else {
+                self.places()
+            };
+            let st = tree.state.downcast_mut::<State>();
+            st.now = Some(*now);
+            // The cards moved since the aura was drawn: one more frame.
+            let moved = st.seen != places;
+            st.seen = places;
             // The next frame, asked for here: no message, no relayout.
-            if self.animates() {
+            if self.animates() || moved {
                 shell.request_redraw();
             }
         }
@@ -522,6 +371,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
             );
             drop(rects);
             for l in lights {
+                // The fill sits under the content; only the blurred rim shows.
                 <iced::Renderer as renderer::Renderer>::fill_quad(
                     renderer,
                     renderer::Quad {
@@ -605,6 +455,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::Point;
     use std::time::Duration;
 
     const R: [Rarity; 4] = [
@@ -624,8 +475,8 @@ mod tests {
         v
     }
 
-    fn dist(a: Point, b: Point) -> f32 {
-        ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+    fn geometry(v: &[Light]) -> Vec<(Rectangle, f32, f32)> {
+        v.iter().map(|l| (l.bounds, l.radius, l.blur)).collect()
     }
 
     #[test]
@@ -645,101 +496,71 @@ mod tests {
         );
         let c = look(Rarity::Common, false).color;
         assert!(c.r > 0.9 && c.g > 0.9 && c.b > 0.97, "{c:?}");
-        let halo = |r| look(r, false).halo;
-        assert!(halo(Rarity::Common) >= 0.1);
+        // Every light of a card is in its rarity colour.
+        for r in R {
+            for l in lights(r, false, 0.0) {
+                assert_eq!(hex(l.color), hex(look(r, false).color), "{r:?}");
+            }
+        }
+        // Rarer = brighter.
         for w in R.windows(2) {
-            assert!(halo(w[0]) < halo(w[1]), "{:?} < {:?}", w[0], w[1]);
-        }
-        assert_eq!(
-            R.map(|r| look(r, false).twinkles > 0),
-            [false, false, true, true]
-        );
-    }
-
-    /// The path is the rounded border, measured by arc length: continuous in
-    /// position and tangent at every join, and a step of `d` along it moves `d`.
-    #[test]
-    fn path_is_continuous_and_arc_length_parameterized() {
-        let p = Path::new(card(), CORNER);
-        let expect = 2.0 * (480.0 + 260.0 - 4.0 * CORNER) + TAU * CORNER;
-        assert!((p.len() - expect).abs() < 1e-2, "{} vs {expect}", p.len());
-        for s in p.joins() {
-            let (a, ta) = p.at(s - 1e-3);
-            let (b, tb) = p.at(s + 1e-3);
-            assert!(dist(a, b) < 0.01, "position jumps at {s}: {a:?} {b:?}");
+            let (a, b) = (look(w[0], false), look(w[1], false));
             assert!(
-                (ta.x - tb.x).abs() < 0.01 && (ta.y - tb.y).abs() < 0.01,
-                "tangent jumps at {s}: {ta:?} {tb:?}"
+                a.inner < b.inner && a.halo < b.halo,
+                "{:?} < {:?}",
+                w[0],
+                w[1]
             );
         }
-        // On the border: corners round, the top edge flat, tangents unit length.
-        let (top, t) = p.at(10.0);
-        assert_eq!((top.y, t), (100.0, Vector::new(1.0, 0.0)));
-        for k in 0..2000 {
-            let (_, t) = p.at(k as f32 * 0.77);
-            assert!(((t.x * t.x + t.y * t.y).sqrt() - 1.0).abs() < 1e-4);
-        }
-        // Small equal steps anywhere (corners included) cover equal distances.
-        let d = 0.5;
-        let mut s = 0.0;
-        while s < p.len() {
-            let step = dist(p.at(s).0, p.at(s + d).0);
-            assert!((step - d).abs() < 0.01, "at {s}: {step}");
-            s += 0.25;
+    }
+
+    /// v0.10.3: the glow itself is stronger than before. The old peaks per
+    /// rarity (the brightest band light, idle) were 0.20 / 0.50 / 0.56 / 0.64
+    /// and the old halo 0.16 / 0.34 / 0.40 / 0.46.
+    #[test]
+    fn the_glow_is_stronger_than_before() {
+        let old_peak = [0.20, 0.50, 0.56, 0.64];
+        let old_halo = [0.16, 0.34, 0.40, 0.46];
+        for (i, r) in R.into_iter().enumerate() {
+            let v = lights(r, false, 0.0);
+            let peak = v.iter().map(|l| l.color.a).fold(0.0, f32::max);
+            assert!(peak > old_peak[i], "{r:?} peak {peak}");
+            assert!(look(r, false).halo > old_halo[i], "{r:?} halo");
+            // A tight bright halo and a softer wider one.
+            assert_eq!(v.len(), MAX_LIGHTS);
+            assert!(v[0].blur > v[1].blur && v[1].color.a > v[0].color.a);
         }
     }
 
-    /// The v0.8.3 stutter: sampled at equal time steps (60 fps), a band's centre
-    /// moves the same distance along the edge everywhere, through the corners too.
+    /// Nothing moves round the perimeter: the geometry is identical at any time,
+    /// idle or working.
     #[test]
-    fn bands_move_at_a_constant_speed_round_the_corners() {
-        let p = Path::new(card(), CORNER);
-        let dt = 1.0 / 60.0;
-        let per_frame = SPEED * dt;
-        let mut corners_seen = 0;
-        let frames = (p.len() / per_frame) as usize + 2;
-        for f in 0..frames {
-            let (t0, t1) = (f as f32 * dt, (f + 1) as f32 * dt);
-            let (s0, s1) = (band_s(&p, 0, t0), band_s(&p, 0, t1));
-            let ds = (s1 - s0).rem_euclid(p.len());
-            assert!((ds - per_frame).abs() < 1e-2, "frame {f}: {ds}");
-            let chord = dist(p.at(s0).0, p.at(s1).0);
-            // Chord vs arc: equal on straight edges, at most a hair shorter on a corner.
-            assert!(
-                chord <= ds + 1e-3 && chord > ds * 0.98,
-                "frame {f}: {chord} vs {ds}"
-            );
-            if p.at(s0).1 != p.at(s1).1 && (p.at(s0).1.x * p.at(s0).1.y) != 0.0 {
-                corners_seen += 1;
+    fn no_moving_light() {
+        for r in R {
+            for working in [false, true] {
+                let g0 = geometry(&lights(r, working, 0.0));
+                for k in 1..200 {
+                    let t = k as f32 * 0.037;
+                    assert_eq!(
+                        geometry(&lights(r, working, t)),
+                        g0,
+                        "{r:?} {working} t={t}"
+                    );
+                }
             }
-            // The band's dots stay evenly spaced along the path as it bends.
-            let mut v = vec![];
-            plan(card(), &look(Rarity::Rare, false), t0, &mut v);
-            let dots = &v[1..1 + BAND_DOTS];
-            let c = |l: &Light| Point::new(l.bounds.center_x(), l.bounds.center_y());
-            for w in dots.windows(2) {
-                let gap = dist(c(&w[0]), c(&w[1]));
-                assert!(
-                    gap > 1.0 && gap <= 2.8 + 1e-3,
-                    "frame {f}: gap {gap} (overlapping)"
-                );
-            }
+            // Idle is perfectly static, alpha included.
+            assert_eq!(lights(r, false, 0.0), lights(r, false, 2.7));
         }
-        assert!(corners_seen > 0, "went round at least one corner");
     }
 
     #[test]
-    fn tight_halo_never_reaches_a_neighbour() {
+    fn halo_never_reaches_a_neighbour() {
         let c = card();
         for r in R {
             for working in [false, true] {
-                for k in 0..300 {
+                for k in 0..100 {
                     for l in lights(r, working, k as f32 * 0.07) {
-                        assert!(
-                            (0.0..=1.0).contains(&l.color.a),
-                            "{r:?} alpha {}",
-                            l.color.a
-                        );
+                        assert!((0.0..=1.0).contains(&l.color.a), "{r:?} {}", l.color.a);
                         let e = l.extent();
                         assert!(
                             e.x >= c.x - MAX_REACH - 1e-3
@@ -757,32 +578,25 @@ mod tests {
     }
 
     /// Working changes intensity only: the same lights in the same places,
-    /// brighter and pulsing.
+    /// brighter and breathing slowly.
     #[test]
-    fn working_changes_alpha_not_extent() {
+    fn working_breathes_in_alpha_only() {
         for r in R {
             for k in 0..40 {
                 let t = k as f32 * 0.13;
-                let (idle, busy) = (lights(r, false, t), lights(r, true, t));
-                assert_eq!(idle.len(), busy.len());
-                for (a, b) in idle.iter().zip(&busy) {
-                    assert_eq!((a.bounds, a.blur, a.radius), (b.bounds, b.blur, b.radius));
-                }
+                assert_eq!(
+                    geometry(&lights(r, false, t)),
+                    geometry(&lights(r, true, t))
+                );
             }
-            // Idle is steady; working breathes (~2.4 s).
-            let halo = |w: bool, t: f32| lights(r, w, t)[0].color.a;
-            assert_eq!(halo(false, 0.3), halo(false, 1.5));
-            assert!((halo(true, 0.6) - halo(true, 1.8)).abs() > 0.02, "{r:?}");
-            assert!(halo(true, 0.0) > halo(false, 0.0));
+            let a = |w: bool, t: f32| lights(r, w, t)[1].color.a;
+            assert!((a(true, 0.8) - a(true, 2.4)).abs() > 0.02, "{r:?} breathes");
+            assert!(a(true, 0.0) > a(false, 0.0));
         }
     }
 
     #[test]
-    fn the_aura_moves_with_time_and_stands_still_when_reduced() {
-        for r in R {
-            assert_ne!(lights(r, false, 0.0), lights(r, false, 1.3), "{r:?} moves");
-            assert!(lights(r, false, 0.0).len() <= MAX_LIGHTS);
-        }
+    fn reduce_motion_is_static() {
         let o = Instant::now();
         let later = o + Duration::from_secs(7);
         assert_eq!(clock(o, later, true), 0.0);
@@ -791,8 +605,8 @@ mod tests {
             lights(Rarity::Legendary, true, clock(o, o, true)),
             lights(Rarity::Legendary, true, clock(o, later, true))
         );
-        // Reduce motion: static, and a working card is still brighter.
-        let a = |w| lights(Rarity::Epic, w, 0.0)[0].color.a;
+        // Static, and a working card is still brighter.
+        let a = |w| lights(Rarity::Epic, w, 0.0)[1].color.a;
         assert!(a(true) > a(false));
     }
 
@@ -806,54 +620,48 @@ mod tests {
             working,
         };
         let v = lights_for(&[item(false)], None, panel, CORNER, 0.5);
-        assert!(!v.is_empty());
-        assert_eq!(v[0].bounds, panel);
+        assert_eq!(v.len(), MAX_LIGHTS);
+        assert!(v.iter().all(|l| l.bounds == panel && l.radius == CORNER));
         assert_eq!(v[0].color.r, look(Rarity::Epic, false).color.r);
-        let busy = lights_for(&[item(true)], None, panel, CORNER, 0.5);
-        assert!(
-            busy[0].color.a > v[0].color.a,
-            "pulses brighter while working"
-        );
+        let busy = lights_for(&[item(true)], None, panel, CORNER, 0.0);
+        assert!(busy[1].color.a > v[1].color.a, "brighter while working");
         // In the cards layer an unknown card draws nothing.
         assert!(lights_for(&[item(false)], Some(&HashMap::new()), panel, CORNER, 0.5).is_empty());
     }
 
-    /// Quest's matter window is square: the same aura follows square corners
-    /// (constant speed along the edge, still within MAX_REACH).
+    /// Quest's matter window is square: the halo has square corners too.
     #[test]
     fn square_corners_for_the_quest_window() {
         let w = Rectangle::new(Point::new(40.0, 80.0), Size::new(900.0, 500.0));
-        let p = Path::new(w, 0.0);
-        assert!((p.len() - 2.0 * (900.0 + 500.0)).abs() < 1e-2);
-        assert_eq!(p.at(0.0).0, Point::new(40.0, 80.0));
-        assert_eq!(p.at(900.0).0, Point::new(940.0, 80.0));
-        for k in 0..200 {
-            let t = k as f32 * 0.11;
+        for working in [false, true] {
             let mut v = vec![];
-            plan_with(w, 0.0, &look(Rarity::Legendary, k % 2 == 0), t, &mut v);
-            assert_eq!(v[0].radius, 0.0, "the halo is square too");
-            for l in &v {
-                let e = l.extent();
-                assert!(
-                    e.x >= w.x - MAX_REACH - 1e-3
-                        && e.y >= w.y - MAX_REACH - 1e-3
-                        && e.x + e.width <= w.x + w.width + MAX_REACH + 1e-3
-                        && e.y + e.height <= w.y + w.height + MAX_REACH + 1e-3
-                );
-            }
-            let ds = (band_s(&p, 0, t + 1.0 / 60.0) - band_s(&p, 0, t)).rem_euclid(p.len());
-            assert!((ds - SPEED / 60.0).abs() < 1e-2);
+            plan_with(w, 0.0, &look(Rarity::Legendary, working), 1.0, &mut v);
+            assert!(v.iter().all(|l| l.radius == 0.0 && l.bounds == w));
+            assert!(v.iter().all(|l| l.blur <= MAX_REACH));
         }
         let item = Item {
             id: "m".into(),
             rarity: Rarity::Rare,
             working: false,
         };
-        assert_eq!(lights_for(&[item], None, w, 0.0, 0.0)[0].radius, 0.0);
+        assert!(
+            lights_for(&[item], None, w, 0.0, 0.0)
+                .iter()
+                .all(|l| l.radius == 0.0)
+        );
+        // A radius larger than the shape is clamped (smooth, never inverted).
+        let mut v = vec![];
+        plan_with(
+            Rectangle::new(Point::ORIGIN, Size::new(40.0, 20.0)),
+            99.0,
+            &look(Rarity::Rare, false),
+            0.0,
+            &mut v,
+        );
+        assert!(v.iter().all(|l| l.radius == 10.0));
     }
 
-    /// Frame work is a fixed number of quads per card, whatever the layout:
-    /// 15 cards at 60 fps for 10 s stay far inside a frame's budget.
+    /// Frame work is a fixed number of quads per card, whatever the layout.
     #[test]
     fn frame_work_is_bounded_per_card() {
         let mut v = Vec::with_capacity(15 * MAX_LIGHTS);
@@ -861,17 +669,16 @@ mod tests {
         for f in 0..600 {
             v.clear();
             for i in 0..15 {
-                let r = R[i % 4];
                 let c = Rectangle::new(
                     Point::new((i % 2) as f32 * 520.0, (i / 2) as f32 * 300.0),
                     Size::new(500.0, 280.0),
                 );
-                plan(c, &look(r, i % 3 == 0), f as f32 / 60.0, &mut v);
+                plan(c, &look(R[i % 4], i % 3 == 0), f as f32 / 60.0, &mut v);
             }
-            assert!(v.len() <= 15 * MAX_LIGHTS);
+            assert_eq!(v.len(), 15 * MAX_LIGHTS);
         }
         assert!(
-            start.elapsed() < Duration::from_millis(1500),
+            start.elapsed() < Duration::from_millis(500),
             "{:?}",
             start.elapsed()
         );

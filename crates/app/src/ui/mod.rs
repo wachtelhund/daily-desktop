@@ -559,9 +559,8 @@ fn boot() -> (App, Task<Message>) {
     app.agent_name = Some(crate::agent::agent_name());
     // No agent yet (a fresh install has none): ask for it, skippable.
     app.offer_onboarding();
-    app.find.persist = true;
     startup::mark("boot done");
-    (app, Task::batch([behavior::load(), find::load()]))
+    (app, behavior::load())
 }
 
 impl App {
@@ -2412,7 +2411,7 @@ impl App {
             return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
         // Esc in the home search field (it already let go of the key):
-        // clear the query first, leave the field on the next.
+        // close the search (v0.10.3).
         if p.key == keys::K::Escape && p.captured && self.home_list() {
             return self.find_escape();
         }

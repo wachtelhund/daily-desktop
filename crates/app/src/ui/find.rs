@@ -1,264 +1,49 @@
-//! Find & filter on the home list (v0.10.0): a search field in the Ongoing
-//! header (⌘F), filter chips (state, rarity, source; OR within a group, AND
-//! across groups, with counts) and keyboard navigation over the cards
+//! Find on the home list (v0.10.0; v0.10.3 hidden until ⌘F): a compact
+//! search field in the Ongoing / Quest Log header that only appears when ⌘F
+//! asks for it and closes on Esc, and keyboard navigation over the cards
 //! (j / k / ↑ / ↓ move a focus ring, ↵ opens, Esc goes back keeping it).
 //!
-//! Everything is computed in `update` ([`App::refresh_find`]) into [`Out`];
-//! the view only reads it. The chip selection persists in the store's kv
-//! table (`ui.home.filters`), written off the UI thread. The query does not.
+//! v0.10.3: no filter chips, no source filter, no persisted filter state. The
+//! list draws attention by rarity and its ordering alone. Old state files
+//! may still hold a `ui.home.filters` entry: it is never read (ignored).
 //!
-//! Extension point: [`EXTRAS`] adds chips with a predicate on the app and
-//! the matter (e.g. an extra source chip or a "Snoozed" toggle) without
-//! touching the matching, the counts or the view.
+//! Everything is computed in `update` ([`App::refresh_find`]) into [`Out`];
+//! the view only reads it. The query is not persisted.
 
 use super::fuzzy;
-use super::widgets::{faint, keys, label, mono, muted, text};
+use super::widgets::{faint, keys, muted, text};
 use super::{App, Message, Page};
 use crate::theme::{self, color, layout, size, space};
-use daily_core::matters::{Matter, MatterSource, MatterSourceType, MatterState, Rarity};
+use daily_core::matters::{Matter, MatterSource, MatterSourceType};
 use iced::widget::{Space, button, column, container, rich_text, row, text_input};
 use iced::{Alignment, Element, Font, Length, Rectangle, Task};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// The search field's widget id (⌘F focuses it).
 pub const INPUT_ID: &str = "home-find";
-/// Store kv key of the persisted chip selection.
-pub const KV_KEY: &str = "ui.home.filters";
 /// Room kept above / below a card scrolled into view.
 const REVEAL_MARGIN: f32 = space::XL;
 
-// --- Chips --------------------------------------------------------------------------
-
-/// A row of chips; chips in one group are OR'ed, groups are AND'ed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Group {
-    State,
-    Rarity,
-    Source,
-    /// Toggles registered in [`EXTRAS`] (e.g. "Snoozed").
-    Show,
-}
-
-impl Group {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::State => "STATE",
-            Self::Rarity => "RARITY",
-            Self::Source => "SOURCE",
-            Self::Show => "SHOW",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum StateChip {
-    /// The matter is active: something is up to the user.
-    NeedsYou,
-    Waiting,
-    Blocked,
-    Done,
-}
-
-const STATES: [StateChip; 4] = [
-    StateChip::NeedsYou,
-    StateChip::Waiting,
-    StateChip::Blocked,
-    StateChip::Done,
-];
-const RARITIES: [Rarity; 4] = [
-    Rarity::Common,
-    Rarity::Rare,
-    Rarity::Epic,
-    Rarity::Legendary,
-];
-
-/// Where a matter's evidence comes from, as a chip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Src {
-    Mail,
-    Discord,
-    Arc,
-    Pr,
-    Issue,
-    Event,
-    Doc,
-    Other,
-}
-
-const SOURCES: [Src; 8] = [
-    Src::Mail,
-    Src::Discord,
-    Src::Arc,
-    Src::Pr,
-    Src::Issue,
-    Src::Event,
-    Src::Doc,
-    Src::Other,
-];
-
-impl Src {
-    pub fn of(s: &MatterSource) -> Self {
-        use MatterSourceType as T;
-        match s.kind {
-            T::Mail | T::Thread => Self::Mail,
-            T::Discord => Self::Discord,
-            T::Arc => Self::Arc,
-            T::Pr => Self::Pr,
-            T::Issue => Self::Issue,
-            T::Event => Self::Event,
-            T::Doc => Self::Doc,
-            // A new-style ref to a declared source: go by its id.
-            T::Other => match s.source_id.as_deref() {
-                Some("mail") => Self::Mail,
-                Some("calendar") => Self::Event,
-                Some("arc") => Self::Arc,
-                Some("discord") => Self::Discord,
-                _ => Self::Other,
-            },
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Mail => "mail",
-            Self::Discord => "discord",
-            Self::Arc => "arc",
-            Self::Pr => "pr",
-            Self::Issue => "issue",
-            Self::Event => "event",
-            Self::Doc => "doc",
-            Self::Other => "other",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Mail => "Mail",
-            Self::Discord => "Discord",
-            Self::Arc => "Arc",
-            Self::Pr => "GitHub PR",
-            Self::Issue => "GitHub issue",
-            Self::Event => "Event",
-            Self::Doc => "Doc",
-            Self::Other => "Other",
-        }
-    }
-}
-
-/// A registered extra chip: its group, a stable key (persisted), its label
-/// and whether a matter has it.
-pub struct Extra {
-    pub group: Group,
-    pub key: &'static str,
-    pub label: &'static str,
-    pub test: fn(&App, &Matter) -> bool,
-    /// Matters with it are kept off the list, and out of the other chips'
-    /// counts, unless this chip is selected (they are shown elsewhere, e.g.
-    /// the Snoozed section: see [`Out::aside`]).
-    pub hides: bool,
-}
-
-/// Extra chips, added by other features at merge (a few lines each), e.g.
-/// `Extra { group: Group::Source, key: "crm", label: "CRM",
-/// test: |_, m| m.tags.iter().any(|t| t == "crm") }` or a `Group::Show`
-/// "Snoozed" toggle. Source extras sit after the source chips; `Show`
-/// extras form their own group. Matching, counts, persistence and the view
-/// pick them up as they are.
-pub const EXTRAS: &[Extra] = &[
-    // v0.10.0 (daily-ui): snoozed matters wait in the Snoozed section.
-    Extra {
-        group: Group::Show,
-        key: "snoozed",
-        label: "Snoozed",
-        test: |a, m| a.is_snoozed(&m.id),
-        hides: true,
-    },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Chip {
-    State(StateChip),
-    Rarity(Rarity),
-    Source(Src),
-    /// An [`EXTRAS`] entry, by key.
-    Extra(&'static str),
-}
-
-impl Chip {
-    pub fn group(self) -> Group {
-        match self {
-            Self::State(_) => Group::State,
-            Self::Rarity(_) => Group::Rarity,
-            Self::Source(_) => Group::Source,
-            Self::Extra(k) => extra(k).map_or(Group::Show, |e| e.group),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::State(s) => match s {
-                StateChip::NeedsYou => "Needs you",
-                StateChip::Waiting => "Waiting",
-                StateChip::Blocked => "Blocked",
-                StateChip::Done => "Done",
-            },
-            Self::Rarity(r) => theme::rarity_label(r),
-            Self::Source(s) => s.label(),
-            Self::Extra(k) => extra(k).map_or(k, |e| e.label),
-        }
-    }
-
-    /// Stable key for the store: `state:waiting`, `rarity:epic`, `source:pr`, `extra:<key>`.
-    pub fn key(self) -> String {
-        match self {
-            Self::State(s) => format!(
-                "state:{}",
-                match s {
-                    StateChip::NeedsYou => "needs_you",
-                    StateChip::Waiting => "waiting",
-                    StateChip::Blocked => "blocked",
-                    StateChip::Done => "done",
-                }
-            ),
-            Self::Rarity(r) => format!("rarity:{}", theme::rarity_label(r).to_lowercase()),
-            Self::Source(s) => format!("source:{}", s.key()),
-            Self::Extra(k) => format!("extra:{k}"),
-        }
-    }
-
-    /// The chip for `key`; `None` for unknown keys (dropped on load).
-    pub fn from_key(key: &str) -> Option<Self> {
-        let (g, v) = key.split_once(':')?;
-        match g {
-            "state" => STATES.into_iter().map(Self::State).find(|c| c.key() == key),
-            "rarity" => Rarity::parse(v).map(Self::Rarity),
-            "source" => SOURCES.into_iter().find(|s| s.key() == v).map(Self::Source),
-            "extra" => extra(v).map(|e| Self::Extra(e.key)),
-            _ => None,
-        }
-    }
-}
-
-fn extra(key: &str) -> Option<&'static Extra> {
-    EXTRAS.iter().find(|e| e.key == key)
-}
-
-/// Whether matter `m` carries chip `c` (`ext`: the [`EXTRAS`] predicate).
-fn has(c: Chip, m: &Matter, ext: &dyn Fn(&'static str, &Matter) -> bool) -> bool {
-    match c {
-        Chip::State(s) => {
-            m.state
-                == match s {
-                    StateChip::NeedsYou => MatterState::Active,
-                    StateChip::Waiting => MatterState::Waiting,
-                    StateChip::Blocked => MatterState::Blocked,
-                    StateChip::Done => MatterState::Done,
-                }
-        }
-        Chip::Rarity(r) => m.rarity == r,
-        Chip::Source(s) => m.sources.iter().any(|x| Src::of(x) == s),
-        Chip::Extra(k) => ext(k, m),
+/// A ref's kind, as searchable words ("discord" finds a Discord-backed matter).
+/// Search only: never shown as a badge or a filter.
+fn kind_label(s: &MatterSource) -> &'static str {
+    use MatterSourceType as T;
+    match s.kind {
+        T::Mail | T::Thread => "Mail",
+        T::Discord => "Discord",
+        T::Arc => "Arc",
+        T::Pr => "GitHub PR",
+        T::Issue => "GitHub issue",
+        T::Event => "Event",
+        T::Doc => "Doc",
+        T::Other => match s.source_id.as_deref() {
+            Some("mail") => "Mail",
+            Some("calendar") => "Event",
+            Some("arc") => "Arc",
+            Some("discord") => "Discord",
+            _ => "Other",
+        },
     }
 }
 
@@ -316,7 +101,7 @@ fn fields<'a>(
         if let Some(l) = label(s) {
             v.push((Field::Source, l));
         }
-        v.push((Field::Source, Src::of(s).label()));
+        v.push((Field::Source, kind_label(s)));
     }
     v.extend(m.tags.iter().map(|t| (Field::Tag, t.as_str())));
     v
@@ -373,22 +158,19 @@ fn search<'a>(
 
 // --- The computation ----------------------------------------------------------------
 
-/// The filter's result, rebuilt in `update` when data, query or chips change.
+/// The search's result, rebuilt in `update` when data or the query change.
 #[derive(Debug, Default)]
 pub struct Out {
-    /// A query or a chip is set: only `keep` is shown.
+    /// A query is set: only `keep` is shown.
     pub active: bool,
     keep: HashSet<String>,
     /// Search hits by matter id (only with a query).
     pub hits: HashMap<String, Hit>,
-    /// The chips to show, in order, with their counts: matters that pass the
-    /// search and every *other* group and carry the chip.
-    pub chips: Vec<(Chip, u32)>,
     /// Matters shown, of all on the list.
     pub shown: usize,
     pub total: usize,
-    /// Matters a hiding extra keeps off the list (snoozed) that pass the
-    /// search and every chip group: what their own section shows.
+    /// Matters kept off the list (snoozed) that match the search: what
+    /// their own section shows.
     aside: HashSet<String>,
 }
 
@@ -397,208 +179,52 @@ impl Out {
         !self.active || self.keep.contains(id)
     }
 
-    /// Kept off the list by a hiding extra, but matching the search and the
-    /// chips (always true when nothing is set).
+    /// Kept off the list (snoozed) but matching the search (always true
+    /// when there is no query).
     pub fn aside(&self, id: &str) -> bool {
         !self.active || self.aside.contains(id)
     }
 }
 
-/// Filter `universe` (indices into `matters`, the home list) by `query` and
-/// `selected` chips. `label`: a ref's declared source label; `ext`: the
-/// [`EXTRAS`] predicate; `extras`: the registered extras (group, key).
-#[cfg(test)]
+/// Search `universe` (indices into `matters`, the home list) for `query`.
+/// `label`: a ref's declared source label; `hidden`: matters kept off the
+/// list (snoozed), which land in [`Out::aside`] when they match.
 pub fn compute<'a>(
     matters: &'a [Matter],
     universe: &[u32],
     query: &str,
-    selected: &BTreeSet<Chip>,
     label: &dyn Fn(&MatterSource) -> Option<&'a str>,
-    ext: &dyn Fn(&'static str, &Matter) -> bool,
-    extras: &[(Group, &'static str)],
+    hidden: &dyn Fn(&Matter) -> bool,
 ) -> Out {
-    compute_with(matters, universe, query, selected, label, ext, extras, &[])
-}
-
-/// [`compute`] with `hiding`: the keys of extras with [`Extra::hides`]. A
-/// matter carrying one is left out (list and counts) unless its chip is
-/// selected; it lands in [`Out::aside`] when it matches everything else.
-#[allow(clippy::too_many_arguments)]
-pub fn compute_with<'a>(
-    matters: &'a [Matter],
-    universe: &[u32],
-    query: &str,
-    selected: &BTreeSet<Chip>,
-    label: &dyn Fn(&MatterSource) -> Option<&'a str>,
-    ext: &dyn Fn(&'static str, &Matter) -> bool,
-    extras: &[(Group, &'static str)],
-    hiding: &[&'static str],
-) -> Out {
-    // Visible on the list, not counting the hiding rule of `except`.
-    let visible = |m: &Matter, except: Option<&'static str>| {
-        hiding
-            .iter()
-            .all(|&k| Some(k) == except || selected.contains(&Chip::Extra(k)) || !ext(k, m))
-    };
     let words = words(query);
-    let ms: Vec<&Matter> = universe
-        .iter()
-        .filter_map(|&i| matters.get(i as usize))
-        .collect();
-    let mut hits = HashMap::new();
-    let text_ok: Vec<bool> = ms
-        .iter()
-        .map(|m| {
-            if words.is_empty() {
-                return true;
-            }
-            match search(&words, m, label) {
+    let mut out = Out {
+        active: !words.is_empty(),
+        ..Out::default()
+    };
+    for m in universe.iter().filter_map(|&i| matters.get(i as usize)) {
+        let off = hidden(m);
+        if !off {
+            out.total += 1;
+        }
+        let ok = words.is_empty()
+            || match search(&words, m, label) {
                 Some(h) => {
-                    hits.insert(m.id.clone(), h);
+                    out.hits.insert(m.id.clone(), h);
                     true
                 }
                 None => false,
-            }
-        })
-        .collect();
-    let passes = |g: Group, m: &Matter| {
-        let mut sel = selected.iter().filter(|c| c.group() == g).peekable();
-        sel.peek().is_none() || sel.any(|&c| has(c, m, ext))
-    };
-    const GROUPS: [Group; 4] = [Group::State, Group::Rarity, Group::Source, Group::Show];
-    let pass_all_but = |skip: Option<Group>, m: &Matter| {
-        GROUPS
-            .iter()
-            .filter(|&&g| Some(g) != skip)
-            .all(|&g| passes(g, m))
-    };
-    // Candidates: every state and rarity; the sources present (or chosen);
-    // the registered extras.
-    let mut cand: Vec<Chip> = STATES.into_iter().map(Chip::State).collect();
-    cand.extend(RARITIES.into_iter().map(Chip::Rarity));
-    cand.extend(
-        SOURCES
-            .into_iter()
-            .map(Chip::Source)
-            .filter(|&c| selected.contains(&c) || ms.iter().any(|m| has(c, m, ext))),
-    );
-    for g in [Group::Source, Group::Show] {
-        cand.extend(
-            extras
-                .iter()
-                .filter(|(eg, _)| *eg == g)
-                .map(|&(_, k)| Chip::Extra(k)),
-        );
-    }
-    cand.sort_by_key(|c| c.group());
-    let chips = cand
-        .into_iter()
-        .map(|c| {
-            let own = match c {
-                Chip::Extra(k) => Some(k),
-                _ => None,
             };
-            let n = ms
-                .iter()
-                .zip(&text_ok)
-                .filter(|&(m, &ok)| {
-                    ok && has(c, m, ext) && pass_all_but(Some(c.group()), m) && visible(m, own)
-                })
-                .count() as u32;
-            (c, n)
-        })
-        .collect();
-    let keep: HashSet<String> = ms
-        .iter()
-        .zip(&text_ok)
-        .filter(|&(m, &ok)| ok && pass_all_but(None, m) && visible(m, None))
-        .map(|(m, _)| m.id.clone())
-        .collect();
-    let aside: HashSet<String> = ms
-        .iter()
-        .zip(&text_ok)
-        .filter(|&(m, &ok)| ok && pass_all_but(None, m) && !visible(m, None))
-        .map(|(m, _)| m.id.clone())
-        .collect();
-    Out {
-        active: !words.is_empty() || !selected.is_empty(),
-        shown: keep.len(),
-        total: ms.iter().filter(|m| visible(m, None)).count(),
-        keep,
-        hits,
-        chips,
-        aside,
+        if !ok {
+            continue;
+        }
+        if off {
+            out.aside.insert(m.id.clone());
+        } else {
+            out.keep.insert(m.id.clone());
+        }
     }
-}
-
-// --- Persistence --------------------------------------------------------------------
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Saved {
-    v: u32,
-    chips: Vec<String>,
-}
-
-pub fn encode(sel: &BTreeSet<Chip>) -> String {
-    serde_json::to_string(&Saved {
-        v: 1,
-        chips: sel.iter().map(|c| c.key()).collect(),
-    })
-    .unwrap_or_default()
-}
-
-/// The saved chips; unknown or unreadable entries are dropped.
-pub fn decode(s: &str) -> BTreeSet<Chip> {
-    serde_json::from_str::<Saved>(s)
-        .map(|s| s.chips.iter().filter_map(|k| Chip::from_key(k)).collect())
-        .unwrap_or_default()
-}
-
-pub fn save_to(store: &daily_store::Store, sel: &BTreeSet<Chip>) -> Result<(), String> {
-    store
-        .set_kv(KV_KEY, &encode(sel))
-        .map_err(|e| e.to_string())
-}
-
-pub fn load_from(store: &daily_store::Store) -> BTreeSet<Chip> {
-    store
-        .get_kv(KV_KEY)
-        .ok()
-        .flatten()
-        .map(|s| decode(&s))
-        .unwrap_or_default()
-}
-
-/// Read the saved chips off the UI thread (boot).
-pub fn load() -> Task<Message> {
-    Task::perform(
-        async {
-            daily_store::Store::open(&daily_store::default_path())
-                .map(|s| load_from(&s))
-                .unwrap_or_default()
-                .into_iter()
-                .map(Chip::key)
-                .collect::<Vec<_>>()
-        },
-        |keys| Message::Find(Msg::Loaded(keys)),
-    )
-}
-
-fn save(sel: &BTreeSet<Chip>) -> Task<Message> {
-    let sel = sel.clone();
-    Task::perform(
-        async move {
-            daily_store::Store::open(&daily_store::default_path())
-                .map_err(|e| e.to_string())
-                .and_then(|s| save_to(&s, &sel))
-        },
-        |r| {
-            if let Err(e) = r {
-                log::warn!("save home filters: {e}");
-            }
-        },
-    )
-    .discard()
+    out.shown = out.keep.len();
+    out
 }
 
 // --- State & messages -----------------------------------------------------------------
@@ -608,24 +234,18 @@ pub enum Msg {
     Query(String),
     /// ↵ in the search field: open the focused (else the first) matter.
     Submit,
-    Toggle(Chip),
-    /// "Clear": the query and every chip.
+    /// Close the search: clear the query and hide the field.
     Clear,
-    /// The saved chips (keys), read at boot.
-    Loaded(Vec<String>),
 }
 
 #[derive(Default)]
 pub struct Find {
     pub query: String,
-    pub selected: BTreeSet<Chip>,
+    /// The search field is shown (⌘F opened it; Esc closes it).
+    pub open: bool,
     /// The card with the keyboard focus ring (matter id).
     pub focus: Option<String>,
     pub out: Out,
-    /// Save chip changes to the store (the app; off in tests and snaps).
-    pub persist: bool,
-    /// The user changed the chips before the saved ones arrived.
-    touched: bool,
     /// The visible part of the page (content coordinates), as last drawn.
     viewport: Cell<Option<Rectangle>>,
     /// Where each card / quiet row is laid out (by matter id).
@@ -642,31 +262,26 @@ impl App {
             && !self.first_run.is_first_run()
     }
 
-    /// Rebuild [`Find::out`] (data, query or chips changed).
+    /// Rebuild [`Find::out`] (data or query changed).
     pub(super) fn refresh_find(&mut self) {
         let snap = &self.snap;
         let label = |s: &MatterSource| -> Option<&str> {
             snap.declared_source(s.source_id()?)
                 .map(|d| d.label.as_str())
         };
-        let ext = |k: &'static str, m: &Matter| extra(k).is_some_and(|e| (e.test)(self, m));
-        let extras: Vec<(Group, &'static str)> = EXTRAS.iter().map(|e| (e.group, e.key)).collect();
-        let hiding: Vec<&'static str> = EXTRAS.iter().filter(|e| e.hides).map(|e| e.key).collect();
-        let out = compute_with(
+        let hidden = |m: &Matter| self.is_snoozed(&m.id);
+        let out = compute(
             &snap.matters,
             &self.derived.ongoing,
             &self.find.query,
-            &self.find.selected,
             &label,
-            &ext,
-            &extras,
-            &hiding,
+            &hidden,
         );
         self.find.out = out;
     }
 
-    /// Home items in display order with the filter applied: the cards, then
-    /// the quiet rows when their footer is open (always while filtering).
+    /// Home items in display order with the search applied: the cards, then
+    /// the quiet rows when their footer is open (always while searching).
     pub(super) fn find_order(&self) -> Vec<u32> {
         let (list, quiet) = super::ongoing::split(self);
         let keep = |&i: &u32| self.find.out.keeps(&self.snap.matters[i as usize].id);
@@ -679,13 +294,12 @@ impl App {
         v
     }
 
-    /// The "Nothing for you right now" rows are listed (opened, or filtering).
+    /// The "Nothing for you right now" rows are listed (opened, or searching).
     pub(super) fn quiet_shown(&self) -> bool {
         self.quiet_open || self.find.out.active
     }
 
     pub(super) fn find_update(&mut self, msg: Msg) -> Task<Message> {
-        let mut save_chips = false;
         match msg {
             Msg::Query(q) => self.find.query = q,
             Msg::Submit => {
@@ -699,34 +313,17 @@ impl App {
                 }
                 return Task::none();
             }
-            Msg::Toggle(c) => {
-                if !self.find.selected.remove(&c) {
-                    self.find.selected.insert(c);
-                }
-                self.find.touched = true;
-                save_chips = true;
-            }
             Msg::Clear => {
                 self.find.query.clear();
-                save_chips = !self.find.selected.is_empty();
-                self.find.selected.clear();
-                self.find.touched = true;
-            }
-            Msg::Loaded(keys) => {
-                if !self.find.touched {
-                    self.find.selected = keys.iter().filter_map(|k| Chip::from_key(k)).collect();
-                }
+                self.find.open = false;
             }
         }
         self.refresh_find();
-        // A focus the filter hid is dropped.
+        // A focus the search hid is dropped.
         if let Some(id) = &self.find.focus
             && !self.find.out.keeps(id)
         {
             self.find.focus = None;
-        }
-        if save_chips && self.find.persist {
-            return save(&self.find.selected);
         }
         Task::none()
     }
@@ -739,22 +336,23 @@ impl App {
             .find(|&i| self.snap.matters[i as usize].id == id)
     }
 
-    /// ⌘F: to the home list (closing a matter) and into the search field.
+    /// ⌘F: to the home list (closing a matter), show the search field and
+    /// put the key in it.
     pub(super) fn find_focus(&mut self) -> Task<Message> {
         if self.page != Page::Ongoing || self.matter_open.is_some() || self.evidence.is_some() {
             let _ = self.update(Message::Navigate(Page::Ongoing));
         }
+        self.find.open = true;
         iced::widget::operation::focus(INPUT_ID)
     }
 
-    /// Esc while the search field has the key (the field already let go of
-    /// it): the first clears the query and keeps the field, the next leaves it.
+    /// Esc while the search field has the key: close the search (query
+    /// cleared, list unfiltered, field hidden).
     pub(super) fn find_escape(&mut self) -> Task<Message> {
-        if self.find.query.is_empty() {
+        if !self.find.open && self.find.query.is_empty() {
             return Task::none();
         }
-        let t = self.find_update(Msg::Query(String::new()));
-        Task::batch([t, iced::widget::operation::focus(INPUT_ID)])
+        self.find_update(Msg::Clear)
     }
 
     /// j / k / ↑ / ↓ on the home list: move the focus ring (no wrap) and
@@ -788,9 +386,11 @@ impl App {
         }
     }
 
-    /// Esc on the home list: drop the focus ring.
+    /// Esc on the home list: drop the focus ring, else close the search.
     pub(super) fn find_back(&mut self) {
-        self.find.focus = None;
+        if self.find.focus.take().is_none() && self.find.open {
+            let _ = self.find_update(Msg::Clear);
+        }
     }
 
     /// Scroll the page so item `id` is in view (by its last layout).
@@ -832,8 +432,12 @@ pub fn reveal_delta(r: Rectangle, v: Rectangle, margin: f32) -> f32 {
 
 // --- View -----------------------------------------------------------------------------
 
-/// The search field for the Ongoing header (with its ⌘F hint).
-pub fn search_field(app: &App) -> Element<'_, Message> {
+/// The search field for the Ongoing header, only once ⌘F opened it (or a
+/// query is set): no always-visible search or filter bar.
+pub fn search_field(app: &App) -> Option<Element<'_, Message>> {
+    if !app.find.open && app.find.query.is_empty() {
+        return None;
+    }
     let placeholder = if theme::quest() {
         "Search the Quest Log"
     } else {
@@ -848,90 +452,15 @@ pub fn search_field(app: &App) -> Element<'_, Message> {
         .padding([space::SM, space::MD])
         .style(theme::field)
         .width(Length::Fixed(layout::FIND_W));
-    row![input, keys("⌘F")]
-        .spacing(space::SM)
-        .align_y(Alignment::Center)
-        .into()
-}
-
-fn chip_button(app: &App, c: Chip, n: u32) -> Element<'_, Message> {
-    let on = app.find.selected.contains(&c);
-    let tint = match c {
-        Chip::Rarity(r) => Some(theme::rarity_color(r)),
-        _ => None,
-    };
-    // A chip nothing would match reads faint (still clickable when chosen).
-    let dim = n == 0 && !on;
-    let name = text(c.label())
-        .size(size::SMALL)
-        .wrapping(text::Wrapping::None);
-    // Tinted chips sit on their own plate (stone in Quest): dim = faded tint.
-    let tint = tint.map(|t| if dim { theme::alpha(t, 0.55) } else { t });
-    let name = match (tint, dim) {
-        (Some(t), _) => name.color(t),
-        (None, true) => name.color(color::TEXT_FAINT),
-        (None, false) => name,
-    };
-    // Chosen or tinted: the chip's own text colour (gold on the Quest
-    // plate, the rarity colour); else faint.
-    let count = mono(n.to_string()).size(size::SMALL);
-    let count = if let Some(t) = tint {
-        count.color(t)
-    } else if on {
-        count
-    } else {
-        count.color(color::TEXT_FAINT)
-    };
-    let b = button(
-        row![name, count]
+    Some(
+        row![input, keys("esc")]
             .spacing(space::SM)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .into(),
     )
-    .padding([space::XS, space::MD])
-    .on_press(Message::Find(Msg::Toggle(c)));
-    match c {
-        Chip::Rarity(r) => b.style(theme::tint_chip(theme::rarity_color(r), on)),
-        _ => b.style(theme::chip(on)),
-    }
-    .into()
 }
 
-/// The filter chips row (groups wrap as units), "Clear" and "N of M".
-pub fn chips_row(app: &App) -> Element<'_, Message> {
-    let out = &app.find.out;
-    let mut groups = row![].spacing(space::XL);
-    let mut i = 0;
-    while i < out.chips.len() {
-        let g = out.chips[i].0.group();
-        let mut r = row![label(g.label())]
-            .spacing(space::SM)
-            .align_y(Alignment::Center);
-        while i < out.chips.len() && out.chips[i].0.group() == g {
-            let (c, n) = out.chips[i];
-            r = r.push(chip_button(app, c, n));
-            i += 1;
-        }
-        groups = groups.push(r);
-    }
-    let mut tail = row![].spacing(space::MD).align_y(Alignment::Center);
-    if out.active {
-        tail = tail
-            .push(
-                mono(format!("{} of {}", out.shown, out.total))
-                    .size(size::SMALL)
-                    .color(color::TEXT_MUTED),
-            )
-            .push(
-                button(text("Clear").size(size::SMALL).color(color::ACCENT))
-                    .padding([space::XS, space::SM])
-                    .style(theme::button_link)
-                    .on_press(Message::Find(Msg::Clear)),
-            );
-    }
-    groups.push(tail).wrap().vertical_spacing(space::SM).into()
-}
-
-/// Nothing passes the filter: say so, with the way out.
+/// Nothing matches the search: say so, with the way out.
 pub fn empty_filter<'a>() -> Element<'a, Message> {
     let title = if theme::quest() {
         "No quests match"
@@ -941,9 +470,9 @@ pub fn empty_filter<'a>() -> Element<'a, Message> {
     container(
         column![
             super::quest_frame::empty_title(title),
-            muted("Try another word, or fewer filters.").font(theme::SANS),
+            muted("Try another word.").font(theme::SANS),
             button(
-                text("Clear filters")
+                text("Clear search")
                     .size(size::SMALL)
                     .font(theme::SANS_SEMIBOLD)
                     .wrapping(text::Wrapping::None),
@@ -1198,7 +727,7 @@ mod probe {
 mod tests {
     use super::*;
     use crate::ui::keys::{K, Press};
-    use daily_core::matters::NextStep;
+    use daily_core::matters::{MatterState, NextStep, Rarity};
 
     fn src(kind: MatterSourceType, label: &str, source_id: Option<&str>) -> MatterSource {
         MatterSource {
@@ -1263,10 +792,9 @@ mod tests {
         vec![a, b, c, d]
     }
 
-    fn run(ms: &[Matter], q: &str, sel: &[Chip]) -> Out {
-        let sel: BTreeSet<Chip> = sel.iter().copied().collect();
+    fn run(ms: &[Matter], q: &str) -> Out {
         let uni: Vec<u32> = (0..ms.len() as u32).collect();
-        compute(ms, &uni, q, &sel, &|_| None, &|_, _| false, &[])
+        compute(ms, &uni, q, &|_| None, &|_| false)
     }
 
     fn kept(o: &Out, ms: &[Matter]) -> Vec<String> {
@@ -1274,10 +802,6 @@ mod tests {
             .filter(|m| o.keeps(&m.id))
             .map(|m| m.id.clone())
             .collect()
-    }
-
-    fn count(o: &Out, c: Chip) -> Option<u32> {
-        o.chips.iter().find(|(x, _)| *x == c).map(|&(_, n)| n)
     }
 
     #[test]
@@ -1293,7 +817,7 @@ mod tests {
     #[test]
     fn search_spans_fields_and_lights_the_title() {
         let ms = fixture();
-        let o = run(&ms, "harbor", &[]);
+        let o = run(&ms, "harbor");
         assert_eq!(kept(&o, &ms), ["a"]);
         assert_eq!(o.hits["a"].title, vec![0, 1, 2, 3, 4, 5]);
         assert!(o.hits["a"].other.is_none());
@@ -1305,15 +829,15 @@ mod tests {
             ("infra", "a", Field::Source),
             ("discord", "b", Field::Source),
         ] {
-            let o = run(&ms, q, &[]);
+            let o = run(&ms, q);
             assert_eq!(kept(&o, &ms), [id], "{q}");
             assert_eq!(o.hits[id].other.as_ref().map(|x| x.0), Some(field), "{q}");
         }
         // Every word must match (anywhere); case does not matter.
-        assert_eq!(kept(&run(&ms, "HARBOR diagram", &[]), &ms), ["a"]);
-        assert!(kept(&run(&ms, "harbor shortlist", &[]), &ms).is_empty());
-        // No query, no chip: inactive, everything kept.
-        let o = run(&ms, "   ", &[]);
+        assert_eq!(kept(&run(&ms, "HARBOR diagram"), &ms), ["a"]);
+        assert!(kept(&run(&ms, "harbor shortlist"), &ms).is_empty());
+        // No query: inactive, everything kept.
+        let o = run(&ms, "   ");
         assert!(!o.active);
         assert_eq!(o.shown, 4);
     }
@@ -1322,119 +846,14 @@ mod tests {
     fn declared_source_labels_are_searched() {
         let mut ms = fixture();
         ms[2].sources[0].source_id = Some("notes-app".into());
-        let sel = BTreeSet::new();
         let o = compute(
             &ms,
             &[0, 1, 2, 3],
             "scratchpad",
-            &sel,
             &|s| (s.source_id() == Some("notes-app")).then_some("Scratchpad"),
-            &|_, _| false,
-            &[],
+            &|_| false,
         );
         assert_eq!(kept(&o, &ms), ["c"]);
-    }
-
-    #[test]
-    fn chips_or_within_and_across_groups() {
-        let ms = fixture();
-        let waiting = Chip::State(StateChip::Waiting);
-        let blocked = Chip::State(StateChip::Blocked);
-        let epic = Chip::Rarity(Rarity::Epic);
-        let mail = Chip::Source(Src::Mail);
-        assert_eq!(kept(&run(&ms, "", &[waiting, blocked]), &ms), ["b", "c"]);
-        assert_eq!(kept(&run(&ms, "", &[waiting, blocked, epic]), &ms), ["c"]);
-        assert_eq!(kept(&run(&ms, "", &[epic, mail]), &ms), ["a", "c"]);
-        // With a query on top.
-        assert_eq!(kept(&run(&ms, "invoice", &[epic, mail]), &ms), ["c"]);
-        let o = run(&ms, "", &[Chip::State(StateChip::Done), epic]);
-        assert!(o.active);
-        assert_eq!(o.shown, 0);
-    }
-
-    #[test]
-    fn counts_are_faceted() {
-        let ms = fixture();
-        let o = run(&ms, "", &[]);
-        assert_eq!(count(&o, Chip::Rarity(Rarity::Epic)), Some(2));
-        assert_eq!(count(&o, Chip::State(StateChip::Done)), Some(1));
-        // The new-style ref with source id "mail" counts as Mail.
-        assert_eq!(count(&o, Chip::Source(Src::Mail)), Some(2));
-        // Only sources present are offered (no Arc, no Event here).
-        assert_eq!(count(&o, Chip::Source(Src::Arc)), None);
-        assert_eq!(count(&o, Chip::Source(Src::Pr)), Some(1));
-        // Epic chosen: state counts follow it, rarity counts ignore it.
-        let o = run(&ms, "", &[Chip::Rarity(Rarity::Epic)]);
-        assert_eq!(count(&o, Chip::State(StateChip::Waiting)), Some(0));
-        assert_eq!(count(&o, Chip::State(StateChip::Blocked)), Some(1));
-        assert_eq!(count(&o, Chip::Rarity(Rarity::Rare)), Some(1));
-        // A chosen source stays offered even with nothing behind it.
-        let o = run(&ms, "", &[Chip::Source(Src::Arc)]);
-        assert_eq!(count(&o, Chip::Source(Src::Arc)), Some(0));
-        // The search narrows every count.
-        let o = run(&ms, "hiring", &[]);
-        assert_eq!(count(&o, Chip::Rarity(Rarity::Epic)), Some(0));
-        assert_eq!(count(&o, Chip::Rarity(Rarity::Rare)), Some(1));
-        // Groups come in order: state, rarity, source.
-        let groups: Vec<Group> = o.chips.iter().map(|(c, _)| c.group()).collect();
-        assert!(groups.is_sorted());
-    }
-
-    #[test]
-    fn extras_hook_matches_and_counts() {
-        let ms = fixture();
-        let sel: BTreeSet<Chip> = [Chip::Extra("x")].into();
-        // A registered extra (here inline): an extra source chip.
-        let o = compute(
-            &ms,
-            &[0, 1, 2, 3],
-            "",
-            &sel,
-            &|_| None,
-            &|k, m| k == "x" && m.id == "d",
-            &[(Group::Source, "x")],
-        );
-        assert_eq!(kept(&o, &ms), ["d"]);
-        assert_eq!(count(&o, Chip::Extra("x")), Some(1));
-    }
-
-    #[test]
-    fn source_kinds_map_to_chips() {
-        use MatterSourceType as T;
-        let of = |k, id| Src::of(&src(k, "x", id));
-        assert_eq!(of(T::Thread, None), Src::Mail);
-        assert_eq!(of(T::Other, Some("calendar")), Src::Event);
-        assert_eq!(of(T::Other, Some("arc")), Src::Arc);
-        assert_eq!(of(T::Other, Some("crm")), Src::Other);
-        assert_eq!(of(T::Issue, None), Src::Issue);
-    }
-
-    #[test]
-    fn selection_round_trips_through_the_store() {
-        let sel: BTreeSet<Chip> = [
-            Chip::State(StateChip::NeedsYou),
-            Chip::Rarity(Rarity::Legendary),
-            Chip::Source(Src::Pr),
-        ]
-        .into();
-        for c in &sel {
-            assert_eq!(Chip::from_key(&c.key()), Some(*c));
-        }
-        let store = daily_store::Store::open_in_memory().unwrap();
-        assert!(load_from(&store).is_empty());
-        save_to(&store, &sel).unwrap();
-        assert_eq!(load_from(&store), sel);
-        // Unknown keys (an extra that is gone, such as 0.10.0's "Personal") and junk are
-        // dropped.
-        store
-            .set_kv(
-                KV_KEY,
-                r#"{"v":1,"chips":["state:waiting","extra:personal","extra:gone","nope"]}"#,
-            )
-            .unwrap();
-        assert_eq!(load_from(&store), [Chip::State(StateChip::Waiting)].into());
-        store.set_kv(KV_KEY, "not json").unwrap();
-        assert!(load_from(&store).is_empty());
     }
 
     #[test]
@@ -1461,6 +880,15 @@ mod tests {
         let _ = a.update(Message::Key(Press::plain(k)));
     }
 
+    fn shows(a: &App, label: &str) -> bool {
+        let mut sim = iced_test::Simulator::with_size(
+            crate::ui::snap::settings(),
+            crate::ui::snap::SIZE,
+            crate::ui::view(a),
+        );
+        sim.find(label).is_ok()
+    }
+
     fn focused(a: &App) -> Option<&str> {
         a.find.focus.as_deref()
     }
@@ -1483,49 +911,10 @@ mod tests {
                 .starts_with("Harbor")
         );
         assert!(a.find.out.active);
-        // Clear brings everything back.
+        // Closing the search brings everything back.
         let _ = a.update(Message::Find(Msg::Clear));
         assert_eq!(a.find_order().len(), all);
         assert!(!a.find.out.active);
-    }
-
-    #[test]
-    fn chips_filter_and_reach_the_quiet_matters() {
-        let mut a = app();
-        let done = Chip::State(StateChip::Done);
-        let _ = a.update(Message::Find(Msg::Toggle(done)));
-        assert!(a.find.selected.contains(&done));
-        // Done matters sit in the quiet footer: it is listed while filtering.
-        assert!(!a.quiet_open && a.quiet_shown());
-        let order = a.find_order();
-        assert!(!order.is_empty());
-        assert!(
-            order
-                .iter()
-                .all(|&i| a.snap.matters[i as usize].state == MatterState::Done)
-        );
-        // Toggle again: off.
-        let _ = a.update(Message::Find(Msg::Toggle(done)));
-        assert!(a.find.selected.is_empty() && !a.quiet_shown());
-        // Rarity (the fixture made one legendary).
-        let _ = a.update(Message::Find(Msg::Toggle(Chip::Rarity(Rarity::Legendary))));
-        assert_eq!(a.find_order().len(), 1);
-    }
-
-    #[test]
-    fn saved_chips_apply_unless_the_user_was_first() {
-        let mut a = app();
-        let _ = a.update(Message::Find(Msg::Loaded(vec!["state:blocked".into()])));
-        assert_eq!(a.find.selected, [Chip::State(StateChip::Blocked)].into());
-        assert!(
-            a.find_order()
-                .iter()
-                .all(|&i| a.snap.matters[i as usize].state == MatterState::Blocked)
-        );
-        let mut b = app();
-        let _ = b.update(Message::Find(Msg::Toggle(Chip::Rarity(Rarity::Epic))));
-        let _ = b.update(Message::Find(Msg::Loaded(vec!["state:blocked".into()])));
-        assert_eq!(b.find.selected, [Chip::Rarity(Rarity::Epic)].into());
     }
 
     #[test]
@@ -1619,22 +1008,6 @@ mod tests {
     }
 
     #[test]
-    fn escape_in_the_field_clears_then_leaves() {
-        let mut a = app();
-        let _ = a.update(Message::Find(Msg::Query("harbor".into())));
-        let esc = Message::Key(Press {
-            captured: true,
-            ..Press::plain(K::Escape)
-        });
-        let _ = a.update(esc.clone());
-        assert!(a.find.query.is_empty());
-        assert!(!a.find.out.active);
-        // Again: nothing to clear (the field has let go); nothing else happens.
-        let _ = a.update(esc);
-        assert!(a.find.query.is_empty() && a.matter_open.is_none());
-    }
-
-    #[test]
     fn command_f_goes_back_to_the_list() {
         let mut a = app();
         let _ = a.update(Message::OpenMatter(0));
@@ -1654,16 +1027,78 @@ mod tests {
     }
 
     #[test]
-    fn every_find_state_builds() {
+    fn source_kinds_are_searchable_words() {
+        use MatterSourceType as T;
+        let of = |k, id| kind_label(&src(k, "x", id));
+        assert_eq!(of(T::Thread, None), "Mail");
+        assert_eq!(of(T::Other, Some("calendar")), "Event");
+        assert_eq!(of(T::Other, Some("arc")), "Arc");
+        assert_eq!(of(T::Other, Some("crm")), "Other");
+        assert_eq!(of(T::Issue, None), "GitHub issue");
+        // The new-style ref with source id "mail" is found as mail.
+        let ms = fixture();
+        assert_eq!(kept(&run(&ms, "mail"), &ms), ["a", "c"]);
+    }
+
+    #[test]
+    fn hidden_matters_match_aside_not_on_the_list() {
+        let ms = fixture();
+        let o = compute(&ms, &[0, 1, 2, 3], "invoice", &|_| None, &|m| m.id == "c");
+        assert!(!o.keeps("c") && o.aside("c"));
+        assert_eq!((o.shown, o.total), (0, 3));
+        let o = compute(&ms, &[0, 1, 2, 3], "", &|_| None, &|m| m.id == "c");
+        assert!(!o.active && o.keeps("a") && o.aside("c"));
+    }
+
+    /// v0.10.3: the search is hidden until ⌘F, closes on Esc and leaves the
+    /// list unfiltered; there is no chip bar and no source badge on the list.
+    #[test]
+    fn search_is_hidden_until_command_f_and_esc_closes_it() {
         let mut a = app();
-        for m in [
-            Msg::Query("diagram".into()),
-            Msg::Toggle(Chip::State(StateChip::Done)),
-            Msg::Toggle(Chip::Rarity(Rarity::Legendary)),
+        assert!(!a.find.open && search_field(&a).is_none());
+        assert!(!shows(&a, "Search ongoing"));
+        let _ = a.update(Message::Key(Press {
+            command: true,
+            ..Press::plain(K::Char('f'))
+        }));
+        assert!(a.find.open && search_field(&a).is_some());
+        let _ = a.update(Message::Find(Msg::Query("harbor".into())));
+        assert!(a.find.out.active);
+        let esc = Message::Key(Press {
+            captured: true,
+            ..Press::plain(K::Escape)
+        });
+        let _ = a.update(esc.clone());
+        assert!(a.find.query.is_empty() && !a.find.open && !a.find.out.active);
+        assert!(search_field(&a).is_none());
+        // Again: nothing to close; nothing else happens.
+        let _ = a.update(esc);
+        assert!(a.matter_open.is_none());
+        // Opened but empty: Esc on the list closes it too.
+        let _ = a.update(Message::Key(Press {
+            command: true,
+            ..Press::plain(K::Char('f'))
+        }));
+        key(&mut a, K::Escape);
+        assert!(!a.find.open);
+    }
+
+    #[test]
+    fn the_list_has_no_filter_chips_or_source_badges() {
+        let mut a = app();
+        for gone in [
+            "STATE",
+            "RARITY",
+            "SOURCE",
+            "SHOW",
+            "Clear",
+            "GitHub PR",
+            "Discord",
         ] {
-            let _ = a.update(Message::Find(m));
-            key(&mut a, K::Char('j'));
-            let _ = crate::ui::view(&a);
+            assert!(!shows(&a, gone), "{gone} on the list");
         }
+        let _ = a.update(Message::Find(Msg::Query("diagram".into())));
+        key(&mut a, K::Char('j'));
+        let _ = crate::ui::view(&a);
     }
 }

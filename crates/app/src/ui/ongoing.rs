@@ -817,8 +817,10 @@ pub fn header(app: &App) -> Option<super::page::Header<'_>> {
     Some(super::page::Header {
         title: super::names::ongoing(),
         subtitle: sub.into(),
-        // Find & filter (v0.10.0), once there is something to find.
-        actions: (!app.derived.ongoing.is_empty()).then(|| super::find::search_field(app)),
+        // Find (v0.10.3): only once ⌘F opened it, and only with something to find.
+        actions: (!app.derived.ongoing.is_empty())
+            .then(|| super::find::search_field(app))
+            .flatten(),
     })
 }
 
@@ -850,7 +852,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
             Empty::Nothing { connect } => empty_state(connect),
         };
     }
-    // Find & filter (v0.10.0): the chips above, the filter on both lists.
+    // Find (v0.10.3: no chips): the search on both lists.
     let (list, quiet) = split(app);
     let keep = |i: &u32| app.find.out.keeps(&app.snap.matters[*i as usize].id);
     let list: Vec<u32> = list.into_iter().filter(keep).collect();
@@ -864,12 +866,7 @@ fn list_view(app: &App) -> Element<'_, Message> {
     } else {
         cards_view(app, list, quiet)
     };
-    super::find::viewport(
-        app,
-        column![super::find::chips_row(app), body]
-            .spacing(space::LG)
-            .into(),
-    )
+    super::find::viewport(app, body)
 }
 
 fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message> {
