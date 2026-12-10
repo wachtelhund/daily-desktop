@@ -1135,13 +1135,14 @@ impl Fixes {
 
 // --- View -------------------------------------------------------------------------------
 
-/// The "working" sweep: a flat segment travelling along a track.
-/// Static (centered, dimmer) when motion is reduced.
 /// Sent at `since` and still no answer after [`super::tray::NO_ANSWER`].
 pub fn unanswered(since: Instant, now: Instant) -> bool {
     now.saturating_duration_since(since) >= super::tray::NO_ANSWER
 }
 
+/// The "working" sweep: a bright, rounded segment travelling calmly along a
+/// visible track, [`theme::stroke::WORK_LINE`] tall (v0.10.3: chunkier).
+/// Static (centered) when motion is reduced.
 pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     let p = if motion::reduced() {
         0.5
@@ -1165,7 +1166,7 @@ pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
         .height(Length::Fill),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(3.0))
+    .height(Length::Fixed(theme::stroke::WORK_LINE))
     .style(theme::agent_track)
     .into()
 }
@@ -1180,7 +1181,7 @@ fn stage(s: ActionStatus) -> f32 {
     }
 }
 
-/// A thin determinate track: filled to `frac` in `c`, the whole thing at
+/// A determinate track (as tall as the working line, so the two stack): filled to `frac` in `c`, the whole thing at
 /// opacity `a`.
 fn progress<'a>(frac: f32, c: Color, a: f32) -> Element<'a, Message> {
     let on = ((frac.clamp(0.0, 1.0) * 1000.0) as u16).max(1);
@@ -1196,7 +1197,7 @@ fn progress<'a>(frac: f32, c: Color, a: f32) -> Element<'a, Message> {
     }
     container(r.height(Length::Fill))
         .width(Length::Fill)
-        .height(Length::Fixed(3.0))
+        .height(Length::Fixed(theme::stroke::WORK_LINE))
         .style(theme::progress_track(a))
         .into()
 }

@@ -257,8 +257,8 @@ impl App {
         v.into_iter().map(|(i, _)| i).collect()
     }
 
-    /// The snoozed matters that match the search and chips (all of them
-    /// when nothing is set), in [`App::snoozed_list`] order.
+    /// The snoozed matters that match the search (all of them when there
+    /// is no query), in [`App::snoozed_list`] order.
     pub(super) fn snoozed_matches(&self) -> Vec<u32> {
         let out = &self.find.out;
         self.snoozed_list()
@@ -270,7 +270,7 @@ impl App {
             .collect()
     }
 
-    /// The Snoozed section is open: by the user, or while filtering finds
+    /// The Snoozed section is open: by the user, or while the search finds
     /// snoozed matters.
     pub(super) fn snoozed_open(&self) -> bool {
         self.snooze.open || self.find.out.active
@@ -556,23 +556,11 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
         let _ = a.update(Message::Find(super::find::Msg::Query("invoice".into())));
         a
     };
-    let chip = {
-        let mut a = snoozed();
-        let _ = a.update(Message::Find(super::find::Msg::Toggle(
-            super::find::Chip::Extra("snoozed"),
-        )));
-        a
-    };
     vec![
         (
             "home-snoozed-search",
             "Search finds a snoozed matter: the Snoozed section opens with it",
             search,
-        ),
-        (
-            "home-snoozed-chip",
-            "The Snoozed filter chip: only snoozed matters, in their section",
-            chip,
         ),
         (
             "home-snoozed",
@@ -837,73 +825,26 @@ mod tests {
 
     // --- With find & filter (dd-ui3) -------------------------------------------
 
-    use crate::ui::find::{self, Chip, StateChip};
-
-    fn chip(a: &App, c: Chip) -> u32 {
-        a.find
-            .out
-            .chips
-            .iter()
-            .find(|(x, _)| *x == c)
-            .map_or(0, |&(_, n)| n)
-    }
+    use crate::ui::find;
 
     fn query(a: &mut App, q: &str) {
         let _ = a.update(Message::Find(find::Msg::Query(q.into())));
     }
 
-    const SNOOZED: Chip = Chip::Extra("snoozed");
-
     #[test]
-    fn filter_counts_leave_snoozed_matters_out() {
+    fn search_totals_leave_snoozed_matters_out() {
         let mut a = app();
         let (mi, id) = first(&a);
-        let state = a.snap.matters[mi as usize].state;
-        let sc = match state {
-            daily_core::matters::MatterState::Active => StateChip::NeedsYou,
-            daily_core::matters::MatterState::Waiting => StateChip::Waiting,
-            daily_core::matters::MatterState::Blocked => StateChip::Blocked,
-            daily_core::matters::MatterState::Done => StateChip::Done,
-        };
-        let before = chip(&a, Chip::State(sc));
+        let title = a.snap.matters[mi as usize].title.clone();
         let total = a.find.out.total;
-        assert_eq!(chip(&a, SNOOZED), 0);
         snooze(&mut a, mi, Preset::Tomorrow);
-        assert_eq!(chip(&a, Chip::State(sc)), before - 1);
         assert_eq!(a.find.out.total, total - 1);
-        // The Snoozed chip counts it (with the other filters applied).
-        assert_eq!(chip(&a, SNOOZED), 1);
-        // Its state chip on: the active list does not get it back.
-        let _ = a.update(Message::Find(find::Msg::Toggle(Chip::State(sc))));
+        // Found by the search: aside (its own section), not back on the list.
+        query(&mut a, &title);
         assert!(!a.find.out.keeps(&id));
         assert!(a.find.out.aside(&id));
         assert!(!listed(&a, &id));
         assert_eq!(a.snoozed_matches(), vec![mi]);
-        assert_eq!(chip(&a, SNOOZED), 1);
-    }
-
-    #[test]
-    fn snoozed_chip_shows_only_the_snoozed() {
-        let mut a = app();
-        let (mi, id) = first(&a);
-        snooze(&mut a, mi, Preset::NextWeek);
-        let _ = a.update(Message::Find(find::Msg::Toggle(SNOOZED)));
-        assert!(a.find.out.keeps(&id));
-        assert_eq!(a.find.out.shown, 1);
-        // Nothing else passes; the Snoozed section is open with it.
-        let other = a
-            .snap
-            .matters
-            .iter()
-            .find(|m| m.id != id)
-            .unwrap()
-            .id
-            .clone();
-        assert!(!a.find.out.keeps(&other));
-        assert!(a.snoozed_open());
-        assert_eq!(a.snoozed_rows(), vec![mi]);
-        // The chip is persisted like the others.
-        assert_eq!(Chip::from_key(&SNOOZED.key()), Some(SNOOZED));
     }
 
     #[test]

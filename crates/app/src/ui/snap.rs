@@ -506,6 +506,11 @@ pub fn draw_once(app: &App) {
 
 /// Render one app state at a logical window `size` (@2x).
 pub fn render_at(app: &App, dir: &Path, name: &str, size: (f32, f32)) -> PathBuf {
+    // A first draw records where the cards are, so the auras behind them
+    // (drawn before the cards) sit at their final places, as the app's next frame would.
+    let mut sim = iced_test::Simulator::with_size(settings(), size, view(app));
+    let _ = sim.snapshot(&theme::theme());
+    drop(sim);
     render_el(view(app), dir, name, size)
 }
 

@@ -218,8 +218,6 @@ pub mod color {
     pub const RARITY_RARE: Tok = Tok::new(hex(0x0070dd), hex(0x0070dd));
     pub const RARITY_EPIC: Tok = Tok::new(hex(0xa335ee), hex(0xa335ee));
     pub const RARITY_LEGENDARY: Tok = Tok::new(hex(0xff8000), hex(0xff8000));
-    /// Legendary's warm hot core (some of its aura's lights).
-    pub const RARITY_LEGENDARY_CORE: Tok = Tok::new(hex(0xffb347), hex(0xffb347));
 }
 
 /// Quest-only colours (v0.9.0, Hampus's spec A): the stone frame, the gold,
@@ -525,6 +523,8 @@ pub mod stroke {
     pub const HAIRLINE: f32 = 1.0;
     /// Checkbox outline (reads as a control, still thin).
     pub const CONTROL: f32 = 1.5;
+    /// The agent's "Working on it" line (v0.10.3: chunky, easy to see).
+    pub const WORK_LINE: f32 = 8.0;
 }
 
 #[allow(dead_code)]
@@ -1553,7 +1553,7 @@ pub fn progress_track(a: f32) -> impl Fn(&Theme) -> container::Style {
 /// The agent "working" track and its travelling segment.
 pub fn agent_track(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(alpha(color::ACCENT.get(), 0.18))),
+        background: Some(Background::Color(alpha(color::ACCENT.get(), 0.24))),
         border: border(Color::TRANSPARENT, radius::ROUND),
         ..Default::default()
     }
@@ -1640,33 +1640,6 @@ pub fn focus_card(_: &Theme) -> container::Style {
             radius: r.into(),
         },
         ..Default::default()
-    }
-}
-
-/// A home filter chip tinted with a colour (the rarity chips, v0.10.0): the
-/// name in the colour; selected = a low tint of it and an edge in it.
-/// Untinted chips use [`chip`]. Quest: a stone plate like the rarity badge,
-/// gold-edged when selected.
-pub fn tint_chip(c: Color, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        if quest() {
-            return quest_style::tint_chip(c, selected, hovered);
-        }
-        let (bg, edge) = if selected {
-            (alpha(c, 0.18), c)
-        } else if hovered {
-            (alpha(c, 0.08), alpha(c, 0.7))
-        } else {
-            (color::SURFACE_2.get(), alpha(c, 0.4))
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: c,
-            border: border(edge, radius::MD),
-            shadow: Shadow::default(),
-            snap: true,
-        }
     }
 }
 

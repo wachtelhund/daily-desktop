@@ -595,12 +595,12 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
         ),
         (
             "ongoing-rarity",
-            "v0.8.3: one card per rarity: common, rare, epic, legendary (aura + badge)",
+            "v0.8.3 (v0.10.3 steady halo): one card per rarity: common, rare, epic, legendary (aura + badge)",
             with(demo_app(demo::snapshot()), rarity_four),
         ),
         (
             "ongoing-rarity-working",
-            "v0.8.3: the legendary card works (Do it for me): a stronger, faster aura",
+            "v0.8.3 (v0.10.3): the legendary card works (Do it for me): a brighter, slowly breathing halo and the chunky working line",
             with(demo_app(demo::snapshot()), |a| {
                 rarity_four(a);
                 let mi = a
@@ -1080,7 +1080,7 @@ pub fn animations() -> Vec<super::snap::Anim> {
     vec![
         (
             "aura",
-            "v0.8.4: rarity aura over time (legendary working + epic + rare): bands round the corners at a constant speed; render with SNAP_FRAMES_MS=$(seq -s, 0 33 3000)",
+            "v0.10.3: rarity aura over time (legendary working + epic + rare): a steady halo, only the working one breathes; render with SNAP_FRAMES_MS=$(seq -s, 0 400 3200)",
             |t| {
                 at(demo_app(demo::snapshot()), t, |a, _| {
                     rarity_four(a);
@@ -1098,7 +1098,7 @@ pub fn animations() -> Vec<super::snap::Anim> {
         ),
         (
             "aura-detail",
-            "v0.8.4: the full-page matter view of a working legendary matter: its panel wears the aura and pulses",
+            "v0.8.4 (v0.10.3): the full-page matter view of a working legendary matter: its panel wears the steady halo and breathes",
             |t| {
                 at(demo_app(demo::snapshot()), t, |a, t0| {
                     rarity_four(a);

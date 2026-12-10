@@ -1,14 +1,14 @@
-//! Snap states for find & filter on the home list (v0.10.0, owner:
-//! daily-ui3). Chained into `snap::screens()`; `scripts/snap.sh --quest`
+//! Snap states for find on the home list (v0.10.0, owner: daily-ui3;
+//! v0.10.3: no filter chips, the search only after ⌘F). Chained into `snap::screens()`; `scripts/snap.sh --quest`
 //! draws the same states in the Quest look.
 
-use super::find::{Chip, Msg, StateChip};
+use super::find::Msg;
 use super::keys::{K, Press};
 use super::snap::demo_app;
 use super::{App, Message, demo};
 use daily_core::matters::Rarity;
 
-/// The demo home with a spread of rarities (the chips show their colours).
+/// The demo home with a spread of rarities.
 fn base() -> App {
     let mut s = demo::snapshot();
     let tiers = [
@@ -30,7 +30,9 @@ fn with(mut a: App, f: impl FnOnce(&mut App)) -> App {
     a
 }
 
+/// ⌘F, then `m`.
 fn find(a: &mut App, m: Msg) {
+    a.find.open = true;
     let _ = a.update(Message::Find(m));
 }
 
@@ -38,25 +40,13 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     vec![
         (
             "home-search",
-            "Ongoing: searching \"grid\" (title, status, steps, sources), matched characters lit",
+            "Ongoing: ⌘F search for \"grid\" (title, status, steps, sources), matched characters lit",
             with(base(), |a| find(a, Msg::Query("grid".into()))),
         ),
         (
-            "home-filtered",
-            "Ongoing: chips Waiting + Blocked and Epic chosen (OR within, AND across), counts",
-            with(base(), |a| {
-                find(a, Msg::Toggle(Chip::State(StateChip::Waiting)));
-                find(a, Msg::Toggle(Chip::State(StateChip::Blocked)));
-                find(a, Msg::Toggle(Chip::Rarity(Rarity::Epic)));
-            }),
-        ),
-        (
             "home-empty-filter",
-            "Ongoing: nothing passes the filter, with \"Clear filters\"",
-            with(base(), |a| {
-                find(a, Msg::Query("pelican".into()));
-                find(a, Msg::Toggle(Chip::State(StateChip::Done)));
-            }),
+            "Ongoing: nothing matches the search, with \"Clear search\"",
+            with(base(), |a| find(a, Msg::Query("pelican".into()))),
         ),
         (
             "home-keyboard-focus",
