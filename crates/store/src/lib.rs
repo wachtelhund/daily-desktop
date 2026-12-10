@@ -496,7 +496,49 @@ impl Store {
             changes: None,
         };
         store.migrate()?;
+        store.drop_retired_matters()?;
         Ok(store)
+    }
+
+    /// Drop the hand-made matters Nod 0.10.0 kept (ids starting with
+    /// [`daily_core::matters::RETIRED_ID_PREFIX`]) with their step ticks: matters are
+    /// agent-driven only since 0.10.1. Idempotent; an open without such rows only reads (a
+    /// primary-key range probe). Not a schema step, so a rollback to 0.10.0 still opens the file.
+    fn drop_retired_matters(&mut self) -> Result<()> {
+        let from = daily_core::matters::RETIRED_ID_PREFIX;
+        let to = prefix_end(from);
+        let kind = Collection::Matters.as_str();
+        let any: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE kind = ?1 AND id >= ?2 AND id < ?3)
+                 OR EXISTS(SELECT 1 FROM matter_steps WHERE matter_id >= ?2 AND matter_id < ?3)
+                 OR EXISTS(SELECT 1 FROM step_marks WHERE matter_id >= ?2 AND matter_id < ?3)",
+                params![kind, from, to],
+                |r| r.get(0),
+            )
+            .map_err(st)?;
+        if !any {
+            return Ok(());
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(st)?;
+        tx.execute(
+            "DELETE FROM items WHERE kind = ?1 AND id >= ?2 AND id < ?3",
+            params![kind, from, to],
+        )
+        .map_err(st)?;
+        for table in ["matter_steps", "step_marks"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE matter_id >= ?1 AND matter_id < ?2"),
+                params![from, to],
+            )
+            .map_err(st)?;
+        }
+        tx.commit().map_err(st)?;
+        Ok(())
     }
 
     fn migrate(&mut self) -> Result<()> {
@@ -680,23 +722,6 @@ impl Store {
         tx.prepare_cached("DELETE FROM items WHERE kind = ?1")
             .map_err(st)?
             .execute([T::COLLECTION.as_str()])
-            .map_err(st)?;
-        Self::write_rows(&tx, items)?;
-        tx.commit().map_err(st)?;
-        self.notify(Change::Items {
-            collection: T::COLLECTION,
-            count: items.len(),
-        });
-        Ok(())
-    }
-
-    /// [`Store::replace`] that keeps every row whose id starts with `keep_prefix` (the user's
-    /// own matters survive an agent's `mode:"replace"` push, v0.10.0).
-    pub fn replace_keeping<T: Item>(&mut self, items: &[T], keep_prefix: &str) -> Result<()> {
-        let tx = self.conn.transaction().map_err(st)?;
-        tx.prepare_cached("DELETE FROM items WHERE kind = ?1 AND substr(id, 1, length(?2)) != ?2")
-            .map_err(st)?
-            .execute(params![T::COLLECTION.as_str(), keep_prefix])
             .map_err(st)?;
         Self::write_rows(&tx, items)?;
         tx.commit().map_err(st)?;
@@ -1800,46 +1825,56 @@ mod tests {
     }
 
     #[test]
-    fn personal_matters_round_trip_and_survive_replace() {
-        use daily_core::matters::Matter;
-        use daily_core::personal::{Draft, PERSONAL_PREFIX};
-        let mut s = Store::open_in_memory().unwrap();
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
-        let now = Utc::now();
-        let draft = |t: &str, steps: &str| Draft {
-            title: t.into(),
-            steps: steps.into(),
-            ..Draft::default()
+    fn hand_made_matters_from_0_10_0_are_dropped_on_open() {
+        // A fabricated 0.10.0 database: one agent matter, two hand-made ones ("user-" ids,
+        // no notes, a due date) with local step ticks, and the old saved "Personal" chip.
+        let d = std::env::temp_dir().join(format!("nod-store-retired-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let path = d.join("daily.sqlite");
+        let row = |id: &str, title: &str| {
+            serde_json::json!({
+                "id": id, "title": title, "status": "", "state": "active", "priority": 1,
+                "next_steps": [{"id": "s1", "text": "Call", "done": false}],
+                "due": "2026-12-11T00:00:00Z", "due_all_day": true,
+                "updated_at": "2026-12-09T20:00:00Z", "rarity": "rare"
+            })
+            .to_string()
         };
-        let agent = |id: &str| {
-            let mut m = draft("Agent matter", "")
-                .build(id, None, today, now)
+        {
+            let s = Store::open(&path).unwrap();
+            for (id, title) in [
+                ("m-1", "Agent matter"),
+                ("user-6b7c8d9e", "Book a table"),
+                ("user-1765310000", "Water the plants"),
+            ] {
+                s.conn
+                    .execute(
+                        "INSERT INTO items(kind, id, sort_key, json) VALUES ('matter', ?1, 1, ?2)",
+                        params![id, row(id, title)],
+                    )
+                    .unwrap();
+            }
+            s.set_step_done("user-6b7c8d9e", "s1", true, 1).unwrap();
+            s.set_step_done("m-1", "s1", true, 1).unwrap();
+            s.set_kv("ui.home.filters", r#"{"v":1,"chips":["extra:personal"]}"#)
                 .unwrap();
-            m.id = id.into();
-            m
-        };
-        // Create.
-        let mine = draft("Book the dentist", "Call\nPick a time")
-            .build("user-1", None, today, now)
+        }
+        // Opening (as the app and `nod` do) drops them, keeps the rest, and loads.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.ids(Collection::Matters).unwrap(), ["m-1"]);
+        assert_eq!(s.matters().unwrap().len(), 1);
+        assert!(s.load_snapshot().is_ok());
+        let ticks: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM matter_steps", [], |r| r.get(0))
             .unwrap();
-        s.upsert_shared(std::slice::from_ref(&mine)).unwrap();
-        s.upsert(&[agent("m-1"), agent("m-2")]).unwrap();
-        assert_eq!(s.matters().unwrap().len(), 3);
-        // Edit.
-        let mut e = Draft::of(&mine);
-        e.title = "Book the dentist (Tue)".into();
-        let edited = e.build("ignored", Some(&mine), today, now).unwrap();
-        s.upsert_shared(std::slice::from_ref(&edited)).unwrap();
-        let got: Vec<Matter> = s.get_many(&["user-1"]).unwrap();
-        assert_eq!(got[0].title, "Book the dentist (Tue)");
-        assert_eq!(got[0].next_steps.len(), 2);
-        // An agent replace drops its own old matters, never the user's.
-        s.replace_keeping(&[agent("m-3")], PERSONAL_PREFIX).unwrap();
-        let mut ids = s.ids(Collection::Matters).unwrap();
-        ids.sort();
-        assert_eq!(ids, ["m-3", "user-1"]);
-        // Delete.
-        assert_eq!(s.delete(Collection::Matters, &["user-1"]).unwrap(), 1);
-        assert_eq!(s.ids(Collection::Matters).unwrap(), ["m-3"]);
+        assert_eq!(ticks, 1, "only the agent matter's tick is kept");
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        drop(s);
+        // Idempotent.
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.ids(Collection::Matters).unwrap(), ["m-1"]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(d);
     }
 }

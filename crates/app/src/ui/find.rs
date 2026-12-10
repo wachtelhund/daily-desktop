@@ -8,7 +8,7 @@
 //! table (`ui.home.filters`), written off the UI thread. The query does not.
 //!
 //! Extension point: [`EXTRAS`] adds chips with a predicate on the app and
-//! the matter (e.g. a "Personal" source chip or a "Snoozed" toggle) without
+//! the matter (e.g. an extra source chip or a "Snoozed" toggle) without
 //! touching the matching, the counts or the view.
 
 use super::fuzzy;
@@ -160,8 +160,8 @@ pub struct Extra {
 }
 
 /// Extra chips, added by other features at merge (a few lines each), e.g.
-/// `Extra { group: Group::Source, key: "personal", label: "Personal",
-/// test: |_, m| m.id.starts_with("personal-") }` or a `Group::Show`
+/// `Extra { group: Group::Source, key: "crm", label: "CRM",
+/// test: |_, m| m.tags.iter().any(|t| t == "crm") }` or a `Group::Show`
 /// "Snoozed" toggle. Source extras sit after the source chips; `Show`
 /// extras form their own group. Matching, counts, persistence and the view
 /// pick them up as they are.
@@ -173,14 +173,6 @@ pub const EXTRAS: &[Extra] = &[
         label: "Snoozed",
         test: |a, m| a.is_snoozed(&m.id),
         hides: true,
-    },
-    // v0.10.0 (daily-ui2): the user's own matters (⌘N), a source of their own.
-    Extra {
-        group: Group::Source,
-        key: "personal",
-        label: "Personal",
-        test: |_, m| m.is_personal(),
-        hides: false,
     },
 ];
 
@@ -1391,7 +1383,7 @@ mod tests {
     fn extras_hook_matches_and_counts() {
         let ms = fixture();
         let sel: BTreeSet<Chip> = [Chip::Extra("x")].into();
-        // A registered extra (here inline): a "Personal" source chip.
+        // A registered extra (here inline): an extra source chip.
         let o = compute(
             &ms,
             &[0, 1, 2, 3],
@@ -1431,11 +1423,12 @@ mod tests {
         assert!(load_from(&store).is_empty());
         save_to(&store, &sel).unwrap();
         assert_eq!(load_from(&store), sel);
-        // Unknown keys (an extra that is gone) and junk are dropped.
+        // Unknown keys (an extra that is gone, such as 0.10.0's "Personal") and junk are
+        // dropped.
         store
             .set_kv(
                 KV_KEY,
-                r#"{"v":1,"chips":["state:waiting","extra:gone","nope"]}"#,
+                r#"{"v":1,"chips":["state:waiting","extra:personal","extra:gone","nope"]}"#,
             )
             .unwrap();
         assert_eq!(load_from(&store), [Chip::State(StateChip::Waiting)].into());

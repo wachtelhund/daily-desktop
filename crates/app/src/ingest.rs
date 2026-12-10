@@ -444,27 +444,24 @@ pub fn apply_matters(
             src.label = e.title.chars().take(ingest::MAX_MATTER_TITLE).collect();
         }
     }
-    // The user's own matters (v0.10.0) are not the agent's to write or delete.
-    let personal = daily_core::personal::is_personal_id;
+    // Ids of the retired hand-made matters (0.10.0) stay reserved: such items are dropped
+    // when the store opens, so they are ignored here, never stored.
+    let retired = daily_core::matters::is_retired_id;
     b.items.retain(|m| {
-        if personal(&m.id) {
+        if retired(&m.id) {
             b.warnings.push(format!(
-                "{}: ids starting with {:?} are the user's own matters; ignored",
+                "{}: ids starting with {:?} are reserved (Nod has no hand-made matters); \
+                 ignored, use your own ids such as \"m-<slug>\"",
                 m.id,
-                daily_core::personal::PERSONAL_PREFIX
+                daily_core::matters::RETIRED_ID_PREFIX
             ));
         }
-        !personal(&m.id)
+        !retired(&m.id)
     });
-    b.deleted.retain(|id| !personal(id));
-    b.actions.retain(|id, _| !personal(id));
+    b.actions.retain(|id, _| !retired(id));
     // Closed stays closed (v0.8.0): matters the user closed keep their closed state.
     let (kept_closed, reopened) = crate::agent::keep_closed(store, &mut b)?;
-    let existing: HashSet<String> = store
-        .ids(Collection::Matters)?
-        .into_iter()
-        .filter(|id| !personal(id))
-        .collect();
+    let existing: HashSet<String> = store.ids(Collection::Matters)?.into_iter().collect();
     let batch_ids: HashSet<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
     // Never "new" (no notification) for a matter kept closed.
     let new: Vec<String> = b
@@ -505,7 +502,7 @@ pub fn apply_matters(
         }
     }
     match b.mode {
-        Mode::Replace => store.replace_keeping(&b.items, daily_core::personal::PERSONAL_PREFIX)?,
+        Mode::Replace => store.replace(&b.items)?,
         Mode::Merge => {
             store.upsert(&b.items)?;
             let ids: Vec<&str> = removed.iter().map(String::as_str).collect();
@@ -846,6 +843,27 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    #[test]
+    fn retired_hand_made_ids_are_ignored_with_a_warning() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut agent = daily_agentlink::ingest::sample_matters()["items"][0].clone();
+        agent["id"] = json!("m-agent");
+        let mut retired = agent.clone();
+        retired["id"] = json!("user-6b7c8d9e");
+        let b = daily_agentlink::ingest::parse_matters(
+            &json!({"schema": "v1", "mode": "replace", "items": [retired, agent]}),
+        )
+        .unwrap();
+        let (out, _) = apply_matters(&mut store, b, Utc::now()).unwrap();
+        assert_eq!(store.ids(Collection::Matters).unwrap(), ["m-agent"]);
+        assert_eq!(out["received"], 1, "{out}");
+        let w = out["warnings"][0].as_str().unwrap();
+        assert!(
+            w.starts_with("user-6b7c8d9e: ") && w.contains("reserved"),
+            "{w}"
+        );
+    }
 
     fn mail(id: &str, date: &str) -> Value {
         json!({"id": id, "from": {"name": "Ada Example", "email": "ada@example.com"},

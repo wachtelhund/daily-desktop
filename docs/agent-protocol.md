@@ -401,14 +401,15 @@ that source.
 
 ### 3.5 Matters: `nod ingest matters`
 
-Matters are Nod's home ("Ongoing"). Include only things where the user has something to decide
+Matters are Nod's home ("Ongoing"), and every one of them comes from you: the user cannot
+create, edit or delete matters in Nod. Include only things where the user has something to decide
 or do, or where the agent offers "Do it for me". Put pure FYI nowhere. **Summarize: never copy
 mail bodies or issue text into a matter.** While matters exist, Nod's own local AI makes no
 home brief or matter-level priorities.
 
 | Field | Type | Notes |
 |---|---|---|
-| `id` | string | Required. Stable across pushes (`m-<slug>`). |
+| `id` | string | Required. Stable across pushes (`m-<slug>`). Ids starting with `user-` are reserved: such items are ignored with a warning in the receipt. |
 | `title` | string | Required, one line, up to 200 chars (longer is an error, not cut). |
 | `status` | string | Required, one line, up to 300 chars. |
 | `state` | string | `active`, `waiting`, `blocked` or `done` (done fades after 24 h). |
@@ -530,22 +531,6 @@ use `{"source_id","id"}` refs to items they pushed:
   {"id":"m-quote-acme","title":"Quote for Acme Example","status":"Draft ready; needs your price check",
    "state":"active","priority":2,"updated_at":"2026-12-08T14:00:00Z"}]}
 ```
-
-#### 3.5.1 The user's own matters (Nod >= 0.10.0)
-
-The user can create matters in Nod themselves ("New matter", ⌘N). Their ids start with
-`user-` (for example `user-6b7c8d9e-…`). They are not the agent's:
-
-- A `mode:"replace"` push never deletes them, and `deleted` ids starting with `user-` are ignored.
-- Pushed items whose `id` starts with `user-` are ignored with a warning in the receipt. Use your
-  own ids (`m-<slug>`).
-- Nod sends nothing about them on its own (step ticks and Complete stay local). Only when the
-  user presses **Hand to agent** does Nod send an ordinary `act` request (section 4) with
-  `item:{"type":"matter","id":"user-…"}`. Its `prompt` carries the title, notes, due date,
-  rarity and steps, since you never saw this matter. Treat it as the user handing the work over:
-  answer like any `act`, and if you keep tracking it, push it back as a matter with **your own**
-  id. The user's copy stays until they delete or complete it.
-- Nod has no command that lists matters, so personal matters reach you only through Hand to agent.
 
 ### 3.6 Agent results: `nod ingest agent`
 

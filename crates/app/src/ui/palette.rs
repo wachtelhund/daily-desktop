@@ -22,7 +22,6 @@ fn verb(t: Target) -> &'static str {
         Target::Refresh | Target::Help | Target::Ai | Target::ReduceMotion | Target::Snooze(_) => {
             "Run"
         }
-        Target::NewMatter => "New",
         Target::Matter(_) | Target::ShowSnoozed => "Open",
     }
 }
