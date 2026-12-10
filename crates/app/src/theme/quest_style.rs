@@ -526,6 +526,72 @@ pub mod aura {
     /// Common's glint: warm ivory, not the cool white of its badge.
     pub const IVORY: Color = Color::from_rgb8(0xf6, 0xe9, 0xc6);
 
+    // The living glow (v0.10.6, `ui::aura_life`): the bloom breathes and a
+    // few soft lobes swell and drift along the frame. Calm: small depths,
+    // long periods with irrational ratios (never a visible loop).
+
+    /// Peak strength of the living glow: Rare, Epic, Legendary (Common: none).
+    /// Each is above the next lower one's peak even at the bottom of its
+    /// breath (`1 - BREATH_DEPTH`), so rarer is brighter at every moment.
+    pub const STRENGTH: [f32; 3] = [0.52, 0.72, 1.0];
+    /// How deep the bloom breathes (fraction of its strength).
+    pub const BREATH_DEPTH: f32 = 0.22;
+    /// The breath's three periods (s): 7·φ, 3·π·√2 and 5·√5.
+    pub const BREATH_PERIODS: [f32; 3] = [11.326_238, 13.328_649, 11.180_34];
+    /// A matter that needs you breathes this much deeper, and this much brighter.
+    pub const NEEDS_YOU_DEPTH: f32 = 1.5;
+    pub const NEEDS_YOU_GAIN: f32 = 1.12;
+    /// A lobe's own fade periods (s): 4·√3, 3·e and 2·π (each lobe a bit slower).
+    pub const LOBE_PERIODS: [f32; 3] = [6.928_203, 8.154_845, std::f32::consts::TAU];
+    /// How much slower each further lobe's rhythm is (irrational: √2 - 1).
+    pub const LOBE_STRETCH: f32 = 0.414_213_57;
+    /// A lobe's drift round its home spot (s): 9·√5 and 11·φ ...
+    pub const DRIFT_PERIODS: [f32; 2] = [20.124_612, 17.798_374];
+    /// ... and how far it may wander (fraction of the perimeter).
+    pub const DRIFT: f32 = 0.035;
+    /// A lobe's blur (px) and how far its shape sits out from the frame:
+    /// together they stay within [`REACH`].
+    pub const LOBE_BLUR: f32 = 9.0;
+    pub const LOBE_OUT: f32 = 2.5;
+    /// How deep under the frame a lobe's shape starts (px; hidden by the card).
+    pub const LOBE_IN: f32 = 6.0;
+    /// A lobe's length along the edge: this fraction of the card's half
+    /// perimeter, within [`LOBE_LEN_MIN`, `LOBE_LEN_MAX`] px.
+    pub const LOBE_LEN: f32 = 0.2;
+    pub const LOBE_LEN_MIN: f32 = 48.0;
+    pub const LOBE_LEN_MAX: f32 = 180.0;
+    /// Redraws per second for the living glow alone (a working card still
+    /// draws every frame): it changes so slowly that more buys nothing.
+    pub const LIFE_FPS: f32 = 30.0;
+
+    /// The peak alpha of a rarity's lobes (Common: no lobes).
+    pub fn lobe_alpha(r: Rarity) -> f32 {
+        match r {
+            Rarity::Common => 0.0,
+            Rarity::Rare => 0.40,
+            Rarity::Epic => 0.48,
+            Rarity::Legendary => 0.60,
+        }
+    }
+
+    /// A lobe's colour: the rarity colour warmed toward its heart (Legendary
+    /// molten gold, Epic a lighter arcane violet, Rare a bright sapphire), so
+    /// the swells read as richer light, not just more of the same.
+    pub fn lobe_color(r: Rarity, c: Color) -> Color {
+        let heart = match r {
+            Rarity::Common => return c,
+            Rarity::Rare => Color::from_rgb8(0x4f, 0xa8, 0xff),
+            Rarity::Epic => Color::from_rgb8(0xc4, 0x84, 0xff),
+            Rarity::Legendary => Color::from_rgb8(0xff, 0xc2, 0x4a),
+        };
+        let m = 0.45;
+        Color::from_rgb(
+            c.r + (heart.r - c.r) * m,
+            c.g + (heart.g - c.g) * m,
+            c.b + (heart.b - c.b) * m,
+        )
+    }
+
     /// One rarity's layers: the bloom alphas (per [`BLOOM_BLUR`] layer), how
     /// far the two tight layers sit out from the frame (px), and the glint's
     /// alpha.

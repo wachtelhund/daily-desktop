@@ -15,6 +15,7 @@ mod anim;
 mod app_name;
 mod appearance;
 mod aura;
+mod aura_life;
 mod behavior;
 mod bench;
 mod chat;
