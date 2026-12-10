@@ -6,6 +6,10 @@ use crate::theme;
 
 /// The stock label of the agent's "do it" offer.
 pub const DO_IT: &str = "Do it for me";
+/// The offer's label while a reply or proposal waits on the user (v0.10.5).
+pub const REVIEW: &str = "Review";
+/// The offer's label while a run is in flight (locked).
+pub const WORKING: &str = "Working…";
 /// What Accept means, as its tooltip (Quest).
 pub const ACCEPT_TIP: &str = "Your agent does it for you";
 

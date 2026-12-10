@@ -375,13 +375,16 @@ fn step_row<'a>(
         .spacing(space::MD)
         .align_y(Alignment::Center);
     if s.do_it && !done {
+        // Locked while a run on the matter is in flight (v0.10.5).
+        let go = matches!(app.offer(&m.id, true), super::Offer::Send)
+            .then_some(Message::DoIt(mi, Some(si as u32)));
         r = r.push(if theme::quest() {
-            super::quest_window::action("Do it", Some(Message::DoIt(mi, Some(si as u32))))
+            super::quest_window::action("Do it", go)
         } else {
             button(text("Do it").size(size::SMALL).font(theme::SANS_SEMIBOLD))
                 .padding([space::XS, space::MD])
                 .style(theme::button_fix)
-                .on_press(Message::DoIt(mi, Some(si as u32)))
+                .on_press_maybe(go)
                 .into()
         });
     }
@@ -484,7 +487,13 @@ fn run_buttons<'a>(
             .on_press(Message::OpenRun(run.request_id.clone())),
         );
     } else if let Some(d) = &m.do_it {
-        let label_text = super::names::do_it(&d.label);
+        // A reply or proposal waits: the offer opens it (v0.10.5).
+        let review = matches!(app.offer(&m.id, false), super::Offer::Review(_));
+        let label_text = if review {
+            super::names::REVIEW.to_owned()
+        } else {
+            super::names::do_it(&d.label)
+        };
         let accept = super::names::is_accept(&label_text);
         let b = button(
             text(label_text)
@@ -1238,7 +1247,12 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
         )),
         None => {
             if let Some(d) = &m.do_it {
-                let l = super::names::do_it(&d.label);
+                let review = matches!(app.offer(&m.id, false), super::Offer::Review(_));
+                let l = if review {
+                    super::names::REVIEW.to_owned()
+                } else {
+                    super::names::do_it(&d.label)
+                };
                 left.push(if super::names::is_accept(&l) {
                     action_tip(l, Some(Message::DoIt(mi, None)), super::names::ACCEPT_TIP)
                 } else {
@@ -1367,9 +1381,20 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
                         .contains(&(m.id.clone(), m.next_steps[i].id.clone()))
             })
             .count();
-        let label_text = super::names::do_selected(picked);
+        // Locked while a run is in flight; a waiting reply opens (v0.10.5).
+        let (label_text, go_msg) = match app.offer(&m.id, false) {
+            super::Offer::Send => (
+                super::names::do_selected(picked),
+                Some(Message::DoIt(mi, None)),
+            ),
+            super::Offer::Working(_) => (super::names::WORKING.to_owned(), None),
+            super::Offer::Review(_) => (
+                super::names::REVIEW.to_owned(),
+                Some(Message::DoIt(mi, None)),
+            ),
+        };
         let go: Element<'_, Message> = if quest {
-            super::quest_window::action(label_text, Some(Message::DoIt(mi, None)))
+            super::quest_window::action(label_text, go_msg)
         } else {
             button(
                 text(label_text)
@@ -1378,7 +1403,7 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
             )
             .padding([space::SM, space::LG])
             .style(theme::button_primary)
-            .on_press(Message::DoIt(mi, None))
+            .on_press_maybe(go_msg)
             .into()
         };
         steps = steps.push(

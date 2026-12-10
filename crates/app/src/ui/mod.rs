@@ -267,6 +267,18 @@ pub(crate) enum RunPhase {
     Failed,
 }
 
+/// What the matter's offer ("Do it for me", Accept, a custom label) does on
+/// click (v0.10.5): send a new run only when nothing is in flight or waiting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// Idle: a click starts a run.
+    Send,
+    /// A request is in flight: a click opens the drawer at it.
+    Working(String),
+    /// A reply (needs_you) or proposal waits on the user: a click opens it.
+    Review(String),
+}
+
 /// A matter's latest run, for its Ongoing card.
 #[derive(Debug, Clone)]
 pub(crate) struct MatterRun {
@@ -371,6 +383,9 @@ pub struct App {
     step_overrides: std::collections::HashMap<(String, String), bool>,
     /// Matter steps selected for "Do selected" (matter id, step id).
     step_select: std::collections::HashSet<(String, String)>,
+    /// Approves sent, by (card or matter, action): one in flight each, never
+    /// a second send for a double click (v0.10.5).
+    sent_ops: std::collections::HashMap<(String, String), String>,
     /// When each (matter, step) was last ticked/unticked here (its tick
     /// and strike-through animation).
     step_since: std::collections::HashMap<(String, String), Instant>,
@@ -646,6 +661,7 @@ impl App {
             chat_rects: std::cell::RefCell::default(),
             step_overrides: std::collections::HashMap::new(),
             step_select: std::collections::HashSet::new(),
+            sent_ops: std::collections::HashMap::new(),
             step_since: std::collections::HashMap::new(),
             tray: tray::Tray::default(),
             sync_now: sync_now::SyncNow::default(),
@@ -1169,6 +1185,42 @@ impl App {
     /// (the local one when the outbox is unavailable, e.g. in tests, where
     /// requests stay in `agent_out`).
     fn send(&mut self, out: fix::Outgoing) -> String {
+        // The same approve still in flight: never a second request.
+        let op = Self::op_key(&out);
+        if let Some(id) = op.as_ref().and_then(|k| self.sent_ops.get(k))
+            && self
+                .tray
+                .list
+                .iter()
+                .any(|e| &e.request_id == id && e.shown().live())
+        {
+            return id.clone();
+        }
+        let id = self.dispatch(out);
+        if let Some(k) = op {
+            self.sent_ops.insert(k, id.clone());
+        }
+        id
+    }
+
+    /// The dedupe key of an approve: (the card's request or the matter, action).
+    fn op_key(out: &fix::Outgoing) -> Option<(String, String)> {
+        match out {
+            fix::Outgoing::Approve {
+                request_id,
+                action_id,
+                ..
+            } => Some((request_id.clone(), action_id.clone())),
+            fix::Outgoing::ApproveMatter {
+                matter_id,
+                action_id,
+                ..
+            } => Some((matter_id.clone(), action_id.clone())),
+            _ => None,
+        }
+    }
+
+    fn dispatch(&mut self, out: fix::Outgoing) -> String {
         let local = out.request_id().to_owned();
         let (kind, title, opens) = self.tray_entry(&out);
         let matter = self.matter_of(&out);
@@ -1434,6 +1486,32 @@ impl App {
         if self.agent_live {
             self.tray.load(crate::agent::activity(), Instant::now());
             self.adopt_sync();
+            self.catch_up_cards();
+        }
+    }
+
+    /// A card still waiting whose request the activity list shows finished
+    /// (its result reached the store without an event here): apply the
+    /// stored result, so the open drawer never stays on "working" (v0.10.5).
+    fn catch_up_cards(&mut self) {
+        let finished: Vec<String> = self
+            .fixes
+            .list
+            .iter()
+            .filter(|f| matches!(f.state, fix::State::Pending))
+            .filter(|f| {
+                self.tray
+                    .list
+                    .iter()
+                    .any(|e| e.request_id == f.request_id && !e.shown().live())
+            })
+            .map(|f| f.request_id.clone())
+            .collect();
+        for id in finished {
+            self.apply_stored(&id);
+        }
+        if let Some(c) = &mut self.chat {
+            c.history = chat::history(&c.matter_id);
         }
     }
 
@@ -2022,11 +2100,45 @@ impl App {
         (open, false)
     }
 
-    /// "Do it for me": send it and show its card in the AI panel.
+    /// What a click on matter `matter_id`'s offer does (v0.10.5). A step's
+    /// own "Do it" (`step`) waits only for a run in flight.
+    pub(crate) fn offer(&self, matter_id: &str, step: bool) -> Offer {
+        let run = self.matter_run(matter_id);
+        match &run {
+            Some(r) if r.phase == RunPhase::Working => {
+                return Offer::Working(r.request_id.clone());
+            }
+            _ if step => return Offer::Send,
+            Some(r) if r.phase == RunPhase::NeedsYou => {
+                return Offer::Review(r.request_id.clone());
+            }
+            _ => {}
+        }
+        // A proposal of this session still waiting on Approve / Dismiss.
+        (0..self.fixes.list.len())
+            .rev()
+            .find(|&i| {
+                let f = &self.fixes.list[i];
+                f.target.kind == fix::Kind::Matter
+                    && f.target.id == matter_id
+                    && self.fixes.has_proposed(i)
+            })
+            .map_or(Offer::Send, |i| {
+                Offer::Review(self.fixes.list[i].request_id.clone())
+            })
+    }
+
+    /// "Do it for me": send it and show its card in the AI panel. Single
+    /// flight (v0.10.5): while a run is in flight, or a reply or proposal
+    /// waits on the user, it only opens the matter's drawer there.
     fn do_it(&mut self, mi: u32, step: Option<u32>) -> Task<Message> {
         let Some((target, title)) = self.fix_target(FixSubject::Matter(mi)) else {
             return Task::none();
         };
+        if let Offer::Working(rid) | Offer::Review(rid) = self.offer(&target.id, step.is_some()) {
+            self.open_chat_at(target.id, rid, &title);
+            return Task::none();
+        }
         let (step_ids, picked) = self.do_it_steps(mi, step);
         let step = step.and_then(|si| {
             let s = self
@@ -4674,6 +4786,201 @@ mod tests {
         ));
     }
 
+    /// The sent do_it requests so far.
+    fn do_its(a: &App) -> usize {
+        a.agent_out
+            .iter()
+            .filter(|o| matches!(o, fix::Outgoing::DoIt { .. }))
+            .count()
+    }
+
+    /// v0.10.5 bug 1 (a) + addendum 2: the first click on an idle matter
+    /// starts one run, shows it working at once (card locked, "Open") and
+    /// opens the drawer; clicking the offer again (card, footer, drawer
+    /// header, a step) only opens the drawer at the run, never a new do_it.
+    #[test]
+    fn offer_click_while_running_opens_the_drawer_and_sends_nothing() {
+        let mut a = home(1);
+        let id = a.snap.matters[0].id.clone();
+        assert_eq!(a.offer(&id, false), Offer::Send);
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(do_its(&a), 1);
+        let rid = a.fixes.list[0].request_id.clone();
+        // Optimistic: working from the click, the offer locked, drawer open.
+        assert!(a.matter_busy(&id));
+        assert_eq!(a.offer(&id, false), Offer::Working(rid.clone()));
+        assert_eq!(a.offer(&id, true), Offer::Working(rid.clone()));
+        assert!(a.chat.as_ref().is_some_and(|c| c.matter_id == id));
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
+        a.close_modal();
+        a.chat = None;
+        assert!(on_home(&a, "Open"));
+        assert!(!on_home(&a, names::REVIEW));
+        for _ in 0..3 {
+            let _ = a.update(Message::DoIt(0, None));
+            assert!(a.chat.as_ref().is_some_and(|c| c.matter_id == id));
+            assert_eq!(a.chat_focus.as_deref(), Some(rid.as_str()));
+            a.close_modal();
+            a.chat = None;
+        }
+        let _ = a.update(Message::DoIt(0, Some(0)));
+        assert_eq!(do_its(&a), 1, "no second do_it while one is in flight");
+        assert_eq!(a.agent_out.len(), 1);
+        assert!(a.chat.is_some());
+    }
+
+    /// v0.10.5 bug 1 (b) + addendum 1: a needs_you reply (here a question,
+    /// no actions) or a pending proposal on the matter: the offer reads
+    /// "Review" and opens the drawer at it, never a new do_it.
+    #[test]
+    fn offer_click_on_needs_you_or_proposal_opens_the_drawer() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let mut a = home(1);
+        let id = a.snap.matters[0].id.clone();
+        let _ = a.update(Message::DoIt(0, None));
+        let rid = a.fixes.list[0].request_id.clone();
+        let mut r = result(&rid, K::DoIt, R::NeedsYou, None);
+        r.summary = Some("Which battery should I order?".into());
+        push(&mut a, r);
+        assert_eq!(a.offer(&id, false), Offer::Review(rid.clone()));
+        a.close_modal();
+        a.chat = None;
+        assert!(on_home(&a, names::REVIEW));
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(do_its(&a), 1);
+        assert!(a.chat.as_ref().is_some_and(|c| c.matter_id == id));
+        assert_eq!(a.chat_focus.as_deref(), Some(rid.as_str()));
+
+        // A proposal still waiting on Approve / Dismiss: the same.
+        let mut b = app();
+        b.snap.matters = vec![snap_ui3::matter()];
+        let _ = b.update(Message::DoIt(0, None));
+        let rid = b.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let p = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        push(&mut b, result(&rid, K::DoIt, R::NeedsYou, Some(p)));
+        assert!(b.fixes.has_proposed(0));
+        b.close_modal();
+        b.chat = None;
+        let _ = b.update(Message::DoIt(0, None));
+        assert_eq!(do_its(&b), 1);
+        assert!(b.chat.is_some());
+    }
+
+    /// v0.10.5 bug 2: a result for the matter open in the drawer lands at
+    /// once: the card stops "working" and shows the reply, no reopen.
+    #[test]
+    fn a_result_for_the_open_drawer_ends_working_at_once() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let id = a.snap.matters[0].id.clone();
+        let _ = a.update(Message::DoIt(0, None));
+        assert!(a.chat.is_some());
+        let rid = a.fixes.list[0].request_id.clone();
+        assert!(matches!(a.fixes.list[0].state, fix::State::Pending));
+        let mut r = result(&rid, K::DoIt, R::NeedsYou, None);
+        r.summary = Some("Which battery should I order?".into());
+        push(&mut a, r);
+        // Still open, now showing the question: nothing works any more.
+        assert!(a.chat.as_ref().is_some_and(|c| c.matter_id == id));
+        assert!(matches!(
+            &a.fixes.list[0].state,
+            fix::State::Proposal { summary, .. } if summary == "Which battery should I order?"
+        ));
+        assert!(!a.matter_busy(&id));
+        // Done without a summary also ends the wait.
+        let mut b = app();
+        b.snap.matters = vec![snap_ui3::matter()];
+        let _ = b.update(Message::DoIt(0, None));
+        let rid = b.fixes.list[0].request_id.clone();
+        push(&mut b, result(&rid, K::DoIt, R::Done, None));
+        assert!(!matches!(b.fixes.list[0].state, fix::State::Pending));
+        assert!(!b.matter_busy(&b.snap.matters[0].id.clone()));
+    }
+
+    /// v0.10.5 bug 1 (c): Accept on a proposed action clicked twice sends
+    /// one approve; the dispatch itself also drops a repeat in flight (card
+    /// action and matter action alike).
+    #[test]
+    fn accept_twice_sends_one_approve() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let approves = |a: &App| {
+            a.agent_out
+                .iter()
+                .filter(|o| {
+                    matches!(
+                        o,
+                        fix::Outgoing::Approve { .. } | fix::Outgoing::ApproveMatter { .. }
+                    )
+                })
+                .count()
+        };
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let _ = a.update(Message::DoIt(0, None));
+        let rid = a.fixes.list[0].request_id.clone();
+        let u = snap_ui3::fix_update(&rid, false, 0);
+        let p = daily_core::Proposal {
+            summary: u.summary.clone().unwrap_or_default(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(p)));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, 1)));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(0, 1)));
+        assert_eq!(approves(&a), 1);
+        // Accept all (the steps offer) twice: one do_it.
+        let before = do_its(&a);
+        let _ = a.update(Message::DoIt(0, None));
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(do_its(&a), before);
+
+        // Dispatch level: the same approve handed over twice goes once.
+        let Some(out) = a
+            .agent_out
+            .iter()
+            .find(|o| matches!(o, fix::Outgoing::Approve { .. }))
+            .cloned()
+        else {
+            panic!("no approve")
+        };
+        let first = a.send(out.clone());
+        let again = a.send(out);
+        assert_eq!(first, again);
+        assert_eq!(approves(&a), 1);
+        let m = fix::Outgoing::ApproveMatter {
+            request_id: "local-m1".into(),
+            matter_id: "m-x".into(),
+            action_id: "a1".into(),
+            inputs: Default::default(),
+        };
+        let m2 = fix::Outgoing::ApproveMatter {
+            request_id: "local-m2".into(),
+            matter_id: "m-x".into(),
+            action_id: "a1".into(),
+            inputs: Default::default(),
+        };
+        let one = a.send(m);
+        let two = a.send(m2);
+        assert_eq!(one, two);
+        assert_eq!(approves(&a), 2);
+        // Its run failed: approving again is allowed.
+        push(&mut a, result(&one, K::Approve, R::Failed, None));
+        let m3 = fix::Outgoing::ApproveMatter {
+            request_id: "local-m3".into(),
+            matter_id: "m-x".into(),
+            action_id: "a1".into(),
+            inputs: Default::default(),
+        };
+        let _ = a.send(m3);
+        assert_eq!(approves(&a), 3);
+    }
+
     fn temp_store(tag: &str) -> (std::path::PathBuf, daily_store::Store) {
         let d = std::env::temp_dir().join(format!("nod-ui-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -4782,6 +5089,15 @@ mod tests {
         a
     }
 
+    /// The last do_it's run ends (done), so the matter is idle again.
+    fn finish_last_do_it(a: &mut App) {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let Some(rid) = a.agent_out.last().map(|o| o.request_id().to_owned()) else {
+            panic!("nothing sent")
+        };
+        push(a, result(&rid, K::DoIt, R::Done, None));
+    }
+
     fn sent_steps(a: &App) -> Vec<String> {
         match a.agent_out.last() {
             Some(fix::Outgoing::DoIt { step_ids, .. }) => step_ids.clone(),
@@ -4810,6 +5126,8 @@ mod tests {
         // Sent: the selection is cleared; nothing picked = all open steps.
         assert!(a.step_select.is_empty());
         a.close_modal();
+        // Single flight (v0.10.5): the next one goes once this one is done.
+        finish_last_do_it(&mut a);
         let _ = a.update(Message::DoIt(0, None));
         assert_eq!(sent_steps(&a), vec!["s1", "s2", "s3"]);
     }
@@ -4835,6 +5153,7 @@ mod tests {
         assert_eq!(sent_steps(&a), vec!["s3"]);
         // Nothing picked: every step not done.
         a.close_modal();
+        finish_last_do_it(&mut a);
         let _ = a.update(Message::DoIt(0, None));
         assert_eq!(sent_steps(&a), vec!["s1", "s3"]);
     }

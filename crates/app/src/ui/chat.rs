@@ -282,6 +282,9 @@ fn answer<'a>(app: &'a App, fi: usize) -> Element<'a, Message> {
             let mut c = Column::new().spacing(space::SM);
             if !summary.is_empty() {
                 c = c.push(formatted(summary, fixes.format_of(&f.request_id)));
+            } else if actions.is_empty() {
+                // Finished without a word: still never "working" (v0.10.5).
+                c = c.push(muted(format!("{name} finished.")).size(size::SMALL));
             }
             for (ai, a) in actions.iter().enumerate() {
                 c = c.push(fix::action_card(
@@ -403,7 +406,26 @@ fn do_it<'a>(app: &'a App, c: &Chat) -> Element<'a, Message> {
     else {
         return Space::new().into();
     };
+    // Single flight (v0.10.5): locked while a run is in flight; hidden while
+    // its reply or proposal waits here in the drawer.
+    let offer = app.offer(&m.id, false);
+    if matches!(offer, super::Offer::Review(_)) {
+        return Space::new().into();
+    }
+    let working = matches!(offer, super::Offer::Working(_));
     match &m.do_it {
+        Some(_) if working && crate::theme::quest() => {
+            super::quest_window::action(super::names::WORKING, None)
+        }
+        Some(_) if working => button(
+            text(super::names::WORKING)
+                .size(size::SMALL)
+                .font(crate::theme::SANS_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([space::SM, space::LG])
+        .style(crate::theme::button_cta)
+        .into(),
         Some(d) if crate::theme::quest() => {
             let l = super::names::do_it(&d.label);
             let m = Some(Message::DoIt(mi as u32, None));
