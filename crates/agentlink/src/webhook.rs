@@ -278,6 +278,14 @@ pub struct Approve {
     /// Legacy actions only: the edited body (also in `inputs.body`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_text: Option<String>,
+    /// v0.10.4: the fields the user edited before approving, by `name`, with the user's text
+    /// (the same values are in `inputs`). Use them verbatim. Omitted when nothing was edited.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub edited_fields: serde_json::Map<String, serde_json::Value>,
+    /// v0.10.4: the same in plain words, for agents that read the request as text. Only with
+    /// `edited_fields`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Largest `approve.action` (the agent's own action object, incl. `exec`).
@@ -617,6 +625,18 @@ impl RequestBody {
                 if a.edited_text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
                     return bad("edited_text too long");
                 }
+                if a.edited_fields
+                    .iter()
+                    .any(|(k, v)| !v.is_string() || a.inputs.get(k) != Some(v))
+                {
+                    return bad("approve.edited_fields: strings, each equal to its inputs value");
+                }
+                if a.note.is_some() && a.edited_fields.is_empty() {
+                    return bad("approve.note is only sent with edited_fields");
+                }
+                if a.note.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
+                    return bad("approve.note too long");
+                }
                 if let Some(x) = &a.action
                     && (!x.is_object()
                         || serde_json::to_vec(x).map_or(usize::MAX, |b| b.len())
@@ -845,6 +865,8 @@ mod tests {
             request_id: Some("fix-1".into()),
             action: None,
             edited_text: Some("Hi".into()),
+            edited_fields: Default::default(),
+            note: None,
         });
         a.validate().unwrap();
         // Without a stored action the body still says so explicitly.

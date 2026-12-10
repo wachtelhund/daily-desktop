@@ -177,6 +177,8 @@ impl Request {
                     request_id: Some(request_id),
                     action: None,
                     edited_text,
+                    edited_fields: Default::default(),
+                    note: None,
                 });
             }
             Self::ApproveAction {
@@ -200,6 +202,8 @@ impl Request {
                     request_id,
                     action: None,
                     edited_text: None,
+                    edited_fields: Default::default(),
+                    note: None,
                 });
             }
             Self::Dismiss {
@@ -687,9 +691,42 @@ fn fill_approve(store: &Store, a: &mut webhook::Approve) -> Result<()> {
     } else {
         a.edited_text = None;
     }
+    (a.edited_fields, a.note) = edited_fields(&x, &inputs);
     a.inputs = inputs;
     a.action = action_object(&x);
     Ok(())
+}
+
+/// v0.10.4: the inputs the user changed from the agent's draft (`approve.edited_fields`), and
+/// the same in plain words (`approve.note`). Both empty when nothing was edited, so an
+/// unedited approve is unchanged.
+fn edited_fields(
+    x: &daily_core::ProposalAction,
+    inputs: &serde_json::Map<String, Value>,
+) -> (serde_json::Map<String, Value>, Option<String>) {
+    let mut edited = serde_json::Map::new();
+    let mut names = Vec::new();
+    for f in &x.fields {
+        if let Some(v) = inputs.get(&f.name)
+            && v.as_str() != Some(f.value.as_str())
+        {
+            edited.insert(f.name.clone(), v.clone());
+            let label = if f.label.trim().is_empty() {
+                &f.name
+            } else {
+                &f.label
+            };
+            names.push(format!("{label} ({})", f.name));
+        }
+    }
+    let note = (!names.is_empty()).then(|| {
+        format!(
+            "The user edited {} before approving. Use the text in approve.edited_fields \
+             verbatim (the same as in approve.inputs), not your original draft.",
+            names.join(", ")
+        )
+    });
+    (edited, note)
 }
 
 // ---------------------------------------------------------------------------
@@ -4645,6 +4682,73 @@ mod tests {
                "status": "proposed", "link": null, "error": null, "error_code": null})
     }
 
+    /// v0.10.4: an approve with the agent's own text is byte-identical to before (no
+    /// `edited_fields`, no `note`); an edited one names exactly the edited fields.
+    #[test]
+    fn approve_names_only_edited_fields() {
+        let approve = |inputs: &[(&str, &str)]| {
+            let d = temp_dir();
+            let store = Store::open(&d.join("cache.db")).unwrap();
+            let t0 = Utc::now() - chrono::Duration::minutes(10);
+            let f = request_in(
+                &store,
+                Request::Fix {
+                    item: AgentItem {
+                        kind: AgentItemType::Mail,
+                        id: "mail-1".into(),
+                    },
+                    prompt: None,
+                },
+                t0,
+            )
+            .unwrap();
+            let mut a = new_action_json();
+            a["fields"] = json!([
+                {"name": "subject", "label": "Subject", "value": "Re: Meter"},
+                {"name": "body", "label": "Message", "type": "textarea", "value": "Hi Sam, ..."}
+            ]);
+            agent_push(
+                &store,
+                json!([{"request_id": f, "kind": "fix", "status": "done",
+                        "proposal": {"summary": "Reply", "actions": [a]}}]),
+                t0,
+            );
+            let ap = request_in(
+                &store,
+                Request::ApproveAction {
+                    owner: ActionOwner::Request(f),
+                    action_id: "a1".into(),
+                    inputs: inputs
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                        .collect(),
+                },
+                t0,
+            )
+            .unwrap();
+            store.outbox_get(&ap).unwrap().unwrap().body
+        };
+        let plain = approve(&[("subject", "Re: Meter"), ("body", "Hi Sam, ...")]);
+        assert!(!plain.contains("edited_fields") && !plain.contains("\"note\""));
+        let v: Value = serde_json::from_str(&plain).unwrap();
+        assert_eq!(
+            v["approve"]["inputs"],
+            json!({"subject": "Re: Meter", "body": "Hi Sam, ..."})
+        );
+        let edited = approve(&[("subject", "Re: Meter"), ("body", "Hi Sam, it is 0001.")]);
+        let v: Value = serde_json::from_str(&edited).unwrap();
+        assert_eq!(
+            v["approve"]["edited_fields"],
+            json!({"body": "Hi Sam, it is 0001."})
+        );
+        assert_eq!(v["approve"]["inputs"]["body"], "Hi Sam, it is 0001.");
+        let note = v["approve"]["note"].as_str().unwrap();
+        assert!(note.contains("Message (body)") && !note.contains("Subject"));
+        // The body validates against the v1 contract (the outbox checked it).
+        let b: daily_agentlink::webhook::RequestBody = serde_json::from_str(&edited).unwrap();
+        b.validate().unwrap();
+    }
+
     #[test]
     fn agent_defined_action_round_trip() {
         let d = temp_dir();
@@ -4728,8 +4832,20 @@ mod tests {
                 "inputs",
                 "matter_id",
                 "request_id",
-                "action"
+                "action",
+                "edited_fields",
+                "note"
             ]
+        );
+        // v0.10.4: the body differs from the agent's draft, so it is named as edited.
+        assert_eq!(
+            v["approve"]["edited_fields"],
+            json!({"body": "Hi Sam, it is 0001."})
+        );
+        assert!(
+            v["approve"]["note"]
+                .as_str()
+                .is_some_and(|n| n.contains("Message (body)") && n.contains("verbatim"))
         );
         assert_eq!(v["approve"]["kind"], "mail.reply");
         assert_eq!(

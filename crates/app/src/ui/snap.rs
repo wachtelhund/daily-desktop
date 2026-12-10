@@ -115,6 +115,21 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             matter_actions_app(),
         ),
         (
+            "draft-preview",
+            "v0.10.4: a matter's draft reply as a quiet preview with Edit",
+            draft_app(0),
+        ),
+        (
+            "draft-edit",
+            "v0.10.4: the reply's message edited in place (Done, Esc keeps it)",
+            draft_app(1),
+        ),
+        (
+            "draft-edited",
+            "v0.10.4: after editing: an \"edited\" hint and Reset on the changed fields",
+            draft_app(2),
+        ),
+        (
             "chat-dismiss-comment",
             "Chat: Dismiss pressed on a matter action, optional comment open",
             chat_dismiss_app(false),
@@ -1070,6 +1085,64 @@ fn matter_actions_app() -> App {
     log.link = Some("https://example.invalid/arc/harbor-street".into());
     a.snap.matters[mi].actions = vec![send, book, log];
     let _ = a.update(Message::OpenMatter(mi as u32));
+    a.page_since = a.clock.boot;
+    a
+}
+
+/// v0.10.4: the Harbor Street matter with a proposed reply (subject + message).
+/// `stage` 0 = preview, 1 = editing the message, 2 = both fields edited.
+fn draft_app(stage: u8) -> App {
+    use super::fix::{DraftKey, Msg, Slot};
+    let mut a = demo_app(demo::snapshot());
+    let mi = a
+        .snap
+        .matters
+        .iter()
+        .position(|m| m.title.starts_with("Harbor Street"))
+        .unwrap_or(0);
+    let body = "Hi Lena, Thursday 10:00 works for the transformer survey. It takes about 90 minutes; could someone bring the gate key?";
+    let subject = "Re: Harbor Street survey";
+    let mut reply = agent_action(
+        "md1",
+        "mail.reply",
+        "Reply to Lena with the survey slot",
+        "Replies in the thread \"Harbor Street survey\" to Lena Ortiz <lena@example.invalid>.",
+        vec![
+            field("subject", "Subject", false, subject),
+            field("body", "Message", true, body),
+        ],
+    );
+    reply.confirm_text = Some("Approve & send".into());
+    let id = a.snap.matters[mi].id.clone();
+    a.snap.matters[mi].actions = vec![reply];
+    let _ = a.update(Message::OpenMatter(mi as u32));
+    let slot = Slot::Matter(mi as u32, 0);
+    let key = |f: &str| DraftKey::new(&id, "md1", f);
+    if stage >= 1 {
+        let _ = a.update(Message::Fix(Msg::Edit(
+            slot,
+            key("body"),
+            body.into(),
+            true,
+        )));
+        // The user rewrites the ending.
+        let _ = a.update(Message::Fix(Msg::EditAction(
+            iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+        )));
+        for c in " I will be there at 09:45.".chars() {
+            let _ = a.update(Message::Fix(Msg::EditAction(
+                iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(c)),
+            )));
+        }
+    }
+    if stage >= 2 {
+        let _ = a.update(Message::Fix(Msg::EditDone));
+        let _ = a.update(Message::Fix(Msg::Field(
+            key("subject"),
+            subject.into(),
+            "Re: Harbor Street survey on Thursday".into(),
+        )));
+    }
     a.page_since = a.clock.boot;
     a
 }
