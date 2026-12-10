@@ -27,8 +27,12 @@
 //! drift along the frame (`ui::aura_life`), each card on its own phase, so
 //! the glow wanders organically instead of standing still. No conic sweep,
 //! nothing travels round the frame. It redraws at `qa::LIFE_FPS` only while
-//! such a card is drawn and the window is focused (paused, on a frozen
-//! clock, while it is not); Common has none.
+//! such a card is drawn and the window is on screen, focused or not (v0.10.7:
+//! it used to freeze whenever another app had focus); minimized, hidden or
+//! fully covered it pauses on a frozen clock and resumes where it stopped.
+//! v0.10.7: much wider, brighter and deeper (the breath also swells the
+//! widest layer), and Common gets a faint warm ember while its matter
+//! needs you or works (otherwise none).
 //!
 //! Reduce motion: static; working cards still brighter.
 
@@ -49,7 +53,7 @@ use std::time::{Duration, Instant};
 
 /// The most lights one card's aura draws: Classic the wide and the tight
 /// halo; Quest three bloom layers, the glint and the living lobes.
-pub const MAX_LIGHTS: usize = 4 + life::LOBES;
+pub const MAX_LIGHTS: usize = 1 + qa::BLOOM_LAYERS + life::LOBES;
 /// How far any light may reach outside the card (glow included): it hugs the edge
 /// and never reaches a neighbouring card (the gap is 16 px) or far into the page.
 pub const MAX_REACH: f32 = 7.0;
@@ -81,9 +85,12 @@ pub struct Look {
     pub halo: f32,
     /// Quest: alphas of the feathered bloom layers (per
     /// `quest_style::aura::BLOOM_BLUR`; all 0 in Classic).
-    pub bloom: [f32; 3],
+    pub bloom: [f32; qa::BLOOM_LAYERS],
     /// Quest: how far the two tight bloom layers sit out from the frame (px).
     pub spread: f32,
+    /// Quest: how far the widest bloom layer sits out from the frame (px),
+    /// at the peak of a breath.
+    pub wide: f32,
     /// Quest: alpha of the glint on the bezel (0 = none, Classic), and its colour.
     pub glint: f32,
     pub glint_color: Color,
@@ -100,24 +107,41 @@ pub struct Look {
     pub lobe_color: Color,
 }
 
-/// The aura of `r` (working = brighter and breathing) in the look being drawn.
-pub fn look(r: Rarity, working: bool) -> Look {
-    look_in(r, working, theme::quest())
+/// The aura of `r` (working = brighter and breathing) in the look being
+/// drawn, for a matter that needs you (`needs_you`; Quest only) or not.
+pub fn look(r: Rarity, working: bool, needs_you: bool) -> Look {
+    look_for(r, working, needs_you, theme::quest())
+}
+
+/// The aura of `r` in Classic (`quest: false`) or Quest, for a matter that
+/// does not need you.
+#[cfg(test)]
+pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
+    look_for(r, working, false, quest)
 }
 
 /// The aura of `r` in Classic (`quest: false`) or Quest. Quest (v0.10.4)
 /// sits on parchment inside a dark bevelled frame: a feathered bloom and a
-/// glint on the bezel instead of the two Classic halos.
-pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
-    let color = theme::rarity_color(r);
+/// glint on the bezel instead of the two Classic halos. Quest Common gets
+/// its faint ember while it needs you or works (v0.10.7). Classic ignores
+/// `needs_you`.
+pub fn look_for(r: Rarity, working: bool, needs_you: bool, quest: bool) -> Look {
+    let ember = quest && r == Rarity::Common && (working || needs_you);
+    let color = if ember {
+        qa::EMBER
+    } else {
+        theme::rarity_color(r)
+    };
     let k = if working { 1.2 } else { 1.0 };
-    let (inner, halo, bloom, spread, glint) = if quest {
+    let (inner, halo, bloom, spread, wide, glint) = if quest {
         let q = qa::layers(r);
+        let b = if ember { qa::EMBER_BLOOM } else { q.bloom };
         (
             0.0,
             0.0,
-            q.bloom.map(|a| (a * k).min(0.95)),
+            b.map(|a| (a * k).min(0.95)),
             q.spread,
+            q.wide,
             (q.glint * k).min(0.7),
         )
     } else {
@@ -127,7 +151,7 @@ pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
             Rarity::Epic => (0.78, 0.50),
             Rarity::Legendary => (0.86, 0.56),
         };
-        (inner, halo, [0.0; 3], 0.0, 0.0)
+        (inner, halo, [0.0; qa::BLOOM_LAYERS], 0.0, 0.0, 0.0)
     };
     Look {
         color,
@@ -135,24 +159,31 @@ pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
         halo: (halo * k).min(0.85),
         bloom,
         spread,
+        wide,
         glint,
-        glint_color: qa::glint_color(r, color),
+        glint_color: qa::glint_color(r, theme::rarity_color(r)),
         // A slow, calm breath of the whole halo.
         pulse: 3.2,
         pulse_depth: if working { 0.22 } else { 0.0 },
         rarity: r,
-        alive: quest && life::strength(r) > 0.0,
-        lobe: if quest {
-            (qa::lobe_alpha(r) * k).min(0.8)
+        alive: quest && (r != Rarity::Common || ember),
+        lobe: if ember {
+            qa::EMBER_LOBE
+        } else if quest {
+            (qa::lobe_alpha(r) * k).min(0.95)
         } else {
             0.0
         },
-        lobe_color: qa::lobe_color(r, color),
+        lobe_color: if ember {
+            qa::EMBER_HEART
+        } else {
+            qa::lobe_color(r, color)
+        },
     }
 }
 
 /// The living glow's state for one card: its own clock (paused while the
-/// window is unfocused), its seed and whether motion is reduced.
+/// window is off screen), its seed and whether motion is reduced.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Life {
     pub t: f32,
@@ -220,9 +251,16 @@ pub fn plan_with(card: Rectangle, corner: f32, l: &Look, t: f32, out: &mut Vec<L
 pub fn plan_alive(card: Rectangle, corner: f32, l: &Look, t: f32, lv: Life, out: &mut Vec<Light>) {
     let pulse = 1.0 + l.pulse_depth * (TAU * t / l.pulse).sin();
     let alive = if l.alive {
-        life::breath(l.rarity, lv.t, lv.seed, lv.needs_you, lv.reduced)
+        life::breath(lv.t, lv.seed, lv.needs_you, lv.reduced)
     } else {
         1.0
+    };
+    // The widest layer sits spread out from the frame; it draws in as the
+    // breath ebbs and swells back out (never inside the frame).
+    let wide = if l.alive {
+        (l.wide - qa::SWELL * (1.0 - life::level(lv.t, lv.seed, lv.reduced))).max(0.0)
+    } else {
+        l.wide
     };
     let breath = pulse * alive;
     let corner = corner.clamp(0.0, card.width.min(card.height) / 2.0);
@@ -246,7 +284,7 @@ pub fn plan_alive(card: Rectangle, corner: f32, l: &Look, t: f32, lv: Life, out:
     for (i, (a, blur)) in l.bloom.into_iter().zip(qa::BLOOM_BLUR).enumerate() {
         if a > 0.0 {
             let mut h = halo(a, blur, qc);
-            if i > 0 && l.spread > 0.0 {
+            if i > 1 && l.spread > 0.0 {
                 let s = l.spread;
                 h.bounds = Rectangle {
                     x: card.x - s,
@@ -256,13 +294,29 @@ pub fn plan_alive(card: Rectangle, corner: f32, l: &Look, t: f32, lv: Life, out:
                 };
                 h.radius = if qc > 0.0 { qc + s } else { 0.0 };
             }
+            // The two wide layers: spread out (the second half as far),
+            // swelling with the breath.
+            let w = match i {
+                0 => wide,
+                1 => wide / 2.0,
+                _ => 0.0,
+            };
+            if w > 0.0 {
+                h.bounds = Rectangle {
+                    x: card.x - w,
+                    y: card.y - w,
+                    width: card.width + 2.0 * w,
+                    height: card.height + 2.0 * w,
+                };
+                h.radius = if qc > 0.0 { qc + w } else { 0.0 };
+            }
             out.push(h);
         }
     }
     // Quest: the living lobes, soft swells of richer light on the frame.
     if l.alive && l.lobe > 0.0 {
         for lobe in life::lobes(lv.t, lv.seed, lv.reduced) {
-            let a = l.lobe * (0.25 + 0.75 * lobe.level) * pulse * alive;
+            let a = l.lobe * (qa::LOBE_REST + (1.0 - qa::LOBE_REST) * lobe.level) * pulse * alive;
             out.push(Light {
                 bounds: lobe_rect(card, lobe.at),
                 // Square shapes (the Quest window) stay square; the blur
@@ -363,7 +417,9 @@ pub fn clock(origin: Instant, now: Instant, reduced: bool) -> f32 {
 
 /// `content` (the Ongoing cards) with the auras of `items` drawn behind it,
 /// at the places in `rects` (recorded where each card was drawn). `hidden`
-/// while the cards move (no aura where a card no longer is).
+/// while the cards move (no aura where a card no longer is). `on_screen`:
+/// the window is visible (`motion::Clock::visible`, focused or not); off
+/// screen the living glow pauses.
 pub fn layer<'a>(
     content: impl Into<Element<'a, Message>>,
     items: Vec<Item>,
@@ -371,6 +427,7 @@ pub fn layer<'a>(
     origin: Instant,
     now: Instant,
     hidden: bool,
+    on_screen: bool,
 ) -> Element<'a, Message> {
     Element::new(Aura {
         content: content.into(),
@@ -381,6 +438,7 @@ pub fn layer<'a>(
         origin,
         now,
         hidden,
+        on_screen,
     })
 }
 
@@ -393,8 +451,9 @@ pub fn around<'a>(
     corner: f32,
     origin: Instant,
     now: Instant,
+    on_screen: bool,
 ) -> Element<'a, Message> {
-    around_within(content, item, corner, f32::INFINITY, origin, now)
+    around_within(content, item, corner, f32::INFINITY, origin, now, on_screen)
 }
 
 /// [`around`] with no light reaching further than `reach` outside the panel
@@ -407,6 +466,7 @@ pub fn around_within<'a>(
     reach: f32,
     origin: Instant,
     now: Instant,
+    on_screen: bool,
 ) -> Element<'a, Message> {
     Element::new(Aura {
         content: content.into(),
@@ -417,6 +477,7 @@ pub fn around_within<'a>(
         origin,
         now,
         hidden: false,
+        on_screen,
     })
 }
 
@@ -448,7 +509,8 @@ pub fn lights_for(
                 needs_you: it.needs_you,
                 reduced,
             };
-            plan_alive(r, corner, &look(it.rarity, it.working), t, lv, &mut lights);
+            let l = look(it.rarity, it.working, it.needs_you);
+            plan_alive(r, corner, &l, t, lv, &mut lights);
         }
     }
     lights.retain(|l| l.blur <= reach);
@@ -469,6 +531,8 @@ struct Aura<'a> {
     /// (and in snapshots, which draw without one).
     now: Instant,
     hidden: bool,
+    /// The window is on screen (focused or not): the living glow runs.
+    on_screen: bool,
 }
 
 #[derive(Default)]
@@ -479,9 +543,10 @@ struct State {
     /// their places while drawing (after the aura behind them), so after a
     /// layout change one more frame puts a static aura where they now are.
     seen: Vec<Option<Rectangle>>,
-    /// The living glow's pause: since when the window is unfocused, and how
-    /// long it was paused before (its clock stands still meanwhile, so it
-    /// resumes where it stopped, without a jump).
+    /// The living glow's pause: since when the window is off screen
+    /// (minimized, hidden, covered), and how long it was paused before (its
+    /// clock stands still meanwhile, so it resumes where it stopped, without
+    /// a jump). Focus plays no part (v0.10.7).
     paused_at: Option<Instant>,
     paused: Duration,
 }
@@ -495,20 +560,26 @@ impl State {
             .as_secs_f32()
     }
 
-    fn focus(&mut self, focused: bool, now: Instant) {
-        match (focused, self.paused_at) {
+    /// Follow the window being on screen or not at `now`. True when the
+    /// glow just resumed.
+    fn track(&mut self, on_screen: bool, now: Instant) -> bool {
+        match (on_screen, self.paused_at) {
             (false, None) => self.paused_at = Some(now),
             (true, Some(p)) => {
                 self.paused += now.saturating_duration_since(p);
                 self.paused_at = None;
+                return true;
             }
             _ => {}
         }
+        false
     }
 }
 
 #[cfg(test)]
 thread_local! {
+    /// Tests: draw no aura at all (the bare page, to measure the glow against).
+    pub static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How often an aura layer was laid out (a test checks that animating
     /// does not lay out again).
     pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -517,16 +588,20 @@ thread_local! {
 impl Aura<'_> {
     /// A working matter breathes every frame.
     fn animates(&self) -> bool {
-        !self.hidden && !motion::reduced() && self.items.iter().any(|i| i.working)
+        !self.hidden && self.on_screen && !motion::reduced() && self.items.iter().any(|i| i.working)
     }
 
-    /// Quest: a card whose glow lives (not Common) asks for a calm
-    /// `LIFE_FPS` while the window is focused. Classic: never.
-    fn lives(&self, st: &State) -> bool {
+    /// Quest: a card whose glow lives (Rare and up, or Common's ember) asks
+    /// for `LIFE_FPS` while the window is on screen, focused or not.
+    /// Classic: never.
+    fn lives(&self) -> bool {
         !self.hidden
+            && self.on_screen
             && !motion::reduced()
-            && st.paused_at.is_none()
-            && self.items.iter().any(|i| look(i.rarity, false).alive)
+            && self
+                .items
+                .iter()
+                .any(|i| look(i.rarity, false, i.needs_you).alive)
     }
 
     /// The recorded places of this layer's cards (empty around own bounds).
@@ -590,38 +665,33 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        match event {
-            Event::Window(window::Event::RedrawRequested(now)) => {
-                let places = if self.hidden {
-                    Vec::new()
-                } else {
-                    self.places()
-                };
-                let st = tree.state.downcast_mut::<State>();
-                st.now = Some(*now);
-                // The cards moved since the aura was drawn: one more frame.
-                let moved = st.seen != places;
-                st.seen = places;
-                // The next frame, asked for here: no message, no relayout.
-                if self.animates() || moved {
-                    shell.request_redraw();
-                } else if self.lives(st) {
-                    shell.request_redraw_at(*now + Duration::from_secs_f32(1.0 / qa::LIFE_FPS));
-                }
-            }
-            // Unfocused: the living glow pauses; focused again, it resumes.
-            Event::Window(window::Event::Unfocused) => {
-                tree.state
-                    .downcast_mut::<State>()
-                    .focus(false, Instant::now());
-            }
-            Event::Window(window::Event::Focused) => {
-                tree.state
-                    .downcast_mut::<State>()
-                    .focus(true, Instant::now());
+        // Off screen (minimized, hidden, covered) the glow's clock stops;
+        // back on screen it resumes where it stopped. Losing focus alone
+        // changes nothing: the window is still seen (v0.10.7).
+        let at = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => *now,
+            _ => Instant::now(),
+        };
+        if tree.state.downcast_mut::<State>().track(self.on_screen, at) {
+            shell.request_redraw();
+        }
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            let places = if self.hidden {
+                Vec::new()
+            } else {
+                self.places()
+            };
+            let st = tree.state.downcast_mut::<State>();
+            st.now = Some(*now);
+            // The cards moved since the aura was drawn: one more frame.
+            let moved = st.seen != places;
+            st.seen = places;
+            // The next frame, asked for here: no message, no relayout.
+            if self.animates() || moved {
                 shell.request_redraw();
+            } else if self.lives() {
+                shell.request_redraw_at(*now + Duration::from_secs_f32(1.0 / qa::LIFE_FPS));
             }
-            _ => {}
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
@@ -646,7 +716,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
         viewport: &Rectangle,
     ) {
         let reduced = motion::reduced();
-        let (t, life_t) = if self.hidden {
+        #[cfg(test)]
+        let hidden = self.hidden || OFF.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let hidden = self.hidden;
+        let (t, life_t) = if hidden {
             (0.0, 0.0)
         } else {
             let st = tree.state.downcast_ref::<State>();
@@ -658,7 +732,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
             };
             (clock(self.origin, now, reduced), life_t)
         };
-        if !self.hidden {
+        if !hidden {
             let rects = self.rects.map(RefCell::borrow);
             let lights = lights_for(
                 &self.items,
@@ -713,7 +787,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
             cursor,
             viewport,
         );
-        if !self.hidden {
+        if !hidden {
             // Quest: the glints sit on the frames just drawn, at the places
             // the cards recorded this frame (no lag while scrolling).
             let rects = self.rects.map(RefCell::borrow);
@@ -814,7 +888,7 @@ mod tests {
 
     fn lights(r: Rarity, working: bool, t: f32) -> Vec<Light> {
         let mut v = vec![];
-        plan(card(), &look(r, working), t, &mut v);
+        plan(card(), &look(r, working, false), t, &mut v);
         v
     }
 
@@ -831,23 +905,29 @@ mod tests {
                 (c.b * 255.0).round() as u8,
             )
         };
-        assert_eq!(hex(look(Rarity::Rare, false).color), (0x00, 0x70, 0xdd));
-        assert_eq!(hex(look(Rarity::Epic, false).color), (0xa3, 0x35, 0xee));
         assert_eq!(
-            hex(look(Rarity::Legendary, false).color),
+            hex(look(Rarity::Rare, false, false).color),
+            (0x00, 0x70, 0xdd)
+        );
+        assert_eq!(
+            hex(look(Rarity::Epic, false, false).color),
+            (0xa3, 0x35, 0xee)
+        );
+        assert_eq!(
+            hex(look(Rarity::Legendary, false, false).color),
             (0xff, 0x80, 0x00)
         );
-        let c = look(Rarity::Common, false).color;
+        let c = look(Rarity::Common, false, false).color;
         assert!(c.r > 0.9 && c.g > 0.9 && c.b > 0.97, "{c:?}");
         // Every light of a card is in its rarity colour.
         for r in R {
             for l in lights(r, false, 0.0) {
-                assert_eq!(hex(l.color), hex(look(r, false).color), "{r:?}");
+                assert_eq!(hex(l.color), hex(look(r, false, false).color), "{r:?}");
             }
         }
         // Rarer = brighter.
         for w in R.windows(2) {
-            let (a, b) = (look(w[0], false), look(w[1], false));
+            let (a, b) = (look(w[0], false, false), look(w[1], false, false));
             assert!(
                 a.inner < b.inner && a.halo < b.halo,
                 "{:?} < {:?}",
@@ -868,7 +948,7 @@ mod tests {
             let v = lights(r, false, 0.0);
             let peak = v.iter().map(|l| l.color.a).fold(0.0, f32::max);
             assert!(peak > old_peak[i], "{r:?} peak {peak}");
-            assert!(look(r, false).halo > old_halo[i], "{r:?} halo");
+            assert!(look(r, false, false).halo > old_halo[i], "{r:?} halo");
             // A tight bright halo and a softer wider one (Classic: no rim).
             assert_eq!(v.len(), 2);
             assert!(v[0].blur > v[1].blur && v[1].color.a > v[0].color.a);
@@ -975,7 +1055,7 @@ mod tests {
         );
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|l| l.bounds == panel && l.radius == CORNER));
-        assert_eq!(v[0].color.r, look(Rarity::Epic, false).color.r);
+        assert_eq!(v[0].color.r, look(Rarity::Epic, false, false).color.r);
         let busy = lights_for(
             &[item(true)],
             None,
@@ -1009,7 +1089,13 @@ mod tests {
         let w = Rectangle::new(Point::new(40.0, 80.0), Size::new(900.0, 500.0));
         for working in [false, true] {
             let mut v = vec![];
-            plan_with(w, 0.0, &look(Rarity::Legendary, working), 1.0, &mut v);
+            plan_with(
+                w,
+                0.0,
+                &look(Rarity::Legendary, working, false),
+                1.0,
+                &mut v,
+            );
             assert!(v.iter().all(|l| l.radius == 0.0 && l.bounds == w));
             assert!(v.iter().all(|l| l.blur <= MAX_REACH));
         }
@@ -1029,7 +1115,7 @@ mod tests {
         plan_with(
             Rectangle::new(Point::ORIGIN, Size::new(40.0, 20.0)),
             99.0,
-            &look(Rarity::Rare, false),
+            &look(Rarity::Rare, false, false),
             0.0,
             &mut v,
         );
@@ -1048,7 +1134,12 @@ mod tests {
                     Point::new((i % 2) as f32 * 520.0, (i / 2) as f32 * 300.0),
                     Size::new(500.0, 280.0),
                 );
-                plan(c, &look(R[i % 4], i % 3 == 0), f as f32 / 60.0, &mut v);
+                plan(
+                    c,
+                    &look(R[i % 4], i % 3 == 0, false),
+                    f as f32 / 60.0,
+                    &mut v,
+                );
             }
             assert!(v.len() <= 15 * MAX_LIGHTS);
         }
@@ -1100,7 +1191,10 @@ mod tests {
         for r in R {
             let (classic, quest) = (look_in(r, false, false), look_in(r, false, true));
             assert_eq!(quest.color, classic.color, "{r:?} exact colour");
-            assert_eq!((classic.bloom, classic.glint), ([0.0; 3], 0.0));
+            assert_eq!(
+                (classic.bloom, classic.glint),
+                ([0.0; qa::BLOOM_LAYERS], 0.0)
+            );
             assert_eq!((quest.inner, quest.halo), (0.0, 0.0), "no Classic halos");
             for working in [false, true] {
                 let l = look_in(r, working, true);
@@ -1108,7 +1202,9 @@ mod tests {
                 plan_with(c, CORNER, &l, 0.0, &mut v);
                 assert!(v.len() <= MAX_LIGHTS);
                 let (lobes, v): (Vec<Light>, Vec<Light>) = v.iter().partition(|l| l.lobe);
-                let expect = if r == Rarity::Common { 0 } else { life::LOBES };
+                // Common lives only as an ember while it works or needs you.
+                let still_common = r == Rarity::Common && !working;
+                let expect = if still_common { 0 } else { life::LOBES };
                 assert_eq!(lobes.len(), expect, "{r:?} living lobes");
                 let (glints, bloom): (Vec<Light>, Vec<Light>) = v.iter().partition(|l| l.glint);
                 // Exactly one glint, a hairline just inside the frame, never opaque.
@@ -1117,12 +1213,23 @@ mod tests {
                 assert!(g.color.a < 0.9 && g.blur == 0.0 && g.radius == 0.0);
                 assert!(g.bounds.x > c.x && g.bounds.width < c.width);
                 if r == Rarity::Common {
-                    assert!(bloom.is_empty(), "no rectangle around common");
                     assert_eq!(Color { a: 1.0, ..g.color }, qa::IVORY);
                     assert!(g.color.a <= 0.25);
+                    if working {
+                        // The faint warm ember.
+                        assert!(!bloom.is_empty());
+                        assert!(bloom.iter().all(|b| b.color.a <= 0.45));
+                        assert!(
+                            bloom
+                                .iter()
+                                .all(|b| Color { a: 1.0, ..b.color } == qa::EMBER)
+                        );
+                    } else {
+                        assert!(bloom.is_empty(), "no rectangle around common");
+                    }
                     continue;
                 }
-                assert_eq!(bloom.len(), 3, "{r:?} layered");
+                assert_eq!(bloom.len(), qa::BLOOM_LAYERS, "{r:?} layered");
                 assert_eq!(
                     Color { a: 1.0, ..g.color },
                     l.color,
@@ -1132,7 +1239,7 @@ mod tests {
                     // Feathered (blurred), soft, exact colour, square-ish shape.
                     assert!(b.blur >= 2.0 && b.color.a <= 0.95, "{r:?} {b:?}");
                     assert_eq!(Color { a: 1.0, ..b.color }, l.color);
-                    assert!(b.radius <= qa::CORNER + qa::SPREAD);
+                    assert!(b.radius <= qa::CORNER + qa::WIDE_MAX);
                     let e = b.extent();
                     assert!(
                         e.x >= c.x - qa::REACH - 1e-3
@@ -1176,11 +1283,11 @@ mod tests {
         assert!(busy.pulse_depth > 0.0);
         // `look` follows the look being drawn (thread-local).
         theme::set_kind(theme::Kind::Quest);
-        let q = look(Rarity::Rare, false);
+        let q = look(Rarity::Rare, false, false);
         theme::set_kind(theme::Kind::Classic);
         assert_eq!(q, look_in(Rarity::Rare, false, true));
         assert_eq!(
-            look(Rarity::Rare, false),
+            look(Rarity::Rare, false, false),
             look_in(Rarity::Rare, false, false)
         );
     }
@@ -1321,8 +1428,8 @@ mod tests {
         );
         let capped = lights_for(&[item], None, w, 0.0, theme::space::SM, 0.0, 0.0, true);
         theme::set_kind(theme::Kind::Classic);
-        // Three bloom layers, the living lobes and the glint.
-        assert_eq!(all.len(), 4 + life::LOBES);
+        // The bloom layers, the living lobes and the glint.
+        assert_eq!(all.len(), MAX_LIGHTS);
         assert_eq!(
             capped.len(),
             3,
@@ -1330,6 +1437,27 @@ mod tests {
         );
         assert!(capped.iter().all(|l| l.blur <= theme::space::SM));
         assert!(capped.iter().any(|l| l.glint) && capped.iter().any(|l| !l.glint));
+    }
+
+    /// v0.10.7: the living glow's clock keeps running while the window is
+    /// unfocused (focus is not even an input) and stops only off screen
+    /// (minimized, hidden, covered), resuming where it stopped.
+    #[test]
+    fn living_clock_runs_while_unfocused_and_pauses_only_off_screen() {
+        let o = Instant::now();
+        let at = |ms: u64| o + Duration::from_millis(ms);
+        let mut st = State::default();
+        // On screen, focused or not: the clock advances.
+        assert!(!st.track(true, at(0)));
+        assert!((st.life_t(o, at(3000)) - 3.0).abs() < 1e-3);
+        assert!(!st.track(true, at(3000)), "nothing to resume");
+        // Minimized at 3 s: it stands still.
+        assert!(!st.track(false, at(3000)));
+        assert!((st.life_t(o, at(9000)) - 3.0).abs() < 1e-3);
+        // Back on screen at 9 s: it resumes where it stopped, no jump.
+        assert!(st.track(true, at(9000)), "resumed: ask for a frame");
+        assert!((st.life_t(o, at(9000)) - 3.0).abs() < 1e-3);
+        assert!((st.life_t(o, at(10_500)) - 4.5).abs() < 1e-3);
     }
 
     /// A card that is not drawn (scrolled away, or laid out for the other
@@ -1354,6 +1482,7 @@ mod tests {
             now,
             now,
             false,
+            true,
         );
         let mut sim =
             iced_test::Simulator::with_size(crate::ui::snap::settings(), crate::ui::snap::SIZE, el);

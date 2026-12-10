@@ -16,6 +16,8 @@ mod app_name;
 mod appearance;
 mod aura;
 mod aura_life;
+#[cfg(test)]
+mod aura_proof;
 mod behavior;
 mod bench;
 mod chat;
