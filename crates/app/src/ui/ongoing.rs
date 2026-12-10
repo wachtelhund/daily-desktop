@@ -20,8 +20,6 @@ use daily_core::matters::{Matter, MatterState};
 use iced::widget::{Column, Space, button, column, container, row};
 use iced::{Alignment, Color, Element, Length};
 
-/// Next steps shown on a home card.
-const CARD_STEPS: usize = 3;
 /// Two card columns from this content width.
 const TWO_COLUMNS: f32 = 1040.0;
 
@@ -410,16 +408,7 @@ fn step_row<'a>(
     r.into()
 }
 
-/// The primary "Do it for me" and Act. While a request on the matter is in
-/// flight the primary is "Open", which shows it, and a working line sits
-/// above the buttons; once it is done, failed or needs you the buttons are
-/// back and the line says how it went (v0.8.0, v0.8.1).
-fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
-    run_buttons(app, mi, m, app.matter_run(&m.id).as_ref())
-}
-
-/// The run line for `m`, if it has a run to show (full card width, above
-/// the buttons).
+/// The run line for `m`, if it has a run to show (the matter page).
 fn run_status<'a>(app: &'a App, m: &Matter) -> Option<Element<'a, Message>> {
     app.matter_run(&m.id).map(|r| run_line(app, r))
 }
@@ -434,6 +423,28 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
         P::Done => ("Done", color::OK),
         P::Failed => ("Failed", color::URGENT),
     };
+    let detail = (r.phase != P::Working)
+        .then_some(r.detail.as_deref())
+        .flatten()
+        .map(|d| (d.to_owned(), r.request_id.as_str()));
+    status_row(
+        app,
+        label,
+        tone,
+        detail,
+        (r.phase == P::Working).then_some(r.since),
+    )
+}
+
+/// One status line: a coloured label, then (optionally) the agent's text on
+/// one line with "…"; while working, the calm sweep under it.
+fn status_row<'a>(
+    app: &App,
+    label: &'static str,
+    tone: theme::Tok,
+    detail: Option<(String, &str)>,
+    sweep: Option<std::time::Instant>,
+) -> Element<'a, Message> {
     let mut line = row![
         text(label)
             .size(size::SMALL)
@@ -443,18 +454,18 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
     ]
     .spacing(space::SM)
     .align_y(Alignment::Center);
-    if r.phase == P::Working {
-        return column![line, super::fix::sweep(r.since, app.clock.now)]
+    if let Some(since) = sweep {
+        return column![line, super::fix::sweep(since, app.clock.now)]
             .spacing(space::SM)
             .into();
     }
-    if let Some(d) = r.detail {
+    if let Some((d, request_id)) = detail {
         // The agent's summary is Markdown (or its stated format): inline
         // styling renders, on one line with "…" (v0.10.4).
         let format = app
             .tray
             .formats
-            .get(&r.request_id)
+            .get(request_id)
             .copied()
             .unwrap_or_default();
         line = line.push(super::rich::fit_line(
@@ -466,102 +477,70 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
     line.into()
 }
 
-fn run_buttons<'a>(
-    app: &App,
-    mi: u32,
-    m: &'a Matter,
-    run: Option<&super::MatterRun>,
-) -> Element<'a, Message> {
-    use super::RunPhase as P;
-    let mut r = row![].spacing(space::SM).align_y(Alignment::Center);
-    if let Some(run) = run.filter(|r| r.phase == P::Working) {
-        r = r.push(
-            button(
-                text("Open")
-                    .size(size::SMALL)
-                    .font(theme::SANS_SEMIBOLD)
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding([space::SM, space::LG])
-            .style(theme::button_cta)
-            .on_press(Message::OpenRun(run.request_id.clone())),
-        );
-    } else if let Some(d) = &m.do_it {
-        // A reply or proposal waits: the offer opens it (v0.10.5).
-        let review = matches!(app.offer(&m.id, false), super::Offer::Review(_));
-        let label_text = if review {
-            super::names::REVIEW.to_owned()
-        } else {
-            super::names::do_it(&d.label)
-        };
-        let accept = super::names::is_accept(&label_text);
-        let b = button(
-            text(label_text)
+/// The card's one status line (see [`super::options::status`]).
+fn card_status<'a>(app: &'a App, m: &'a Matter) -> Option<Element<'a, Message>> {
+    use super::options::Status as S;
+    let run = app.matter_run(&m.id);
+    let rid = run
+        .as_ref()
+        .map(|r| r.request_id.clone())
+        .unwrap_or_default();
+    Some(match super::options::status(app, m)? {
+        S::Working => status_row(
+            app,
+            "Working on it",
+            color::ACCENT,
+            None,
+            run.map(|r| r.since),
+        ),
+        S::NeedsYou(d) => status_row(
+            app,
+            "Needs you",
+            color::URGENT,
+            d.map(|d| (d, rid.as_str())),
+            None,
+        ),
+        S::Proposal => status_row(app, "Waiting for your OK", color::ACCENT, None, None),
+        S::Failed(d) => status_row(
+            app,
+            "Failed",
+            color::URGENT,
+            d.map(|d| (d, rid.as_str())),
+            None,
+        ),
+        S::Blocked(_) => row![
+            text("Blocked")
                 .size(size::SMALL)
                 .font(theme::SANS_SEMIBOLD)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding([space::SM, space::LG])
-        .style(theme::button_cta)
-        .on_press(Message::DoIt(mi, None));
-        r = r.push(if accept {
-            super::quest_window::tip(b, super::names::ACCEPT_TIP)
-        } else {
-            b.into()
-        });
-    }
-    // Act is the primary when nothing else is: no offer and no run to open.
-    let act_primary = m.do_it.is_none() && !run.is_some_and(|r| r.phase == P::Working);
-    r = r.push(super::fix::act_button(
-        Message::ActFor(super::FixSubject::Matter(mi)),
-        act_primary,
-    ));
-    // The user's own close: calm, at the far end, always one line and as
-    // tall as "Do it for me" ("Resolve" when the full label can't fit).
-    if m.state != MatterState::Done {
-        // Snooze (v0.10.0): put it away until later.
-        r = r.push(super::snooze::button_classic(app, mi, m));
-        r = r.push(
-            container(
-                iced::widget::responsive(move |area| {
-                    container(
-                        button(
-                            text(resolve_label(area.width))
-                                .size(size::SMALL)
-                                .wrapping(text::Wrapping::None),
-                        )
-                        .padding([space::SM, space::MD])
-                        .style(theme::button_ghost)
-                        .on_press(Message::Resolve(mi)),
-                    )
-                    .align_right(Length::Fill)
-                    .into()
-                })
-                .height(Length::Fixed(button_height())),
-            )
-            .width(Length::Fill)
-            .clip(true),
-        );
-    }
-    r.width(Length::Fill).into()
+                .color(color::URGENT),
+            fit(
+                m.blocking.as_deref().unwrap_or_default().trim(),
+                size::SMALL.get(),
+                theme::SANS.get(),
+                color::TEXT_MUTED.get()
+            ),
+        ]
+        .spacing(space::SM)
+        .align_y(Alignment::Center)
+        .into(),
+        S::Summary(_) => clamp(
+            m.status.trim(),
+            size::BODY.get(),
+            color::TEXT_MUTED.get(),
+            2,
+        ),
+    })
 }
 
-/// A one-line SMALL button with `[space::SM, _]` padding: the row's height.
-pub fn button_height() -> f32 {
-    (size::SMALL * super::widgets::LINE).ceil() + 2.0 * space::SM
-}
-
-/// Width a ghost button with `label` needs (conservative estimate).
-fn ghost_width(label: &str) -> f32 {
-    label.chars().count() as f32 * size::SMALL * super::widgets::ADVANCE_SANS
-        + 2.0 * space::MD
-        + 2.0
-}
-
-/// "Mark resolved" when it fits `width`, else "Resolve" (never wraps).
-/// Quest: "Complete".
-pub fn resolve_label(width: f32) -> &'static str {
-    super::names::resolve(width >= ghost_width("Mark resolved"))
+/// The buttons of matter `mi` (Classic): the one primary, then Options.
+fn actions<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element<'a, Message> {
+    row![
+        super::options::primary_button(app, mi, m),
+        super::options::button_for(mi, card),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn meta_line<'a>(app: &'a App, m: &'a Matter) -> Element<'a, Message> {
@@ -590,21 +569,12 @@ fn card<'a>(app: &'a App, mi: u32) -> Element<'a, Message> {
     super::find::mark(app, &m.id, super::find::ring(card_of(app, mi, m), on))
 }
 
-/// The card for `m` (`mi` its index, for the card's messages).
+/// The card for `m` (`mi` its index, for the card's messages). Only the
+/// marker, title, rarity, one status line and at most two buttons (the
+/// agent's action and Options, v0.10.6); everything else is in the matter
+/// page. The card body opens the matter page, never an agent command.
 fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
     let done = m.state == MatterState::Done;
-    let mut head = row![state_chip(m.state), rarity_badge(m.rarity)]
-        .spacing(space::SM)
-        .align_y(Alignment::Center);
-    for t in m.tags.iter().take(2) {
-        head = head.push(faint(format!("#{t}")).size(size::SMALL));
-    }
-    head = head
-        .push(Space::new().width(Length::Fill))
-        .push(meta_line(app, m));
-    if theme::quest() && !done {
-        head = head.push(super::snooze::chip_quest(mi));
-    }
     let ink = if done {
         color::TEXT_MUTED.get()
     } else {
@@ -629,47 +599,32 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             2,
         ),
     };
-    let mut title = column![
-        head_line,
-        clamp(&m.status, size::BODY.get(), color::TEXT_MUTED.get(), 2),
-    ]
-    .spacing(space::XS);
+    // Rarity: the badge only when it is above common (common is the calm
+    // default, no badge).
+    let mut head = row![container(head_line).width(Length::Fill)]
+        .spacing(space::SM)
+        .align_y(Alignment::Start);
+    if !m.rarity.is_common() {
+        head = head.push(rarity_badge(m.rarity));
+    }
+    let mut title = column![head].spacing(space::XS);
+    if let Some(l) = card_status(app, m) {
+        title = title.push(l);
+    }
     if let Some(l) = hit.and_then(super::find::hit_line) {
         title = title.push(l);
     }
     let title: Element<'a, Message> = title.into();
     // Quest: the quest marker ("!" / "?") left of the title (v0.9.0).
-    let title = match super::marker::of(app, m).filter(|_| theme::quest()) {
+    let c: Element<'a, Message> = match super::marker::of(app, m).filter(|_| theme::quest()) {
         Some(mk) => row![super::marker::view(mk), title]
             .spacing(space::SM)
             .align_y(Alignment::Start)
             .into(),
         None => title,
     };
-    let mut c = column![head, title].spacing(space::MD);
-    if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
-        c = c.push(p);
-    }
-    if let Some(b) = blocker(m) {
-        c = c.push(b);
-    }
-    let open: Vec<usize> = (0..m.next_steps.len()).collect();
-    if !open.is_empty() {
-        let mut steps = Column::new().spacing(space::XS);
-        for &si in open.iter().take(CARD_STEPS) {
-            steps = steps.push(step_row(app, mi, m, si, false));
-        }
-        if open.len() > CARD_STEPS {
-            steps = steps
-                .push(faint(format!("+{} more steps", open.len() - CARD_STEPS)).size(size::SMALL));
-        }
-        c = c.push(steps);
-    }
     if theme::quest() {
-        // Quest: a small window, its buttons in the footer bar.
-        if !done && let Some(l) = run_status(app, m) {
-            c = c.push(l);
-        }
+        // Quest: a small window, its two buttons in the footer bar.
         let foot = (!done).then(|| quest_footer(app, mi, m, true));
         let el = button(super::quest_window::card_window(c, foot))
             .padding(0)
@@ -678,22 +633,9 @@ fn card_of<'a>(app: &'a App, mi: u32, m: &'a Matter) -> Element<'a, Message> {
             .on_press(Message::OpenMatter(mi));
         return super::press::hover_edge(el, 0.0);
     }
+    let mut c = column![c].spacing(space::LG);
     if !done {
-        if let Some(l) = run_status(app, m) {
-            c = c.push(l);
-        }
-        c = c.push(
-            row![
-                // Fills the row: "Mark resolved" takes the room up to Details.
-                actions(app, mi, m),
-                button(text("Details →").size(size::SMALL).color(color::ACCENT))
-                    .padding(0)
-                    .style(theme::button_link)
-                    .on_press(Message::OpenMatter(mi)),
-            ]
-            .spacing(space::LG)
-            .align_y(Alignment::Center),
-        );
+        c = c.push(actions(app, mi, m, true));
     }
     let body = container(c).padding(space::XL).width(Length::Fill).style(
         if m.state == MatterState::Blocked {
@@ -1230,57 +1172,13 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
     .into()
 }
 
-/// Quest: the window's footer bar for matter `mi`: the agent's offer (or
-/// Open while it works) and Act on the left; Complete (and on cards
-/// Details) on the right. Same buttons and messages as Classic.
+/// Quest: the window's footer bar for matter `mi`: the agent's action on
+/// the left, Options on the right (v0.10.6). Same messages as Classic.
 fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element<'a, Message> {
-    use super::RunPhase as P;
-    use super::quest_window::{action, action_tip, footer};
-    let mut left = Vec::new();
-    let working = app.matter_run(&m.id).filter(|r| r.phase == P::Working);
-    // Act is secondary (the iron plate) next to the offer or Open (v0.10.2).
-    let act_secondary = working.is_some() || m.do_it.is_some();
-    match working {
-        Some(run) => left.push(action(
-            "Open",
-            Some(Message::OpenRun(run.request_id.clone())),
-        )),
-        None => {
-            if let Some(d) = &m.do_it {
-                let review = matches!(app.offer(&m.id, false), super::Offer::Review(_));
-                let l = if review {
-                    super::names::REVIEW.to_owned()
-                } else {
-                    super::names::do_it(&d.label)
-                };
-                left.push(if super::names::is_accept(&l) {
-                    action_tip(l, Some(Message::DoIt(mi, None)), super::names::ACCEPT_TIP)
-                } else {
-                    action(l, Some(Message::DoIt(mi, None)))
-                });
-            }
-        }
-    }
-    let act = Some(Message::ActFor(super::FixSubject::Matter(mi)));
-    left.push(if act_secondary {
-        super::quest_window::action_secondary("Act", act)
-    } else {
-        action("Act", act)
-    });
-    let mut right = Vec::new();
-    if m.state != MatterState::Done && !card {
-        right.push(super::snooze::button_quest(app, mi, m));
-    }
-    if m.state != MatterState::Done {
-        right.push(action(
-            super::names::resolve(true),
-            Some(Message::Resolve(mi)),
-        ));
-    }
-    if card {
-        right.push(action("Details", Some(Message::OpenMatter(mi))));
-    }
-    footer(left, right)
+    super::quest_window::footer(
+        vec![super::options::primary_button(app, mi, m)],
+        vec![super::options::button_for(mi, card)],
+    )
 }
 
 fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
@@ -1308,7 +1206,7 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     }
     // Quest: the buttons live in the window's footer bar.
     if !theme::quest() {
-        top = top.push(actions(app, mi, m));
+        top = top.push(actions(app, mi, m, false));
     }
 
     let quest = theme::quest();
@@ -1509,15 +1407,14 @@ mod tests {
         assert!(a.open_matter().is_some());
         set_kind(Kind::Classic);
         assert!(header(&a).is_some());
-        assert_eq!(resolve_label(400.0), "Mark resolved");
+        assert_eq!(super::super::names::resolve(true), "Mark resolved");
         assert!(!super::super::page::windowed(&a));
         set_kind(Kind::Quest);
         assert!(header(&a).is_none(), "the window carries the title");
         // ...and the shell does not frame it a second time.
         assert!(super::super::page::windowed(&a));
         let _ = view(&a);
-        assert_eq!(resolve_label(400.0), "Complete");
-        assert_eq!(resolve_label(10.0), "Complete");
+        assert_eq!(super::super::names::resolve(true), "Complete");
         set_kind(Kind::Classic);
         // Back on the list, Quest keeps its page header.
         let _ = a.update(Message::CloseMatter);
@@ -1527,21 +1424,8 @@ mod tests {
     }
 
     #[test]
-    fn resolve_is_one_line_and_shortens_only_when_it_must() {
-        assert_eq!(resolve_label(400.0), "Mark resolved");
-        assert_eq!(resolve_label(ghost_width("Mark resolved")), "Mark resolved");
-        assert_eq!(resolve_label(ghost_width("Mark resolved") - 1.0), "Resolve");
-        assert_eq!(resolve_label(10.0), "Resolve");
-        // Same height as the other one-line SMALL buttons in the row.
-        assert_eq!(
-            button_height(),
-            (size::SMALL * super::super::widgets::LINE).ceil() + 2.0 * space::SM
-        );
-    }
-    use chrono::{Duration, TimeZone};
-
-    #[test]
     fn ago_and_due_are_short() {
+        use chrono::{Duration, TimeZone};
         let now = Local.with_ymd_and_hms(2026, 12, 8, 9, 41, 0).unwrap();
         let u = now.with_timezone(&Utc);
         assert_eq!(ago(u - Duration::seconds(20), now), "just now");
@@ -1593,7 +1477,7 @@ mod tests {
         // Pushes that change updated_at, status and push order do not reshuffle.
         snap.matters.reverse();
         for (i, m) in snap.matters.iter_mut().enumerate() {
-            m.updated_at = now - Duration::minutes(i as i64);
+            m.updated_at = now - chrono::Duration::minutes(i as i64);
             m.status = format!("Status {i}");
         }
         assert_eq!(ids(&snap), want);

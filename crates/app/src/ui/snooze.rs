@@ -13,7 +13,7 @@ use super::{App, Message, Modal};
 use crate::snooze::{self as sz, Preset, Snooze, Snoozes, Why};
 use crate::theme::{self, color, layout, overlay, radius, size, space};
 use chrono::{DateTime, Local, Utc};
-use daily_core::matters::{Matter, MatterState};
+use daily_core::matters::MatterState;
 use iced::widget::{Column, Space, button, column, container, row};
 use iced::{Alignment, Element, Length, Task};
 
@@ -307,48 +307,6 @@ pub fn why_text(w: Why) -> &'static str {
         Why::Changed => "Your agent has an update on it.",
         Why::Escalated => "Your agent escalated it.",
     }
-}
-
-/// The card's / matter view's Snooze button (Classic): "Snooze", or when it
-/// wakes for a snoozed matter (opens the menu to change it).
-pub fn button_classic<'a>(app: &App, mi: u32, m: &Matter) -> Element<'a, Message> {
-    let label = match app.wakes(&m.id) {
-        Some(w) => format!("Wakes {w}"),
-        None => "Snooze".to_owned(),
-    };
-    button(
-        text(label)
-            .size(size::SMALL)
-            .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .padding([space::SM, space::MD])
-    .style(theme::button_ghost)
-    .on_press(Message::Snooze(Msg::Menu(mi)))
-    .into()
-}
-
-/// Quest cards: a small "Snooze" in the card's head row (the footer bar is
-/// full).
-pub fn chip_quest<'a>(mi: u32) -> Element<'a, Message> {
-    button(
-        text("Snooze")
-            .size(size::SMALL)
-            .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .padding([space::XXS, space::SM])
-    .style(theme::chip(false))
-    .on_press(Message::Snooze(Msg::Menu(mi)))
-    .into()
-}
-
-/// Quest's window button for the same (the matter page's footer).
-pub fn button_quest<'a>(app: &App, mi: u32, m: &Matter) -> Element<'a, Message> {
-    let label = if app.is_snoozed(&m.id) {
-        "Snoozed"
-    } else {
-        "Snooze"
-    };
-    super::quest_window::action(label, Some(Message::Snooze(Msg::Menu(mi))))
 }
 
 /// The snooze menu for matter `id`.

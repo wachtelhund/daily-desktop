@@ -1788,26 +1788,6 @@ pub fn do_it_button<'a>(label: &'a str, on_press: Message) -> Element<'a, Messag
     .into()
 }
 
-/// The "Act" button on a matter's action bar (v0.10.2): the primary style
-/// when the matter has no "Do it for me" (Act is then the thing to do), else
-/// the refined secondary. As tall as the bar's other buttons.
-pub fn act_button<'a>(on_press: Message, primary: bool) -> Element<'a, Message> {
-    iced::widget::button(
-        text("Act")
-            .size(size::SMALL)
-            .font(theme::SANS_SEMIBOLD)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([space::SM, space::LG])
-    .style(if primary {
-        theme::button_cta
-    } else {
-        theme::button_secondary
-    })
-    .on_press(on_press)
-    .into()
-}
-
 /// The card for fix `fi`. `agent` is the agent's display name.
 pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> Element<'a, Message> {
     let Some(f) = fixes.list.get(fi) else {

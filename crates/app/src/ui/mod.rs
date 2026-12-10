@@ -37,6 +37,7 @@ mod memory;
 mod names;
 mod notify_ui;
 mod ongoing;
+mod options;
 mod page;
 mod pages;
 mod pair;
@@ -250,6 +251,11 @@ enum Modal {
     Connect,
     /// The snooze menu for a matter (by id).
     Snooze(String),
+    /// The Options menu for a matter (by id); `card`: opened from its card.
+    Options {
+        id: String,
+        card: bool,
+    },
 }
 
 /// A request on a matter with no terminal result after this long no
@@ -471,6 +477,8 @@ pub enum Message {
     Second,
     Key(keys::Press),
     Restart,
+    /// Settings: "Check for updates" (v0.10.6).
+    CheckUpdates,
     /// First redraw after boot (frame probe).
     Drawn,
     /// A frame while something animates (motion clock).
@@ -529,6 +537,8 @@ pub enum Message {
     Tray(tray::Msg),
     /// Snooze: the menu, waking, the Snoozed section (v0.10.0).
     Snooze(snooze::Msg),
+    /// The Options menu on cards and the matter page (v0.10.6).
+    Options(options::Msg),
 
     /// Home list search, filter chips (v0.10.0).
     Find(find::Msg),
@@ -2128,6 +2138,21 @@ impl App {
             })
     }
 
+    /// Settings → "Check for updates": a check now; the state (and the
+    /// pill) follow what the update thread reports.
+    fn check_updates(&mut self) {
+        if settings::update_busy(&self.update) {
+            return;
+        }
+        self.update = if self.handles.update.send(UpdateAction::Check).is_ok() {
+            UpdateState::Checking
+        } else {
+            UpdateState::Failed {
+                message: "update checks are off in this build".into(),
+            }
+        };
+    }
+
     /// "Do it for me": send it and show its card in the AI panel. Single
     /// flight (v0.10.5): while a run is in flight, or a reply or proposal
     /// waits on the user, it only opens the matter's drawer there.
@@ -2756,6 +2781,7 @@ impl App {
             Message::Resolve(mi) => self.mark_resolved(mi),
             Message::Undo => self.undo_last(),
             Message::Snooze(m) => return self.on_snooze(m),
+            Message::Options(m) => return self.on_options(m),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
                 if let SyncEvent::SetupChanged { complete } = e {
@@ -2902,6 +2928,7 @@ impl App {
                 self.rebuild();
             }
             Message::Key(p) => return self.on_key(p),
+            Message::CheckUpdates => self.check_updates(),
             Message::Restart => {
                 // Install + relaunch is the updater's job (owner: daily-update).
                 let _ = self.handles.update.send(UpdateAction::Install);
@@ -3459,6 +3486,7 @@ fn view_layers(app: &App) -> Element<'_, Message> {
         Modal::Help => (palette::help(), false),
         Modal::Connect => (connect::sheet(&app.pair), false),
         Modal::Snooze(id) => (snooze::menu(app, id), false),
+        Modal::Options { id, card } => (options::menu(app, id, *card), false),
         Modal::Ai(s) => (
             anim::slide_from(
                 ai_sheet::view(app, s),
@@ -3487,7 +3515,7 @@ fn view_layers(app: &App) -> Element<'_, Message> {
         Modal::Ai(_) | Modal::Tray => container(opaque(sheet))
             .align_right(Length::Fill)
             .padding(space::MD),
-        Modal::Help | Modal::Connect | Modal::Snooze(_) => {
+        Modal::Help | Modal::Connect | Modal::Snooze(_) | Modal::Options { .. } => {
             container(opaque(sheet)).center(Length::Fill)
         }
     };
@@ -4041,7 +4069,7 @@ mod tests {
         let run = a.matter_run("m-0").expect("a run");
         assert_eq!(run.phase, RunPhase::Working);
         assert_eq!(run.request_id, rid);
-        assert!(on_home(&a, "Open"));
+        assert!(on_home(&a, names::WORKING));
         assert!(on_home(&a, "Working on it"));
         assert!(!on_home(&a, "Do it for me"));
         // "Open" opens what that request's Activity row opens.
@@ -4054,7 +4082,7 @@ mod tests {
         push(&mut a, r);
         assert_eq!(a.matter_run("m-0").map(|r| r.phase), Some(RunPhase::Done));
         assert!(on_home(&a, "Do it for me"));
-        assert!(!on_home(&a, "Open"));
+        assert!(!on_home(&a, names::WORKING));
         assert!(!on_home(&a, "Working on it"));
         // Failed: the same, with the error.
         let mut a = fresh();
@@ -4067,7 +4095,7 @@ mod tests {
         assert_eq!(run.detail.as_deref(), Some("The webhook answered HTTP 502"));
         assert!(on_home(&a, "Failed"));
         assert!(on_home(&a, "Do it for me"));
-        assert!(!on_home(&a, "Open"));
+        assert!(!on_home(&a, names::WORKING));
     }
 
     /// v0.10.4: the one-tap set follows the matter's source fields, never its
@@ -4208,7 +4236,7 @@ mod tests {
         let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('1'))));
         assert_eq!(a.agent_out.len(), sent + 1);
         a.close_modal();
-        assert!(on_home(&a, "Open"));
+        assert!(on_home(&a, names::WORKING));
 
         // Key 2 (composer not focused) is the second action; 5 is nothing.
         let mut b = home(2);
@@ -4413,7 +4441,7 @@ mod tests {
         a.close_modal();
         assert!(working(&a, "m-0"));
         assert!(a.matter_run("m-1").is_none(), "another matter is untouched");
-        assert!(on_home(&a, "Open"));
+        assert!(on_home(&a, names::WORKING));
         // Ask about the matter (item), and an ask from its chat (no item).
         let mut a = home(2);
         let id = a.fixes.next_id();
@@ -4491,7 +4519,7 @@ mod tests {
             Some("Which address should the reply go to?")
         );
         assert!(on_home(&a, "Needs you"));
-        assert!(!on_home(&a, "Open"));
+        assert!(!on_home(&a, names::WORKING));
         // No answer at all: working until the timeout, then normal.
         let mut a = home(1);
         let id = a.fixes.next_id();
@@ -4814,7 +4842,7 @@ mod tests {
         assert!(matches!(a.modal, Some(Modal::Ai(_))));
         a.close_modal();
         a.chat = None;
-        assert!(on_home(&a, "Open"));
+        assert!(on_home(&a, names::WORKING));
         assert!(!on_home(&a, names::REVIEW));
         for _ in 0..3 {
             let _ = a.update(Message::DoIt(0, None));
