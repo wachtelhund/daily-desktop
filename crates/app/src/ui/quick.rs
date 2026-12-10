@@ -147,7 +147,7 @@ pub fn view<'a>(m: &Matter, busy: bool) -> Element<'a, Message> {
     let hint = if busy {
         "Your agent is working on this matter…"
     } else {
-        "One tap sends it to your agent · or type your own below"
+        "One tap (or ⌘1–⌘4) sends it to your agent · or type your own below"
     };
     iced::widget::column![r, super::widgets::faint(hint).size(size::SMALL)]
         .spacing(space::XS)

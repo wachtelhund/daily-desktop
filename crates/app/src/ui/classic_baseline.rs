@@ -14,7 +14,7 @@ const BASELINE: &str = include_str!("classic-baseline.txt");
 /// Screens that show the wall clock (relative times) or a running sweep
 /// (it reads the process-wide reduce-motion flag other tests flip): never
 /// recorded.
-const VOLATILE: [&str; 9] = [
+const VOLATILE: [&str; 10] = [
     "ongoing-card-working",
     "activity-fixtures",
     "tray-pill",
@@ -23,6 +23,8 @@ const VOLATILE: [&str; 9] = [
     "tray-rows-actions",
     "tray-proposal-expired",
     "fix-do-it",
+    // v0.10.4: "Atlas is working… Ns" and the working sweep follow the clock.
+    "act-quick-sent",
     // The working marker's breath is set from the clock.
     "quest-markers",
 ];

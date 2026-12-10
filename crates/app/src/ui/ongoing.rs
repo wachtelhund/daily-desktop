@@ -37,14 +37,28 @@ pub fn order(snap: &Snapshot, now: DateTime<Utc>) -> Vec<u32> {
         .collect();
     v.sort_by(|&a, &b| {
         let (a, b) = (&snap.matters[a as usize], &snap.matters[b as usize]);
-        // v0.8.1: the agent's priority, ties by id. Not `updated_at` or the
+        // v0.10.4: not done first, then rarity (legendary first), then the
+        // agent's priority, ties by id. v0.8.1: never `updated_at` or the
         // status: a background push must not shuffle the cards.
         (a.state == MatterState::Done)
             .cmp(&(b.state == MatterState::Done))
+            .then(rarity_rank(a.rarity).cmp(&rarity_rank(b.rarity)))
             .then(a.priority.cmp(&b.priority))
             .then(a.id.cmp(&b.id))
     });
     v
+}
+
+/// Attention order of the rarity classes: legendary 0, epic 1, rare 2,
+/// common 3 (the enum's own `Ord` is not this order).
+pub fn rarity_rank(r: daily_core::matters::Rarity) -> u8 {
+    use daily_core::matters::Rarity as R;
+    match r {
+        R::Legendary => 0,
+        R::Epic => 1,
+        R::Rare => 2,
+        R::Common => 3,
+    }
 }
 
 pub fn state_label(s: MatterState) -> &'static str {
@@ -1502,5 +1516,53 @@ mod tests {
         assert_eq!(due_label(u + Duration::days(1), now), "Due tomorrow");
         assert_eq!(due_label(u - Duration::days(2), now), "Overdue 2 d");
         assert_eq!(due_label(u + Duration::days(3), now), "Due Fri 11 Dec");
+    }
+
+    /// v0.10.4: not done first, then legendary -> epic -> rare -> common,
+    /// then the agent's priority, then id; updated_at / status never move it.
+    #[test]
+    fn order_is_rarity_first_and_stable() {
+        use daily_core::matters::Rarity as R;
+        let now = Utc::now();
+        let mk = |id: &str, r: R, prio: u32, done: bool| {
+            let mut m = super::super::snap_ui3::matter();
+            m.id = id.into();
+            m.rarity = r;
+            m.priority = prio;
+            m.updated_at = now;
+            if done {
+                m.state = MatterState::Done;
+            }
+            m
+        };
+        let mut snap = Snapshot {
+            matters: vec![
+                mk("c1", R::Common, 0, false),
+                mk("done-leg", R::Legendary, 0, true),
+                mk("r1", R::Rare, 1, false),
+                mk("e2", R::Epic, 2, false),
+                mk("l9", R::Legendary, 9, false),
+                mk("e1", R::Epic, 1, false),
+                mk("b-tie", R::Rare, 1, false),
+            ],
+            ..Default::default()
+        };
+        let ids = |s: &Snapshot| -> Vec<String> {
+            order(s, now)
+                .into_iter()
+                .map(|i| s.matters[i as usize].id.clone())
+                .collect()
+        };
+        let want = ["l9", "e1", "e2", "b-tie", "r1", "c1", "done-leg"];
+        assert_eq!(ids(&snap), want);
+        // Pushes that change updated_at, status and push order do not reshuffle.
+        snap.matters.reverse();
+        for (i, m) in snap.matters.iter_mut().enumerate() {
+            m.updated_at = now - Duration::minutes(i as i64);
+            m.status = format!("Status {i}");
+        }
+        assert_eq!(ids(&snap), want);
+        assert!(rarity_rank(R::Legendary) < rarity_rank(R::Epic));
+        assert!(rarity_rank(R::Rare) < rarity_rank(R::Common));
     }
 }

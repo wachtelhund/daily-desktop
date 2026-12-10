@@ -64,6 +64,7 @@ mod summary;
 mod sync_now;
 mod textfit;
 mod tray;
+mod undo;
 mod update_pill;
 mod widgets;
 
@@ -291,6 +292,8 @@ pub struct App {
     closing: Option<(Modal, Instant)>,
     /// One-line feedback in the rail ("Kopierat", "Synkar …").
     notice: Option<&'static str>,
+    /// The 5 s Undo toast after Resolve / Snooze (v0.10.4, `ui/undo.rs`).
+    undo: Option<undo::Toast>,
 
     // Mail
     sel_mail: Option<String>,
@@ -441,6 +444,8 @@ pub enum Message {
     OpenMatter(u32),
     /// "Mark resolved": the user closes the matter (it stays closed).
     Resolve(u32),
+    /// The Undo toast's Undo (or ⌘Z): put the last resolve / snooze back.
+    Undo,
     CloseMatter,
     /// Ongoing detail: show/hide the Sources chips.
     ToggleSources,
@@ -589,6 +594,7 @@ impl App {
             modal: None,
             closing: None,
             notice: None,
+            undo: None,
             sel_mail: None,
             anim_bench: None,
             matter_open: None,
@@ -740,6 +746,11 @@ impl App {
         if m.state == daily_core::matters::MatterState::Done {
             return;
         }
+        let before = undo::Undone::Resolve {
+            state: m.state,
+            updated_at: m.updated_at,
+        };
+        let id = m.id.clone();
         let shown = if self.agent_live {
             match crate::agent::close_matter(&m.id) {
                 Ok(m) => m,
@@ -758,6 +769,8 @@ impl App {
         if let Some(m) = shown {
             self.show_matter(m);
         }
+        let open = self.matter_open.clone();
+        self.offer_undo(&id, before, open);
     }
 
     /// A push changed the Ongoing cards: remember where each one was so the
@@ -2513,6 +2526,16 @@ impl App {
                 Task::none()
             }
             A::Activate | A::Delete | A::Digit(_) => Task::none(),
+            // ⌘1–⌘4: the same one-tap actions, also while typing (v0.10.4).
+            A::Quick(c) if self.chat.is_some() && matches!(self.modal, Some(Modal::Ai(_))) => {
+                self.quick_send(c as u8 - b'1');
+                Task::none()
+            }
+            A::Quick(_) => Task::none(),
+            A::Undo => {
+                self.undo_last();
+                Task::none()
+            }
             A::Snooze => self.snooze_key(),
             A::ShowSnoozed => self.shift_z(),
             A::CommandEnter => match &self.modal {
@@ -2569,6 +2592,7 @@ impl App {
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::StepSelect(mi, si) => self.step_select(mi, si),
             Message::Resolve(mi) => self.mark_resolved(mi),
+            Message::Undo => self.undo_last(),
             Message::Snooze(m) => return self.on_snooze(m),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
@@ -2679,6 +2703,7 @@ impl App {
             Message::Notify(ev) => return self.on_notify(ev),
             Message::SyncNow => return self.sync_now(),
             Message::Second => {
+                self.expire_undo(Instant::now());
                 if let Some(c) = &mut self.chat
                     && c.memory.refresh(&c.matter_id)
                 {
@@ -2692,6 +2717,7 @@ impl App {
                 }
             }
             Message::Tick => {
+                self.expire_undo(Instant::now());
                 self.tray.prune(Instant::now());
                 self.now = Local::now();
                 self.notice = None;
@@ -3002,6 +3028,7 @@ fn subscription(app: &App) -> Subscription<Message> {
     if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready)
         || app.chat.is_some()
         || app.pair.waiting()
+        || app.undo.is_some()
     {
         base.push(Subscription::run(second_stream));
     }
@@ -3173,6 +3200,16 @@ fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn view_inner(app: &App) -> Element<'_, Message> {
+    let v = view_layers(app);
+    // The Undo toast floats over everything (v0.10.4); it takes no clicks
+    // outside its own pill.
+    match undo::view(app).filter(|_| !app.first_run.is_first_run()) {
+        Some(t) => stack![v, t].into(),
+        None => v,
+    }
+}
+
+fn view_layers(app: &App) -> Element<'_, Message> {
     let first = app.first_run.is_first_run();
     let body = if first {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
@@ -3691,6 +3728,176 @@ mod tests {
         let n = c.agent_out.len();
         let _ = c.update(Message::Key(keys::Press::plain(keys::K::Char('1'))));
         assert_eq!(c.agent_out.len(), n);
+    }
+
+    /// v0.10.4: ⌘1–⌘4 press Act's one-tap actions also while the composer
+    /// has the key (a plain digit there is just typed).
+    #[test]
+    fn command_digits_send_one_tap_actions_while_typing() {
+        let mut a = home(2);
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let n = a.agent_out.len();
+        let typing = |k: char, command: bool| {
+            Message::Key(keys::Press {
+                command,
+                captured: true,
+                ..keys::Press::plain(keys::K::Char(k))
+            })
+        };
+        let _ = a.update(typing('3', false));
+        assert_eq!(a.agent_out.len(), n, "a typed digit is text");
+        let _ = a.update(typing('3', true));
+        assert_eq!(a.agent_out.len(), n + 1);
+        let want = quick::prompt(&quick::for_matter(&a.snap.matters[0])[2], "Matter 0");
+        match a.agent_out.last() {
+            Some(fix::Outgoing::Act { prompt, .. }) => assert_eq!(prompt, &want),
+            other => panic!("not an act: {other:?}"),
+        }
+        // In flight: ⌘2 does not send twice.
+        let _ = a.update(typing('2', true));
+        assert_eq!(a.agent_out.len(), n + 1);
+        // No Act open: ⌘1 is nothing.
+        let mut b = home(1);
+        let n = b.agent_out.len();
+        let _ = b.update(typing('1', true));
+        assert_eq!(b.agent_out.len(), n);
+    }
+
+    /// v0.10.4: Resolve shows `Resolved · Undo`; Undo (button or ⌘Z) puts
+    /// the state, the list position and the open matter page back.
+    #[test]
+    fn undo_after_resolve_restores_the_exact_state() {
+        use daily_core::matters::MatterState as S;
+        let mut a = home(3);
+        a.snap.matters[1].state = S::Waiting;
+        a.rebuild();
+        let before = a.snap.matters[1].clone();
+        let order = shown(&a);
+        let _ = a.update(Message::OpenMatter(1));
+        let _ = a.update(Message::Resolve(1));
+        assert_eq!(a.snap.matters[1].state, S::Done);
+        let t = a.undo.as_ref().expect("toast");
+        assert_eq!(t.label(), "Resolved");
+        // Off the matter page meanwhile (Back), then Undo.
+        let _ = a.update(Message::CloseMatter);
+        let _ = a.update(Message::Undo);
+        assert!(a.undo.is_none());
+        assert_eq!(a.snap.matters[1].state, S::Waiting);
+        assert_eq!(a.snap.matters[1].updated_at, before.updated_at);
+        let _ = a.update(Message::CloseMatter);
+        a.after_update(Page::Ongoing, false);
+        assert_eq!(shown(&a), order, "back in its place");
+        // ⌘Z does the same; a second ⌘Z has nothing left to undo.
+        let s0 = a.snap.matters[0].state;
+        let _ = a.update(Message::Resolve(0));
+        let cz = Message::Key(keys::Press {
+            command: true,
+            ..keys::Press::plain(keys::K::Char('z'))
+        });
+        let _ = a.update(cz.clone());
+        assert_eq!(a.snap.matters[0].state, s0);
+        let _ = a.update(cz);
+        assert_eq!(a.snap.matters[0].state, s0);
+        // Quest wording.
+        let _ = a.update(Message::Resolve(2));
+        crate::theme::set_kind(crate::theme::Kind::Quest);
+        assert_eq!(a.undo.as_ref().map(|t| t.label()), Some("Completed"));
+        crate::theme::set_kind(crate::theme::Kind::Classic);
+    }
+
+    /// v0.10.4: the store side of Undo: the close record goes and the
+    /// matter reads as before, with content the agent pushed meanwhile.
+    #[test]
+    fn undo_resolve_in_the_store_forgets_the_close() {
+        use daily_core::matters::MatterState as S;
+        let (d, store) = temp_store("undo-resolve");
+        let mut m = snap_ui3::matter();
+        m.state = S::Blocked;
+        store.upsert_shared(std::slice::from_ref(&m)).unwrap();
+        let t = chrono::Utc::now();
+        crate::agent::close_matter_in(&store, &m.id, crate::agent::ClosedBy::User, t).unwrap();
+        let mut newer = m.clone();
+        newer.state = S::Done;
+        newer.status = "Pushed meanwhile".into();
+        store.upsert_shared(std::slice::from_ref(&newer)).unwrap();
+        let shown = crate::agent::reopen_matter_in(&store, &m.id, S::Blocked, m.updated_at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.state, S::Blocked);
+        assert_eq!(shown.updated_at, m.updated_at);
+        assert_eq!(shown.status, "Pushed meanwhile");
+        assert!(crate::agent::closed_matters(&store).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// v0.10.4: Snooze shows `Snoozed · Undo`; Undo wakes it into its old
+    /// place with the focus ring and the matter page back. A new action
+    /// replaces the toast; after 5 s it is gone and ⌘Z does nothing.
+    #[test]
+    fn undo_after_snooze_and_the_toast_rules() {
+        let mut a = home(3);
+        let order = shown(&a);
+        a.find.focus = Some("m-1".into());
+        let _ = a.update(Message::OpenMatter(1));
+        let _ = a.update(Message::Snooze(snooze::Msg::Menu(1)));
+        let _ = a.update(Message::Snooze(snooze::Msg::Pick(
+            crate::snooze::Preset::Tomorrow,
+        )));
+        assert!(a.is_snoozed("m-1"));
+        assert!(a.matter_open.is_none(), "snoozing leaves the page");
+        assert_eq!(a.undo.as_ref().map(|t| t.label()), Some("Snoozed"));
+        let _ = a.update(Message::Undo);
+        assert!(!a.is_snoozed("m-1"));
+        assert_eq!(a.matter_open.as_deref(), Some("m-1"));
+        assert_eq!(a.find.focus.as_deref(), Some("m-1"));
+        let _ = a.update(Message::CloseMatter);
+        a.after_update(Page::Ongoing, false);
+        assert_eq!(shown(&a), order);
+        // One toast at a time: a resolve replaces the snooze toast.
+        let _ = a.update(Message::Snooze(snooze::Msg::Menu(0)));
+        let _ = a.update(Message::Snooze(snooze::Msg::Pick(
+            crate::snooze::Preset::Hour,
+        )));
+        let _ = a.update(Message::Resolve(2));
+        assert_eq!(a.undo.as_ref().map(|t| t.label()), Some("Resolved"));
+        let _ = a.update(Message::Undo);
+        assert!(a.is_snoozed("m-0"), "only the last action is undone");
+        // Expired: the tick drops it, Undo is a no-op.
+        let _ = a.update(Message::Resolve(2));
+        if let Some(t) = &mut a.undo {
+            t.since -= undo::WINDOW;
+        }
+        a.clock.now = Instant::now();
+        assert!(undo::view(&a).is_none());
+        let _ = a.update(Message::Tick);
+        assert!(a.undo.is_none());
+        let _ = a.update(Message::Undo);
+        assert_eq!(
+            a.snap.matters[2].state,
+            daily_core::matters::MatterState::Done
+        );
+    }
+
+    /// v0.10.4: the ready pill is one click: Message::Restart asks the
+    /// updater to install (it re-checks, swaps and relaunches).
+    #[test]
+    fn update_pill_restart_installs_in_one_click() {
+        let (sync, _s) = channel();
+        let (update, rx) = channel();
+        let mut a = App::new(fixtures::snapshot(), None, Handles { sync, update });
+        a.update = daily_updater::UpdateState::Ready {
+            version: "0.10.4".parse().unwrap(),
+        };
+        assert!(shell::update_pill(&a).is_some());
+        let _ = a.update(Message::Restart);
+        assert!(matches!(rx.try_recv(), Ok(UpdateAction::Install)));
+        a.update = daily_updater::UpdateState::Downloading {
+            version: "0.10.4".parse().unwrap(),
+        };
+        assert!(
+            shell::update_pill(&a).is_none(),
+            "no space while downloading"
+        );
     }
 
     /// v0.8.1 A: every kind of request on a matter works the card from the

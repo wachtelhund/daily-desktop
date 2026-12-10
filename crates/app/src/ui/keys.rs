@@ -6,6 +6,8 @@
 //! - `g` + letter navigates (`g o`, `g y`, `g s`, `g a`) within 1.2 s.
 //! - Home list (v0.10.0): `j` / `k` / `↑` / `↓` move the focus, `↵` opens,
 //!   `Esc` goes back; `⌘F` searches (also while typing, not in a sheet).
+//! - Act (v0.10.4): `⌘1`–`⌘4` press the one-tap actions, also while the
+//!   composer has the key (plain `1`–`4` only when it does not).
 
 use std::time::{Duration, Instant};
 
@@ -84,6 +86,10 @@ pub enum Action {
     Digit(char),
     /// ⌘F: the home list's search field.
     Find,
+    /// ⌘1–⌘4: Act's one-tap actions, also while typing (v0.10.4).
+    Quick(char),
+    /// ⌘Z: the Undo toast's Undo (v0.10.4; not while a field has the key).
+    Undo,
     /// Esc with no sheet open (the home list drops its focus ring).
     Back,
 }
@@ -104,6 +110,18 @@ impl Shortcuts {
         if p.command && p.key == K::Enter {
             return Some(Action::CommandEnter);
         }
+        if p.command
+            && !p.other_modifier
+            && !p.repeat
+            && let K::Char(c @ '1'..='4') = p.key
+        {
+            self.prefix_at = None;
+            return Some(Action::Quick(c));
+        }
+        if p.command && !p.other_modifier && !p.captured && p.key == K::Char('z') {
+            self.prefix_at = None;
+            return Some(Action::Undo);
+        }
         if modal {
             self.prefix_at = None;
             // Sheets get navigation keys even when their text field has focus.
@@ -114,7 +132,7 @@ impl Shortcuts {
                 K::Enter if !p.captured && !p.command => Some(Action::Activate),
                 K::Delete if !p.captured => Some(Action::Delete),
                 K::Char('?') if !p.captured => Some(Action::Close),
-                K::Char(c @ '1'..='9') if !p.captured => Some(Action::Digit(c)),
+                K::Char(c @ '1'..='9') if !p.captured && !p.command => Some(Action::Digit(c)),
                 _ => None,
             };
         }
@@ -203,6 +221,14 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("Evidence", &[("a", "Let AI fix it")]),
+    (
+        "In Act",
+        &[
+            ("1–4", "One-tap action (message box not focused)"),
+            ("⌘1–⌘4", "One-tap action, also while typing"),
+            ("⌘Z", "Undo the last resolve or snooze (5 s)"),
+        ],
+    ),
     (
         "In the palette and AI sheet",
         &[
@@ -363,5 +389,57 @@ mod tests {
         assert_eq!(s.handle(f, t, true), None);
         // Plain f is nothing.
         assert_eq!(press(&mut s, K::Char('f'), t), None);
+    }
+
+    /// v0.10.4: ⌘1–⌘4 reach Act's one-tap actions everywhere, also while
+    /// typing and with the Act sheet open; ⌘5 and the reserved keys do not.
+    #[test]
+    fn command_digits_are_quick_actions_also_while_typing() {
+        let t = Instant::now();
+        let mut s = Shortcuts::default();
+        for c in ['1', '2', '3', '4'] {
+            let p = Press {
+                command: true,
+                captured: true,
+                ..Press::plain(K::Char(c))
+            };
+            assert_eq!(s.handle(p, t, true), Some(Action::Quick(c)));
+            assert_eq!(s.handle(p, t, false), Some(Action::Quick(c)));
+        }
+        let five = Press {
+            command: true,
+            ..Press::plain(K::Char('5'))
+        };
+        assert_eq!(s.handle(five, t, true), None);
+        // Plain digits on a sheet stay digits, and never while typing.
+        assert_eq!(
+            s.handle(Press::plain(K::Char('2')), t, true),
+            Some(Action::Digit('2'))
+        );
+        let typing = Press {
+            captured: true,
+            ..Press::plain(K::Char('2'))
+        };
+        assert_eq!(s.handle(typing, t, true), None);
+    }
+
+    /// v0.10.4: ⌘Z is Undo, on a sheet too, but not while a field has the
+    /// key; plain z stays Snooze.
+    #[test]
+    fn command_z_is_undo() {
+        let t = Instant::now();
+        let mut s = Shortcuts::default();
+        let cz = Press {
+            command: true,
+            ..Press::plain(K::Char('z'))
+        };
+        assert_eq!(s.handle(cz, t, false), Some(Action::Undo));
+        assert_eq!(s.handle(cz, t, true), Some(Action::Undo));
+        let typing = Press {
+            captured: true,
+            ..cz
+        };
+        assert_eq!(s.handle(typing, t, false), None);
+        assert_eq!(press(&mut s, K::Char('z'), t), Some(Action::Snooze));
     }
 }

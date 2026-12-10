@@ -471,6 +471,13 @@ enforces this (Nod >= 0.8.0): a closed matter pushed again as active, in `replac
 mode, stays closed. Its content may still update in the background. Only `"reopen": true` or
 a `status` starting with `Reopened:` reopens it.
 
+**Undo (Nod >= 0.10.4).** After the user resolves (Quest: completes) or snoozes a matter, Nod
+offers Undo for 5 seconds. Neither action sends you anything: a resolve is recorded in Nod's
+own store and a snooze stays local. An undone resolve simply removes that close record and
+puts the matter's earlier `state` back, so a matter that read as closed for a few seconds may
+read as open again. Treat what the store says now as the truth; nothing changes in the
+protocol.
+
 <!-- check: matters -->
 ```json
 {"schema":"v1","source":"agent","mode":"merge",
