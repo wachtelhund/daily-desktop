@@ -1235,6 +1235,21 @@ pub fn animations() -> Vec<super::snap::Anim> {
             },
         ),
         (
+            "act-close",
+            "v0.10.4: the Act drawer closes: it slides out with its conversation and dock",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.agent_missing = false;
+                    a.drawn = true;
+                    let _ = a.update(Message::ActFor(super::FixSubject::Matter(1)));
+                    a.close_modal();
+                    if let Some(c) = a.closing.as_mut() {
+                        c.since = t0;
+                    }
+                })
+            },
+        ),
+        (
             "panel-over-motion",
             "v0.8.0: the open Activity tray stays on top while a step ticks on home and a row slides in",
             |t| {
