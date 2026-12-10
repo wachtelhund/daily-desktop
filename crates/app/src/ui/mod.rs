@@ -24,6 +24,7 @@ mod connect;
 #[cfg(test)]
 mod demo;
 mod derived;
+mod draft_edit;
 mod find;
 mod first_run;
 mod fix;
@@ -2423,6 +2424,11 @@ impl App {
         if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
             return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
+        // Esc while editing a draft inline (even with the field focused):
+        // leave edit mode, keeping the text (v0.10.4).
+        if p.key == keys::K::Escape && self.fixes.editing.is_some() {
+            return self.update(Message::Fix(fix::Msg::EditDone));
+        }
         // Esc in the home search field (it already let go of the key):
         // close the search (v0.10.3).
         if p.key == keys::K::Escape && p.captured && self.home_list() {
@@ -2800,6 +2806,11 @@ impl App {
                 }
             }
             Message::Fix(fix::Msg::ApproveMatter(mi, ai)) => self.matter_action(mi, ai, true, None),
+            // Inline draft editing starts with the field focused (v0.10.4).
+            Message::Fix(m @ fix::Msg::Edit(..)) => {
+                let _ = self.fixes.update(m, Instant::now());
+                return operation::focus(fix::DRAFT_INPUT_ID);
+            }
             // Dismiss asks for an optional comment first (focus its field).
             Message::Fix(fix::Msg::DismissAsk(slot)) => {
                 let _ = self
@@ -3617,6 +3628,131 @@ mod tests {
         a.note_cards(Instant::now() - Duration::from_secs(10));
         a.page = Page::Ongoing;
         a
+    }
+
+    /// v0.10.4: a matter with one proposed action carrying a draft (subject + body).
+    fn home_with_draft() -> App {
+        let mut a = home(1);
+        a.snap.matters[0].actions = vec![daily_core::ProposalAction {
+            action_id: "a1".into(),
+            kind: "mail.reply".into(),
+            label: "Reply to Robin".into(),
+            fields: vec![
+                daily_core::ActionField {
+                    name: "subject".into(),
+                    label: "Subject".into(),
+                    kind: daily_core::FieldType::Text,
+                    value: "Re: Offer".into(),
+                    required: false,
+                },
+                daily_core::ActionField {
+                    name: "body".into(),
+                    label: "Message".into(),
+                    kind: daily_core::FieldType::Textarea,
+                    value: "Hi Robin, Thursday works.".into(),
+                    required: true,
+                },
+            ],
+            ..Default::default()
+        }];
+        a
+    }
+
+    fn draft_key(field: &str) -> fix::DraftKey {
+        fix::DraftKey::new("m-0", "a1", field)
+    }
+
+    fn last_inputs(a: &App) -> std::collections::BTreeMap<String, String> {
+        match a.agent_out.last() {
+            Some(fix::Outgoing::ApproveMatter { inputs, .. }) => inputs.clone(),
+            o => panic!("no matter approve: {o:?}"),
+        }
+    }
+
+    fn edit_body(a: &mut App, typed: &str) {
+        let _ = a.update(Message::Fix(fix::Msg::Edit(
+            fix::Slot::Matter(0, 0),
+            draft_key("body"),
+            "Hi Robin, Thursday works.".into(),
+            true,
+        )));
+        assert!(a.fixes.editing.is_some(), "edit mode");
+        for c in typed.chars() {
+            let _ = a.update(Message::Fix(fix::Msg::EditAction(
+                iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(c)),
+            )));
+        }
+    }
+
+    #[test]
+    fn unedited_draft_approves_unchanged() {
+        let mut a = home_with_draft();
+        let _ = a.update(Message::Fix(fix::Msg::ApproveMatter(0, 0)));
+        assert_eq!(
+            last_inputs(&a),
+            [
+                ("body".to_owned(), "Hi Robin, Thursday works.".to_owned()),
+                ("subject".to_owned(), "Re: Offer".to_owned()),
+            ]
+            .into()
+        );
+    }
+
+    #[test]
+    fn edited_draft_is_what_gets_approved() {
+        let mut a = home_with_draft();
+        edit_body(&mut a, "Hey! ");
+        // Esc leaves edit mode and keeps the text.
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Escape)));
+        assert!(a.fixes.editing.is_none());
+        let body = "Hi Robin, Thursday works.";
+        assert!(a.fixes.drafts.modified(&draft_key("body"), body));
+        assert_eq!(a.matter_open, None, "Esc did not also close anything");
+        // A single-line field edits in place too.
+        let _ = a.update(Message::Fix(fix::Msg::Field(
+            draft_key("subject"),
+            "Re: Offer".into(),
+            "Re: Offer on Thursday".into(),
+        )));
+        let _ = a.update(Message::Fix(fix::Msg::ApproveMatter(0, 0)));
+        let i = last_inputs(&a);
+        assert_eq!(i["body"], "Hey! Hi Robin, Thursday works.");
+        assert_eq!(i["subject"], "Re: Offer on Thursday");
+    }
+
+    #[test]
+    fn approve_while_editing_takes_the_typed_text() {
+        let mut a = home_with_draft();
+        edit_body(&mut a, "Yes. ");
+        let _ = a.update(Message::Fix(fix::Msg::ApproveMatter(0, 0)));
+        assert_eq!(last_inputs(&a)["body"], "Yes. Hi Robin, Thursday works.");
+        assert!(a.fixes.editing.is_none());
+    }
+
+    #[test]
+    fn reset_restores_the_agents_draft() {
+        let mut a = home_with_draft();
+        edit_body(&mut a, "Nope. ");
+        let _ = a.update(Message::Fix(fix::Msg::EditDone));
+        let _ = a.update(Message::Fix(fix::Msg::Reset(draft_key("body"))));
+        assert!(
+            !a.fixes
+                .drafts
+                .modified(&draft_key("body"), "Hi Robin, Thursday works.")
+        );
+        let _ = a.update(Message::Fix(fix::Msg::ApproveMatter(0, 0)));
+        assert_eq!(last_inputs(&a)["body"], "Hi Robin, Thursday works.");
+    }
+
+    #[test]
+    fn a_new_draft_from_the_agent_replaces_the_edit() {
+        let mut a = home_with_draft();
+        edit_body(&mut a, "Old. ");
+        let _ = a.update(Message::Fix(fix::Msg::EditDone));
+        // The agent pushes a new revision of the draft.
+        a.snap.matters[0].actions[0].fields[1].value = "Hi Robin, Friday works better.".into();
+        let _ = a.update(Message::Fix(fix::Msg::ApproveMatter(0, 0)));
+        assert_eq!(last_inputs(&a)["body"], "Hi Robin, Friday works better.");
     }
 
     fn matter_target(id: &str) -> fix::Target {

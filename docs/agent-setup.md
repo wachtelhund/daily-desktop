@@ -191,6 +191,11 @@ Keep these rules: Approve is the only trigger for anything externally visible (u
 user's `preferences.confirm` allows a kind); execute exactly what was approved; dedupe on
 `request_id`; never put secrets or mail bodies into Quest!
 
+Edited drafts (Nod >= 0.10.4): the user may edit an action's text before approving. Then the
+approve carries `approve.edited_fields` (the edited fields by `name`, also in `inputs`) and a
+plain `approve.note`. If edited fields are present, use them verbatim, never your original
+draft.
+
 Every request (Nod >= 0.8.0) carries the user's Behavior settings as `preferences`:
 `instructions` (keep them in mind everywhere), `language` (`auto` = drafts in the thread's
 language, else that language for drafts and answers), `tone` (`direct` or `formal`),

@@ -856,10 +856,21 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
+                let (rid, aid) = match a.fixes.list.first().map(|f| (&f.request_id, &f.state)) {
+                    Some((r, super::fix::State::Proposal { actions, .. })) => (
+                        r.clone(),
+                        actions
+                            .get(1)
+                            .map(|x| x.action_id.clone())
+                            .unwrap_or_default(),
+                    ),
+                    _ => Default::default(),
+                };
                 let _ = a.update(Message::Fix(super::fix::Msg::Edit(
                     super::fix::Slot::Fix(0, 1),
-                    "body".into(),
+                    super::fix::DraftKey::new(&rid, &aid, "body"),
                     body,
+                    true,
                 )));
             }),
         ),

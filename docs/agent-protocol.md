@@ -907,8 +907,32 @@ again with that action `id` and the new `status`.
   `null` when no matter is involved. At least one of the two is set. `action` is the full stored
   action object (up to 128 KiB), or `null` if Nod does not have it.
 - Execute from `kind` + `params` + `inputs`. The agent needs no memory of its own proposal.
+- **Edited drafts (Nod >= 0.10.4).** The user can edit a field's text in place before pressing
+  Approve. Then the approve also carries `edited_fields`: only the fields whose final value
+  differs from the action's `value`, by `name`, with the user's text (the same values are in
+  `inputs`), and `note`, the same in plain words for agents that read the request as text.
+  **If edited fields are present, use them verbatim**, never the original draft. An approve
+  with nothing edited has neither key and is unchanged from earlier versions. If you push a
+  new revision of the action (a changed field `value`), Nod drops the user's old edit and
+  shows your new draft.
 - Answer with a result for the approve `request_id`, and per-action status on the original
   request: `approved` → `running` → `sent`/`done`/`failed` with `link`.
+
+The same approve after the user edited the message:
+
+<!-- check: request -->
+```json
+{"schema":"v1","request_id":"8c9d0e1f-2a3b-4c4d-9e5f-6a7b8c9d0e1f","kind":"approve","title":"Reply to Robin with the meter number",
+ "approve":{
+   "action_id":"a1","kind":"mail.reply",
+   "params":{"thread_id":"thr-77","to":["robin@example.invalid"],"subject":"Re: Meter number for the depot"},
+   "inputs":{"body":"Hi Robin, it is MTR-000123. Best regards"},
+   "matter_id":"m-depot-grid",
+   "request_id":"2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+   "action":{"id":"a1","label":"Reply to Robin with the meter number","kind":"mail.reply"},
+   "edited_fields":{"body":"Hi Robin, it is MTR-000123. Best regards"},
+   "note":"The user edited Message (body) before approving. Use the text in approve.edited_fields verbatim (the same as in approve.inputs), not your original draft."}}
+```
 
 A matter action's approve has `"request_id": null`:
 
