@@ -16,6 +16,7 @@ mod memory;
 mod motion;
 mod notify;
 mod preferences;
+mod proactive;
 mod providers;
 mod runtime;
 mod snooze;

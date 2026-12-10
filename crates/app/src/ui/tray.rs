@@ -487,6 +487,7 @@ impl Tray {
             .proposal
             .as_ref()
             .map(|p| p.summary.clone())
+            .filter(|s| !s.is_empty())
             .or_else(|| r.summary.clone())
             .or_else(|| r.error.clone())
             .filter(|s| !s.is_empty())

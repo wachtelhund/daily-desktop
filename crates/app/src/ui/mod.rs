@@ -1895,6 +1895,40 @@ impl App {
         }
     }
 
+    /// A do_it result for a request with no card here (v0.10.8: a proactive
+    /// proposal the agent pushed on its own, or a run from before a restart)
+    /// gets one at once, so the matter's card flips to Review live and
+    /// Review opens Accept / Dismiss. Only for an open matter on the list.
+    fn adopt_ready(&mut self, r: &daily_core::AgentResult) {
+        if r.kind != daily_core::AgentKind::DoIt
+            || self.fixes.list.iter().any(|f| f.request_id == r.request_id)
+        {
+            return;
+        }
+        let Some(m) = r.matter_id.as_deref().and_then(|id| {
+            self.snap
+                .matters
+                .iter()
+                .find(|m| m.id == id && m.state != daily_core::matters::MatterState::Done)
+                .filter(|m| !self.is_snoozed(&m.id))
+        }) else {
+            return;
+        };
+        let target = fix::Target {
+            kind: fix::Kind::Matter,
+            id: m.id.clone(),
+        };
+        let title = m.title.clone();
+        self.fixes.adopt(
+            r.request_id.clone(),
+            target,
+            title,
+            fix::READY,
+            None,
+            Instant::now(),
+        );
+    }
+
     /// Hide Activity row `i` (local bookkeeping, no request), except that
     /// actions it still proposes are dismissed at the agent too.
     fn dismiss_row(&mut self, i: usize) {
@@ -2164,6 +2198,19 @@ impl App {
             return Task::none();
         };
         if let Offer::Working(rid) | Offer::Review(rid) = self.offer(&target.id, step.is_some()) {
+            // A reply or proposal from before this session (or made by the agent on its
+            // own, v0.10.8) gets its live card, so Accept / Dismiss are there.
+            if !self.fixes.list.iter().any(|f| f.request_id == rid) {
+                self.fixes.adopt(
+                    rid.clone(),
+                    target.clone(),
+                    title.clone(),
+                    fix::READY,
+                    None,
+                    Instant::now(),
+                );
+                self.apply_stored(&rid);
+            }
             self.open_chat_at(target.id, rid, &title);
             return Task::none();
         }
@@ -2813,6 +2860,7 @@ impl App {
                         }
                         // Fix, Act, Do it …: the answer lands on its card by id.
                         _ => {
+                            self.adopt_ready(r);
                             self.fixes.apply(fix::Update::from(r));
                         }
                     }
@@ -4932,6 +4980,89 @@ mod tests {
         push(&mut b, result(&rid, K::DoIt, R::Done, None));
         assert!(!matches!(b.fixes.list[0].state, fix::State::Pending));
         assert!(!b.matter_busy(&b.snap.matters[0].id.clone()));
+    }
+
+    /// v0.10.8: a proactive proposal (no Do it for me pressed, no request
+    /// sent) flips the idle card to Review live; still two buttons; Review
+    /// opens Accept/Dismiss without sending a do_it; Accept goes out once;
+    /// a dismissed one never flashes back; unknown matters are ignored.
+    #[test]
+    fn a_cold_proactive_proposal_is_ready_on_the_card() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let mut a = home(2);
+        let id = a.snap.matters[0].id.clone();
+        assert_eq!(a.offer(&id, false), Offer::Send);
+        let idle = options::face(&a, 0).unwrap();
+        assert_eq!(idle.buttons.len(), 2);
+        assert_ne!(idle.buttons[0], names::REVIEW);
+        let u = snap_ui3::fix_update("proactive-7", false, 0);
+        let p = daily_core::Proposal {
+            summary: "Ask the supplier for the delivery date.".into(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        let mut r = result("proactive-7", K::DoIt, R::NeedsYou, Some(p));
+        r.matter_id = Some(id.clone());
+        r.summary = Some("Ask the supplier for the delivery date.".into());
+        push(&mut a, r.clone());
+        assert_eq!(a.offer(&id, false), Offer::Review("proactive-7".into()));
+        let face = options::face(&a, 0).unwrap();
+        assert_eq!(
+            face.buttons,
+            vec![names::REVIEW.to_owned(), options::OPTIONS.to_owned()]
+        );
+        assert_eq!(face.status, Some(options::Status::Proposal));
+        assert!(on_home(&a, names::REVIEW));
+        // The other card is untouched.
+        assert_eq!(a.offer(&a.snap.matters[1].id.clone(), false), Offer::Send);
+        // Review: the drawer at the proposal, no do_it sent.
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(do_its(&a), 0);
+        assert_eq!(a.chat_focus.as_deref(), Some("proactive-7"));
+        let fi = a
+            .fixes
+            .list
+            .iter()
+            .position(|f| f.request_id == "proactive-7")
+            .unwrap();
+        assert_eq!(a.fixes.list[fi].label, fix::READY);
+        assert!(a.fixes.has_proposed(fi));
+        // Accept twice: one approve, for the proactive request.
+        let _ = a.update(Message::Fix(fix::Msg::Approve(fi, 0)));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(fi, 0)));
+        let approves: Vec<_> = a
+            .agent_out
+            .iter()
+            .filter_map(|o| match o {
+                fix::Outgoing::Approve { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(approves, vec!["proactive-7".to_owned()]);
+
+        // Dismiss on another card's proactive offer: it stays dismissed when
+        // the same push arrives again.
+        let mut b = home(1);
+        let id = b.snap.matters[0].id.clone();
+        let mut r2 = r.clone();
+        r2.matter_id = Some(id.clone());
+        r2.request_id = "proactive-8".into();
+        push(&mut b, r2.clone());
+        assert_eq!(b.offer(&id, false), Offer::Review("proactive-8".into()));
+        let _ = b.update(Message::Fix(fix::Msg::Dismiss(0, None)));
+        assert_eq!(b.offer(&id, false), Offer::Send);
+        push(&mut b, r2);
+        assert_eq!(b.offer(&id, false), Offer::Send, "never flashes back");
+        assert_eq!(options::face(&b, 0).unwrap().buttons.len(), 2);
+
+        // A proposal for a matter not on the list: nothing, no crash.
+        let mut c = home(1);
+        let mut r3 = r;
+        r3.request_id = "proactive-9".into();
+        r3.matter_id = Some("m-nowhere".into());
+        push(&mut c, r3);
+        assert!(c.fixes.list.is_empty());
+        assert_eq!(c.offer(&c.snap.matters[0].id.clone(), false), Offer::Send);
     }
 
     /// v0.10.5 bug 1 (c): Accept on a proposed action clicked twice sends

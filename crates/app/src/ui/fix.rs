@@ -443,6 +443,10 @@ impl Fix {
     }
 }
 
+/// The label of a card for a proposal the agent made on its own (v0.10.8): a do_it the user
+/// never asked for, so its chat turn has no user side.
+pub const READY: &str = "READY";
+
 /// A request for the same thing is shown again (not re-sent) for this long.
 pub const REUSE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
@@ -646,7 +650,7 @@ impl Fixes {
             self.editing = None;
         }
         Some(match (f.label, &f.prompt) {
-            ("DO IT FOR ME", _) => Outgoing::DoIt {
+            ("DO IT FOR ME" | READY, _) => Outgoing::DoIt {
                 request_id,
                 matter: daily_core::matters::MatterRef {
                     id: f.target.id.clone(),
