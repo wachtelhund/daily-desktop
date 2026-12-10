@@ -351,9 +351,25 @@ fn do_it<'a>(app: &'a App, c: &Chat) -> Element<'a, Message> {
                 super::quest_window::action(l, m)
             }
         }
-        Some(d) => super::widgets::ghost(d.label.as_str(), Some(Message::DoIt(mi as u32, None))),
+        // The offer is the panel's primary (v0.10.2).
+        Some(d) => button(
+            text(d.label.as_str())
+                .size(size::SMALL)
+                .font(crate::theme::SANS_SEMIBOLD)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([space::SM, space::LG])
+        .style(crate::theme::button_cta)
+        .on_press(Message::DoIt(mi as u32, None))
+        .into(),
         None => Space::new().into(),
     }
+}
+
+/// The one-tap actions for the chat's matter (v0.10.2), above the composer.
+fn quick<'a>(app: &'a App, c: &Chat) -> Option<Element<'a, Message>> {
+    let m = app.snap.matters.iter().find(|m| m.id == c.matter_id)?;
+    Some(super::quick::view(m, app.matter_busy(&m.id)))
 }
 
 /// The chat panel body: header, conversation (scrolls), input pinned below.
@@ -479,8 +495,9 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
             summary,
             super::memory::view(app, &c.memory),
             container(body).height(Length::Fill),
-            composer(c)
         ]
+        .push(quick(app, c).unwrap_or_else(|| Space::new().into()))
+        .push(composer(c))
         .spacing(space::LG)
         .height(Length::Fill);
         return super::quest_window::window(banner, rest, Some(foot), true);
@@ -490,8 +507,9 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
         summary,
         super::memory::view(app, &c.memory),
         container(body).height(Length::Fill),
-        composer(c)
     ]
+    .push(quick(app, c).unwrap_or_else(|| Space::new().into()))
+    .push(composer(c))
     .spacing(space::LG)
     .padding(space::XL)
     .height(Length::Fill)

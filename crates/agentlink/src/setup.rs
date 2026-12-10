@@ -576,7 +576,9 @@ each with a one-line status, a state (`active`, `waiting`, `blocked`, `done`),
 your priority (1 = most important), what blocks it or who it waits on, and the
 concrete `next_steps` the user must take. Offer `do_it` (label + a preview of
 exactly what you will do) when you can do the work; a step with
-`"do_it": true` gets its own button. `sources` are small references only
+`"do_it": true` gets its own button. Optional `suggested_actions`
+(up to 4 `{{"label","prompt"}}`) become one-tap buttons in the matter's Act
+panel; each press reaches you as an `act` request. `sources` are small references only
 (type, ref, label, optional https url): never paste mail bodies or issue text.
 
 ```sh

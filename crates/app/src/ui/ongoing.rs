@@ -458,7 +458,7 @@ fn run_buttons<'a>(
                     .wrapping(text::Wrapping::None),
             )
             .padding([space::SM, space::LG])
-            .style(theme::button_primary)
+            .style(theme::button_cta)
             .on_press(Message::OpenRun(run.request_id.clone())),
         );
     } else if let Some(d) = &m.do_it {
@@ -471,7 +471,7 @@ fn run_buttons<'a>(
                 .wrapping(text::Wrapping::None),
         )
         .padding([space::SM, space::LG])
-        .style(theme::button_primary)
+        .style(theme::button_cta)
         .on_press(Message::DoIt(mi, None));
         r = r.push(if accept {
             super::quest_window::tip(b, super::names::ACCEPT_TIP)
@@ -479,9 +479,12 @@ fn run_buttons<'a>(
             b.into()
         });
     }
-    r = r.push(super::fix::act_button(Message::ActFor(
-        super::FixSubject::Matter(mi),
-    )));
+    // Act is the primary when nothing else is: no offer and no run to open.
+    let act_primary = m.do_it.is_none() && !run.is_some_and(|r| r.phase == P::Working);
+    r = r.push(super::fix::act_button(
+        Message::ActFor(super::FixSubject::Matter(mi)),
+        act_primary,
+    ));
     // The user's own close: calm, at the far end, always one line and as
     // tall as "Do it for me" ("Resolve" when the full label can't fit).
     if m.state != MatterState::Done {
@@ -1204,7 +1207,10 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
     use super::RunPhase as P;
     use super::quest_window::{action, action_tip, footer};
     let mut left = Vec::new();
-    match app.matter_run(&m.id).filter(|r| r.phase == P::Working) {
+    let working = app.matter_run(&m.id).filter(|r| r.phase == P::Working);
+    // Act is secondary (the iron plate) next to the offer or Open (v0.10.2).
+    let act_secondary = working.is_some() || m.do_it.is_some();
+    match working {
         Some(run) => left.push(action(
             "Open",
             Some(Message::OpenRun(run.request_id.clone())),
@@ -1220,10 +1226,12 @@ fn quest_footer<'a>(app: &'a App, mi: u32, m: &'a Matter, card: bool) -> Element
             }
         }
     }
-    left.push(action(
-        "Act",
-        Some(Message::ActFor(super::FixSubject::Matter(mi))),
-    ));
+    let act = Some(Message::ActFor(super::FixSubject::Matter(mi)));
+    left.push(if act_secondary {
+        super::quest_window::action_secondary("Act", act)
+    } else {
+        action("Act", act)
+    });
     let mut right = Vec::new();
     if m.state != MatterState::Done && !card {
         right.push(super::snooze::button_quest(app, mi, m));

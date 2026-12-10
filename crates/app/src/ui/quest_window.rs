@@ -522,6 +522,27 @@ pub fn action<'a>(label: impl Into<String>, on_press: Option<Message>) -> Elemen
     )
 }
 
+/// A secondary window button (v0.10.2): [`action`] on the dark iron plate,
+/// for Act next to the agent's offer.
+pub fn action_secondary<'a>(
+    label: impl Into<String>,
+    on_press: Option<Message>,
+) -> Element<'a, Message> {
+    let enabled = on_press.is_some();
+    let label = label.into();
+    let w = button_width(&label);
+    painted(
+        Paint::Rim,
+        container(
+            button(container(gold_label(label, enabled, BUTTON_TEXT)).center_x(Length::Fixed(w)))
+                .padding([space::XS, space::MD])
+                .style(|_, s| theme::quest_style::window_button_secondary(s))
+                .on_press_maybe(on_press),
+        )
+        .padding(1.0),
+    )
+}
+
 /// Window buttons are wide plates with the label centred (like the
 /// reference's Accept / Decline): at least [`BUTTON_MIN`], more for long
 /// labels (estimated from the label length).

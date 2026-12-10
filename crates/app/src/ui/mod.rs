@@ -45,6 +45,7 @@ mod quest_draw;
 mod quest_frame;
 mod quest_tex;
 mod quest_window;
+mod quick;
 mod rich;
 mod settings;
 mod shell;
@@ -468,6 +469,8 @@ pub enum Message {
     Pair(pair::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
+    /// A one-tap action (index) in the open matter chat (v0.10.2).
+    Quick(u8),
     /// "Do it for me" on a matter (index) or one of its steps (step index).
     DoIt(u32, Option<u32>),
     /// "Open" on an Ongoing card whose request is in flight: what its
@@ -2042,6 +2045,15 @@ impl App {
             return;
         }
         c.content = iced::widget::text_editor::Content::new();
+        self.chat_act(prompt);
+    }
+
+    /// `prompt` as the open chat's next Act turn: the one path for typed
+    /// messages and one-tap actions.
+    fn chat_act(&mut self, prompt: String) {
+        let Some(c) = &self.chat else {
+            return;
+        };
         let (target, title) = (c.target(), c.title.clone());
         let out = self.fixes.send_act(target, title, prompt, Instant::now());
         let local = out.request_id().to_owned();
@@ -2051,6 +2063,32 @@ impl App {
         if let Some(c) = &mut self.chat {
             c.history = chat::history(&c.matter_id);
         }
+    }
+
+    /// Whether a request on matter `id` is in flight (its one-tap actions
+    /// wait meanwhile: no double dispatch).
+    pub(crate) fn matter_busy(&self, id: &str) -> bool {
+        self.matter_run(id)
+            .is_some_and(|r| r.phase == RunPhase::Working)
+    }
+
+    /// One-tap action `i` in the open matter chat (v0.10.2): sent exactly
+    /// like a typed message, never while one is in flight.
+    fn quick_send(&mut self, i: u8) {
+        let Some(c) = &self.chat else {
+            return;
+        };
+        let Some(m) = self.snap.matters.iter().find(|m| m.id == c.matter_id) else {
+            return;
+        };
+        if self.matter_busy(&m.id) {
+            return;
+        }
+        let Some(a) = quick::for_matter(m).into_iter().nth(usize::from(i)) else {
+            return;
+        };
+        let prompt = quick::prompt(&a, &c.title);
+        self.chat_act(prompt);
     }
 
     /// After a restart: dd-link's store still has the request for this
@@ -2468,6 +2506,13 @@ impl App {
                 }
                 Task::none()
             }
+            // 1-4: the open matter chat's one-tap actions (composer not focused).
+            A::Digit(c @ '1'..='4')
+                if self.chat.is_some() && matches!(self.modal, Some(Modal::Ai(_))) =>
+            {
+                self.quick_send(c as u8 - b'1');
+                Task::none()
+            }
             A::Activate | A::Delete | A::Digit(_) => Task::none(),
             A::Snooze => self.snooze_key(),
             A::ShowSnoozed => self.shift_z(),
@@ -2700,6 +2745,7 @@ impl App {
                 }
             }
             Message::Chat(chat::Msg::Send) => self.chat_send(),
+            Message::Quick(i) => self.quick_send(i),
             Message::Connect(m) => return self.connect_msg(m),
             Message::Behavior(m) => return self.behavior.update(m),
             Message::SettingsTab(t) => self.settings_tab = t,
@@ -3589,6 +3635,63 @@ mod tests {
         assert!(on_home(&a, "Failed"));
         assert!(on_home(&a, "Do it for me"));
         assert!(!on_home(&a, "Open"));
+    }
+
+    /// v0.10.2: a one-tap action in Act sends exactly what typing its text
+    /// and pressing Send would (same Act request, same target), the matter
+    /// shows it working at once, and nothing else goes out while it is in
+    /// flight (button or key 1-4).
+    #[test]
+    fn one_tap_action_is_a_composed_act_and_never_doubles() {
+        let act = |a: &App| match a.agent_out.last() {
+            Some(fix::Outgoing::Act { target, prompt, .. }) => (target.clone(), prompt.clone()),
+            other => panic!("not an act: {other:?}"),
+        };
+        let mut a = home(2);
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let want = quick::prompt(&quick::for_matter(&a.snap.matters[0])[1], "Matter 0");
+        // Typed and sent.
+        let mut typed = home(2);
+        let _ = typed.update(Message::ActFor(FixSubject::Matter(0)));
+        snap_ui3::type_into(&mut typed, &want);
+        let _ = typed.update(Message::Chat(chat::Msg::Send));
+        // One tap.
+        let sent = a.agent_out.len();
+        assert!(!a.matter_busy("m-0"));
+        let _ = a.update(Message::Quick(1));
+        assert_eq!(a.agent_out.len(), sent + 1);
+        assert_eq!(act(&a), act(&typed));
+        assert_eq!(act(&a).1, want);
+        // In flight: the matter works and its turn is in the chat...
+        assert!(a.matter_busy("m-0"));
+        assert!(
+            a.fixes
+                .list
+                .iter()
+                .any(|f| f.prompt.as_deref() == Some(want.as_str()))
+        );
+        // ...and neither a second tap nor key 1 sends again.
+        let _ = a.update(Message::Quick(0));
+        let _ = a.update(Message::Key(keys::Press::plain(keys::K::Char('1'))));
+        assert_eq!(a.agent_out.len(), sent + 1);
+        a.close_modal();
+        assert!(on_home(&a, "Open"));
+
+        // Key 2 (composer not focused) is the second action; 5 is nothing.
+        let mut b = home(2);
+        let _ = b.update(Message::ActFor(FixSubject::Matter(1)));
+        let n = b.agent_out.len();
+        let _ = b.update(Message::Key(keys::Press::plain(keys::K::Char('5'))));
+        assert_eq!(b.agent_out.len(), n);
+        let _ = b.update(Message::Key(keys::Press::plain(keys::K::Char('2'))));
+        assert_eq!(b.agent_out.len(), n + 1);
+        let want = quick::prompt(&quick::for_matter(&b.snap.matters[1])[1], "Matter 1");
+        assert_eq!(act(&b).1, want);
+        // No chat open: digits do nothing.
+        let mut c = home(1);
+        let n = c.agent_out.len();
+        let _ = c.update(Message::Key(keys::Press::plain(keys::K::Char('1'))));
+        assert_eq!(c.agent_out.len(), n);
     }
 
     /// v0.8.1 A: every kind of request on a matter works the card from the

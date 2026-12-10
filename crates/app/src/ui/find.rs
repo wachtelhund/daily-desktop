@@ -1212,6 +1212,7 @@ mod tests {
 
     fn matter(id: &str, title: &str, state: MatterState, rarity: Rarity) -> Matter {
         Matter {
+            suggested_actions: Vec::new(),
             id: id.into(),
             title: title.into(),
             status: "In progress".into(),
