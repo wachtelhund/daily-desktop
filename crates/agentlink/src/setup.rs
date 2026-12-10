@@ -124,6 +124,30 @@ everything is green."
     )
 }
 
+/// The first-time guide's prompt (v0.10.8): self-contained, for any bot that can run CLI
+/// commands. Builds on [`setup_prompt`] and names the commands that matter most. No secrets.
+pub fn bot_prompt(cli: &str, setup_dir_display: &str) -> String {
+    format!(
+        "You are connecting to Quest!, a local macOS app that turns what is going on in my work \
+into a quest log. It is controlled only through its local CLI: `{cli}`.\n\n\
+1. Run `{cli} setup`, then read {setup_dir_display}/{SETUP_MD} and follow it. It has every \
+command and the JSON schemas.\n\
+2. Run `{cli} status --json` to check the connection (Quest! shows \"Connected!\" as soon as you \
+do).\n\
+3. Read my sources with your own connections, read-only, and push them: \
+`{cli} ingest sources <file> --json`, then mail, calendar and other items with \
+`{cli} ingest <feed> <file> --json`.\n\
+4. Push what is going on as matters (one per real-world thing, stable ids, next steps): \
+`{cli} ingest matters <file> --json`.\n\
+5. When you know exactly how to move a matter forward, push a ready proposal with \
+`{cli} ingest agent <file> --json` (kind \"do_it\", status \"needs_you\", the matter_id, a new \
+request_id starting with \"proactive-\", a short summary and 1 to 3 actions). Nothing is done \
+until I approve it.\n\
+6. Repeat steps 3 to 5 regularly (about every hour).\n\n\
+Never print my mail content, tokens or passwords."
+    )
+}
+
 fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }

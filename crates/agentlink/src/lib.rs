@@ -28,7 +28,7 @@ pub mod webhook;
 pub use protocol::{METHODS, Request, Response, UpdateAction};
 pub use server::{ControlHandler, LEGACY_SOCKET_NAME, SOCKET_NAME, request, serve, socket_path};
 pub use setup::{
-    AgentOpened, AgentTarget, Handshake, copy_to_clipboard, current_cli, handshake, open_agent,
-    setup_dir, setup_markdown, setup_prompt, tilde,
+    AgentOpened, AgentTarget, Handshake, bot_prompt, copy_to_clipboard, current_cli, handshake,
+    open_agent, setup_dir, setup_markdown, setup_prompt, tilde,
 };
 pub use state::{SetupEvent, SetupPhase};

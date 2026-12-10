@@ -15,6 +15,7 @@ mod link;
 mod memory;
 mod motion;
 mod notify;
+mod onboarding;
 mod preferences;
 mod proactive;
 mod providers;

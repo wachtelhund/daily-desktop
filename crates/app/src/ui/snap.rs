@@ -50,6 +50,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     v.extend(super::snooze::screens());
     v.extend(super::snap_find::screens());
     v.extend(super::quick::screens());
+    v.extend(guide_screens());
     v.extend(super::undo::screens());
     v
 }
@@ -1364,4 +1365,40 @@ fn set_turns(a: &mut App, reply: &str) {
             format: Default::default(),
         },
     ];
+}
+
+/// v0.10.8: the first-time bot setup guide (Quest only: Classic keeps its
+/// first-run screen, so these are not in the Classic baseline).
+fn guide_screens() -> Vec<(&'static str, &'static str, App)> {
+    let fresh = |stage: u8| {
+        let mut a = demo_app(Snapshot::default());
+        a.first_run = super::first_run::State::new(false);
+        a.look = theme::Kind::Quest;
+        a.agent_missing = true;
+        if stage >= 1 {
+            let _ = a.update(Message::Guide(super::guide::Msg::Prompt(Ok(String::new()))));
+        }
+        if stage == 2 {
+            let _ = a.update(Message::Bus(super::Bus::AgentContact));
+        }
+        a.rebuild();
+        a
+    };
+    vec![
+        (
+            "first-time-guide",
+            "First-time setup (Quest): three steps, waiting for your bot",
+            fresh(0),
+        ),
+        (
+            "first-time-guide-copied",
+            "First-time setup (Quest): prompt copied, still waiting",
+            fresh(1),
+        ),
+        (
+            "first-time-guide-connected",
+            "First-time setup (Quest): Connected!, Open Quest Log",
+            fresh(2),
+        ),
+    ]
 }
