@@ -1116,12 +1116,12 @@ fn titled<'a>(
 
 /// A matter's aura: its rarity, pulsing while it works (0.8.1 working state).
 pub(super) fn aura_item(app: &App, m: &daily_core::matters::Matter) -> super::aura::Item {
+    let phase = app.matter_run(&m.id).map(|r| r.phase);
     super::aura::Item {
         id: m.id.clone(),
         rarity: m.rarity,
-        working: app
-            .matter_run(&m.id)
-            .is_some_and(|r| r.phase == super::RunPhase::Working),
+        working: phase == Some(super::RunPhase::Working),
+        needs_you: phase == Some(super::RunPhase::NeedsYou),
     }
 }
 

@@ -1143,6 +1143,18 @@ pub fn animations() -> Vec<super::snap::Anim> {
             },
         ),
         (
+            "aura-quest",
+            "v0.10.6: the living Quest glow (rare, epic, legendary, idle): the bloom breathes and soft lobes swell and drift along each frame, every card on its own phase; time runs 10x here (900 ms = 9 s)",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.look = crate::theme::Kind::Quest;
+                    rarity_four(a);
+                    // 10x: the glow is slow; frames 0..900 ms show 9 s of it.
+                    a.clock.boot = t0 - std::time::Duration::from_secs(30) - t * 9;
+                })
+            },
+        ),
+        (
             "aura-detail",
             "v0.8.4 (v0.10.3): the full-page matter view of a working legendary matter: its panel wears the steady halo and breathes",
             |t| {
