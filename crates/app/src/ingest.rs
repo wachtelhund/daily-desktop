@@ -590,12 +590,22 @@ pub fn apply_agent(
     let mut ids = Vec::new();
     for u in b.items {
         let id = u.request_id.clone();
-        let Some(sent) = store.outbox_get(&id)? else {
-            warnings.push(format!(
-                "{id}: unknown request_id (not sent by this Nod); ignored"
-            ));
-            ignored += 1;
-            continue;
+        let sent = match store.outbox_get(&id)? {
+            Some(sent) => sent,
+            // v0.10.8: a proactive do_it proposal the agent made on its own.
+            None => match crate::proactive::adopt(store, &u, now)? {
+                Ok(sent) => sent,
+                Err(skip) => {
+                    warnings.push(match skip {
+                        crate::proactive::Skip::Unknown => {
+                            format!("{id}: unknown request_id (not sent by this Nod); ignored")
+                        }
+                        crate::proactive::Skip::Ignored(m) => m,
+                    });
+                    ignored += 1;
+                    continue;
+                }
+            },
         };
         let warn = |m: String| crate::agent::IngestWarning {
             at: now,
@@ -628,6 +638,14 @@ pub fn apply_agent(
         let prev: Option<AgentResult> = store
             .agent_result(&id)?
             .and_then(|j| serde_json::from_str(&j).ok());
+        // A proactive proposal the user turned down never flashes back (v0.10.8).
+        if crate::proactive::dismissed(store, prev.as_ref())
+            && crate::proactive::is_proactive(store, &id)
+        {
+            warnings.push(format!("{id}: the user dismissed this proposal; ignored"));
+            ignored += 1;
+            continue;
+        }
         let was_new = prev.is_none();
         let before = prev.clone();
         let mut r = match ingest::merge_result(prev, u, now) {

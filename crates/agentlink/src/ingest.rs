@@ -1702,6 +1702,37 @@ fn code(e: &mut Errs, path: &str, c: Option<String>) -> Option<String> {
     Some(c)
 }
 
+/// v0.10.8: a proposing item (`do_it`, `fix`, `act`) without `proposal` whose top-level
+/// `actions` are proposal actions (`id`/`label`/`kind`, never a hint's `title`), as proactive
+/// sync pushes send them: read them as `proposal.actions`. Hints are left alone.
+fn lift_proposal_actions(raw: &mut Value) {
+    let Some(o) = raw.as_object_mut() else {
+        return;
+    };
+    let proposes = matches!(
+        o.get("kind").and_then(Value::as_str),
+        Some("do_it" | "fix" | "act")
+    );
+    if !proposes || o.contains_key("proposal") {
+        return;
+    }
+    let lift = o.get("actions").and_then(Value::as_array).is_some_and(|a| {
+        !a.is_empty()
+            && a.iter().all(|x| {
+                x.as_object().is_some_and(|x| {
+                    !x.contains_key("title") && (x.contains_key("id") || x.contains_key("label"))
+                })
+            })
+    });
+    if lift && let Some(actions) = o.remove("actions") {
+        let summary = o.get("summary").cloned().unwrap_or(Value::Null);
+        o.insert(
+            "proposal".into(),
+            serde_json::json!({ "summary": summary, "actions": actions }),
+        );
+    }
+}
+
 /// Validate a `nod ingest agent` payload. Whether each `request_id` is known is checked by
 /// the app (unknown ones are warned about and ignored).
 pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
@@ -1771,6 +1802,8 @@ pub fn parse_agent(v: &Value) -> Result<AgentBatch, IngestError> {
             continue;
         }
         let mut item_warnings = Vec::new();
+        let mut raw = raw;
+        lift_proposal_actions(&mut raw);
         let raw_actions: Vec<Value> = raw
             .pointer("/proposal/actions")
             .and_then(Value::as_array)
@@ -2704,6 +2737,26 @@ mod tests {
 
     fn errs(r: Result<impl std::fmt::Debug, IngestError>) -> Vec<String> {
         r.unwrap_err().errors
+    }
+
+    /// v0.10.8: a proactive do_it with top-level proposal actions reads them as its
+    /// proposal; hints (`title`) stay hints.
+    #[test]
+    fn top_level_proposal_actions_are_lifted() {
+        let b = parse_agent(&json!({"schema": "v1", "source": "agent", "items": [
+            {"request_id": "proactive-1", "kind": "do_it", "status": "needs_you",
+             "matter_id": "m-1", "summary": "Follow up.",
+             "actions": [{"id": "a1", "label": "Send follow-up", "kind": "mail.send"}]},
+            {"request_id": "r-2", "kind": "do_it", "status": "done",
+             "actions": [{"title": "Check the reply tomorrow"}]}]}))
+        .unwrap();
+        let p = &b.items[0];
+        assert_eq!(p.proposal_summary.as_deref(), Some("Follow up."));
+        let acts = p.proposal_actions.as_ref().unwrap();
+        assert_eq!(acts[0].label.as_deref(), Some("Send follow-up"));
+        assert!(p.actions.is_none());
+        assert!(b.items[1].proposal_actions.is_none());
+        assert_eq!(b.items[1].actions.as_ref().unwrap().len(), 1);
     }
 
     /// Payload errors, or (a bad action is not one) the warnings of the kept items.

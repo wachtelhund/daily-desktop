@@ -82,7 +82,7 @@ enum Entry<'a> {
 fn is_turn(f: &fix::Fix, matter_id: &str) -> bool {
     f.target.kind == Kind::Matter
         && f.target.id == matter_id
-        && matches!(f.label, "ACT" | "DO IT FOR ME")
+        && matches!(f.label, "ACT" | "DO IT FOR ME" | fix::READY)
 }
 
 fn entries<'a>(fixes: &'a Fixes, c: &'a Chat) -> Vec<Entry<'a>> {
@@ -509,9 +509,14 @@ pub fn view<'a>(app: &'a App, c: &'a Chat) -> Element<'a, Message> {
                         ("DO IT FOR ME", None) => "Do it for me".to_owned(),
                         (_, p) => p.unwrap_or_default().to_owned(),
                     };
-                    column![user(said, when.clone()), agent(name, when, answer(app, fi))]
-                        .spacing(space::LG)
-                        .into()
+                    // A proactive proposal: the agent spoke first (v0.10.8).
+                    if f.label == fix::READY {
+                        agent(name, when, answer(app, fi))
+                    } else {
+                        column![user(said, when.clone()), agent(name, when, answer(app, fi))]
+                            .spacing(space::LG)
+                            .into()
+                    }
                 }
             };
             // The request an Activity row opened the chat at: outlined.

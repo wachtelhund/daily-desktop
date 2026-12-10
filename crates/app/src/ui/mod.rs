@@ -33,6 +33,7 @@ mod first_run;
 mod fix;
 mod font_runs;
 mod fuzzy;
+mod guide;
 mod icons;
 mod keys;
 mod marker;
@@ -428,6 +429,8 @@ pub struct App {
     agent_status: Option<connect::Status>,
     /// "Copy connection link": the active link's state (never the code).
     pair: pair::Pair,
+    /// The first-time bot setup guide (v0.10.8, Quest).
+    guide: guide::Guide,
     /// Settings > Agent "Test connection" with the form closed: running / last answer.
     agent_ping: Option<Option<Result<connect::Ping, String>>>,
     /// Requests go to the real outbox (off in tests and snaps).
@@ -525,6 +528,8 @@ pub enum Message {
     Chat(chat::Msg),
     Connect(connect::Msg),
     Pair(pair::Msg),
+    /// The first-time bot setup guide (v0.10.8, Quest).
+    Guide(guide::Msg),
     /// "Act": open the prompt box for an item (tell the agent what to do).
     ActFor(FixSubject),
     /// A one-tap action (index) in the open matter chat (v0.10.2).
@@ -617,6 +622,7 @@ fn boot() -> (App, Task<Message>) {
     app.adopt_sync();
     app.agent_missing = !crate::agent::configured();
     app.agent_name = Some(crate::agent::agent_name());
+    app.load_guide();
     // No agent yet (a fresh install has none): ask for it, skippable.
     app.offer_onboarding();
     startup::mark("boot done");
@@ -692,6 +698,7 @@ impl App {
             agent_status: None,
             agent_ping: None,
             pair: pair::Pair::default(),
+            guide: guide::Guide::default(),
             agent_live: false,
             agent_out: Vec::new(),
             snooze: snooze::State::default(),
@@ -1895,6 +1902,102 @@ impl App {
         }
     }
 
+    /// No agent and no matters: someone who never connected a bot.
+    fn guide_fresh(&self) -> bool {
+        self.agent_missing && self.snap.matters.is_empty()
+    }
+
+    /// The first-time guide is the screen (v0.10.8, Quest only).
+    pub(crate) fn guide_shown(&self) -> bool {
+        self.guide
+            .visible(self.look == theme::Kind::Quest, self.guide_fresh())
+    }
+
+    /// The bot made contact: the guide flips to Connected! (persisted once).
+    fn guide_contact(&mut self) {
+        let shown = self.guide_shown();
+        if self.guide.contact(shown) {
+            crate::onboarding::save_async(crate::onboarding::Done::Connected);
+        }
+    }
+
+    fn guide_msg(&mut self, m: guide::Msg) -> Task<Message> {
+        let leaves = matches!(m, guide::Msg::Skip | guide::Msg::Land);
+        let (task, save) = self.guide.update(m);
+        if let Some(d) = save {
+            crate::onboarding::save_async(d);
+        }
+        // Skipped or connected: straight to the Quest Log, never the first-run screen.
+        if leaves && self.first_run.is_first_run() {
+            self.first_run.on_setup_changed(true);
+        }
+        if leaves {
+            self.page = Page::Ongoing;
+        }
+        task
+    }
+
+    /// Boot (v0.10.8): read how the guide ended; existing users (data, an agent, a finished
+    /// setup) are marked done so they never see it.
+    fn load_guide(&mut self) {
+        let saved = crate::onboarding::load();
+        let s = &self.snap;
+        let existing = !self.agent_missing
+            || s.setup_complete
+            || !s.matters.is_empty()
+            || !s.mail.is_empty()
+            || !s.events.is_empty()
+            || !s.declared.is_empty();
+        self.guide.done = crate::onboarding::migrate(saved, existing);
+        if saved.is_none() && self.guide.done.is_some() {
+            crate::onboarding::save_async(crate::onboarding::Done::Migrated);
+        }
+        // Quest, guide skipped or connected: the Quest Log, not the first-run screen.
+        if self.look == theme::Kind::Quest
+            && matches!(
+                self.guide.done,
+                Some(crate::onboarding::Done::Skipped | crate::onboarding::Done::Connected)
+            )
+            && self.first_run.is_first_run()
+        {
+            self.first_run.on_setup_changed(true);
+        }
+    }
+
+    /// A do_it result for a request with no card here (v0.10.8: a proactive
+    /// proposal the agent pushed on its own, or a run from before a restart)
+    /// gets one at once, so the matter's card flips to Review live and
+    /// Review opens Accept / Dismiss. Only for an open matter on the list.
+    fn adopt_ready(&mut self, r: &daily_core::AgentResult) {
+        if r.kind != daily_core::AgentKind::DoIt
+            || self.fixes.list.iter().any(|f| f.request_id == r.request_id)
+        {
+            return;
+        }
+        let Some(m) = r.matter_id.as_deref().and_then(|id| {
+            self.snap
+                .matters
+                .iter()
+                .find(|m| m.id == id && m.state != daily_core::matters::MatterState::Done)
+                .filter(|m| !self.is_snoozed(&m.id))
+        }) else {
+            return;
+        };
+        let target = fix::Target {
+            kind: fix::Kind::Matter,
+            id: m.id.clone(),
+        };
+        let title = m.title.clone();
+        self.fixes.adopt(
+            r.request_id.clone(),
+            target,
+            title,
+            fix::READY,
+            None,
+            Instant::now(),
+        );
+    }
+
     /// Hide Activity row `i` (local bookkeeping, no request), except that
     /// actions it still proposes are dismissed at the agent too.
     fn dismiss_row(&mut self, i: usize) {
@@ -2164,6 +2267,19 @@ impl App {
             return Task::none();
         };
         if let Offer::Working(rid) | Offer::Review(rid) = self.offer(&target.id, step.is_some()) {
+            // A reply or proposal from before this session (or made by the agent on its
+            // own, v0.10.8) gets its live card, so Accept / Dismiss are there.
+            if !self.fixes.list.iter().any(|f| f.request_id == rid) {
+                self.fixes.adopt(
+                    rid.clone(),
+                    target.clone(),
+                    title.clone(),
+                    fix::READY,
+                    None,
+                    Instant::now(),
+                );
+                self.apply_stored(&rid);
+            }
             self.open_chat_at(target.id, rid, &title);
             return Task::none();
         }
@@ -2372,7 +2488,14 @@ impl App {
     /// Open the onboarding sheet when no agent is connected and nothing else
     /// is in the way (first-run screen, another sheet).
     fn offer_onboarding(&mut self) {
-        if self.agent_missing && !self.first_run.is_first_run() && self.modal.is_none() {
+        // Quest: the first-time guide is (or was) the onboarding (v0.10.8).
+        let guided = self.look == theme::Kind::Quest
+            && (self.guide_shown()
+                || matches!(
+                    self.guide.done,
+                    Some(crate::onboarding::Done::Skipped | crate::onboarding::Done::Connected)
+                ));
+        if self.agent_missing && !self.first_run.is_first_run() && self.modal.is_none() && !guided {
             self.modal = Some(Modal::Connect);
         }
     }
@@ -2787,6 +2910,20 @@ impl App {
             Message::Options(m) => return self.on_options(m),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
+                // Data from the bot: the first-time guide is connected (before it lands).
+                if matches!(
+                    e,
+                    SyncEvent::MattersUpserted { .. }
+                        | SyncEvent::MailUpserted { .. }
+                        | SyncEvent::EventsUpserted { .. }
+                        | SyncEvent::ArcUpserted { .. }
+                        | SyncEvent::AgentResult(_)
+                        | SyncEvent::SourcesDeclared(_)
+                        | SyncEvent::EvidenceUpserted { .. }
+                        | SyncEvent::SetupChanged { complete: true }
+                ) {
+                    self.guide_contact();
+                }
                 if let SyncEvent::SetupChanged { complete } = e {
                     self.first_run.on_setup_changed(complete);
                     self.offer_onboarding();
@@ -2813,6 +2950,7 @@ impl App {
                         }
                         // Fix, Act, Do it …: the answer lands on its card by id.
                         _ => {
+                            self.adopt_ready(r);
                             self.fixes.apply(fix::Update::from(r));
                         }
                     }
@@ -2857,7 +2995,10 @@ impl App {
                 self.rebuild();
             }
             Message::Bus(Bus::Update(s)) => self.update = s,
-            Message::Bus(Bus::AgentContact) => self.first_run.on_agent_contact(),
+            Message::Bus(Bus::AgentContact) => {
+                self.guide_contact();
+                self.first_run.on_agent_contact();
+            }
             Message::Drawn => {
                 self.drawn = true;
                 startup::first_frame();
@@ -2998,6 +3139,7 @@ impl App {
                 }
             }
             Message::Pair(m) => return self.pair_msg(m),
+            Message::Guide(m) => return self.guide_msg(m),
             Message::Chat(chat::Msg::Memory(m)) => {
                 let focus = matches!(m, memory::Msg::Add(_) | memory::Msg::Edit(_));
                 if let Some(c) = &mut self.chat {
@@ -3428,15 +3570,20 @@ fn view_inner(app: &App) -> Element<'_, Message> {
     let v = view_layers(app);
     // The Undo toast floats over everything (v0.10.4); it takes no clicks
     // outside its own pill.
-    match undo::view(app).filter(|_| !app.first_run.is_first_run()) {
+    match undo::view(app).filter(|_| !app.first_run.is_first_run() && !app.guide_shown()) {
         Some(t) => stack![v, t].into(),
         None => v,
     }
 }
 
 fn view_layers(app: &App) -> Element<'_, Message> {
-    let first = app.first_run.is_first_run();
-    let body = if first {
+    let guided = app.guide_shown();
+    let first = app.first_run.is_first_run() || guided;
+    let body = if guided {
+        // Quest, never connected: the first-time guide (guide.rs) instead of an empty log.
+        let connected = app.guide.landing || !app.guide_fresh();
+        guide::view(&app.guide, connected)
+    } else if first {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
         first_run::view(&app.first_run, sources::declared(app), &app.clock)
     } else {
@@ -4932,6 +5079,241 @@ mod tests {
         push(&mut b, result(&rid, K::DoIt, R::Done, None));
         assert!(!matches!(b.fixes.list[0].state, fix::State::Pending));
         assert!(!b.matter_busy(&b.snap.matters[0].id.clone()));
+    }
+
+    /// v0.10.8: a proactive proposal (no Do it for me pressed, no request
+    /// sent) flips the idle card to Review live; still two buttons; Review
+    /// opens Accept/Dismiss without sending a do_it; Accept goes out once;
+    /// a dismissed one never flashes back; unknown matters are ignored.
+    #[test]
+    fn a_cold_proactive_proposal_is_ready_on_the_card() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        let mut a = home(2);
+        let id = a.snap.matters[0].id.clone();
+        assert_eq!(a.offer(&id, false), Offer::Send);
+        let idle = options::face(&a, 0).unwrap();
+        assert_eq!(idle.buttons.len(), 2);
+        assert_ne!(idle.buttons[0], names::REVIEW);
+        let u = snap_ui3::fix_update("proactive-7", false, 0);
+        let p = daily_core::Proposal {
+            summary: "Ask the supplier for the delivery date.".into(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        let mut r = result("proactive-7", K::DoIt, R::NeedsYou, Some(p));
+        r.matter_id = Some(id.clone());
+        r.summary = Some("Ask the supplier for the delivery date.".into());
+        push(&mut a, r.clone());
+        assert_eq!(a.offer(&id, false), Offer::Review("proactive-7".into()));
+        let face = options::face(&a, 0).unwrap();
+        assert_eq!(
+            face.buttons,
+            vec![names::REVIEW.to_owned(), options::OPTIONS.to_owned()]
+        );
+        assert_eq!(face.status, Some(options::Status::Proposal));
+        assert!(on_home(&a, names::REVIEW));
+        // The other card is untouched.
+        assert_eq!(a.offer(&a.snap.matters[1].id.clone(), false), Offer::Send);
+        // Review: the drawer at the proposal, no do_it sent.
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(do_its(&a), 0);
+        assert_eq!(a.chat_focus.as_deref(), Some("proactive-7"));
+        let fi = a
+            .fixes
+            .list
+            .iter()
+            .position(|f| f.request_id == "proactive-7")
+            .unwrap();
+        assert_eq!(a.fixes.list[fi].label, fix::READY);
+        assert!(a.fixes.has_proposed(fi));
+        // Accept twice: one approve, for the proactive request.
+        let _ = a.update(Message::Fix(fix::Msg::Approve(fi, 0)));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(fi, 0)));
+        let approves: Vec<_> = a
+            .agent_out
+            .iter()
+            .filter_map(|o| match o {
+                fix::Outgoing::Approve { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(approves, vec!["proactive-7".to_owned()]);
+
+        // Dismiss on another card's proactive offer: it stays dismissed when
+        // the same push arrives again.
+        let mut b = home(1);
+        let id = b.snap.matters[0].id.clone();
+        let mut r2 = r.clone();
+        r2.matter_id = Some(id.clone());
+        r2.request_id = "proactive-8".into();
+        push(&mut b, r2.clone());
+        assert_eq!(b.offer(&id, false), Offer::Review("proactive-8".into()));
+        let _ = b.update(Message::Fix(fix::Msg::Dismiss(0, None)));
+        assert_eq!(b.offer(&id, false), Offer::Send);
+        push(&mut b, r2);
+        assert_eq!(b.offer(&id, false), Offer::Send, "never flashes back");
+        assert_eq!(options::face(&b, 0).unwrap().buttons.len(), 2);
+
+        // A proposal for a matter not on the list: nothing, no crash.
+        let mut c = home(1);
+        let mut r3 = r;
+        r3.request_id = "proactive-9".into();
+        r3.matter_id = Some("m-nowhere".into());
+        push(&mut c, r3);
+        assert!(c.fixes.list.is_empty());
+        assert_eq!(c.offer(&c.snap.matters[0].id.clone(), false), Offer::Send);
+    }
+
+    /// v0.10.8: a brand-new Quest user with nothing connected.
+    fn fresh_quest() -> App {
+        let mut a = app();
+        a.snap = Snapshot::default();
+        a.first_run = first_run::State::new(false);
+        a.look = theme::Kind::Quest;
+        a.agent_missing = true;
+        a.rebuild();
+        a
+    }
+
+    fn shows(a: &App, label: &str) -> bool {
+        let mut sim = iced_test::Simulator::with_size(snap::settings(), snap::SIZE, view(a));
+        let found = sim.find(label).is_ok();
+        theme::set_kind(theme::Kind::Classic);
+        found
+    }
+
+    /// (a) A brand-new empty Quest: the guide, not an empty Quest Log nor
+    /// the first-run screen; Classic keeps its first-run screen.
+    #[test]
+    fn onboarding_shows_for_a_brand_new_quest_user() {
+        let a = fresh_quest();
+        assert!(a.guide_shown());
+        for l in [guide::TITLE, guide::COPY, guide::WAITING, guide::SKIP] {
+            assert!(shows(&a, l), "{l}");
+        }
+        assert!(!shows(&a, "Connect your local agent"));
+        assert!(!a.guide.visible(false, true));
+        let mut c = fresh_quest();
+        c.look = theme::Kind::Classic;
+        assert!(!c.guide_shown());
+        assert!(shows(&c, "Connect your local agent"));
+        // Step 1: the prompt lands on the clipboard; the guide stays.
+        let mut a = fresh_quest();
+        let _ = a.update(Message::Guide(guide::Msg::Prompt(Ok("prompt".into()))));
+        assert!(a.guide.copied && a.guide_shown());
+    }
+
+    /// (b) Existing users never see it: matters, a configured agent, or a
+    /// finished setup / data on upgrade (migrated and persisted).
+    #[test]
+    fn onboarding_never_shows_for_existing_users() {
+        let mut a = fresh_quest();
+        a.snap.matters = vec![snap_ui3::matter()];
+        assert!(!a.guide_shown());
+        let mut b = fresh_quest();
+        b.agent_missing = false;
+        assert!(!b.guide_shown());
+        let d = std::env::temp_dir().join(format!("nod-ui-onb-b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        crate::onboarding::set_path_for_tests(Some(d.join("onboarding.json")));
+        for f in [
+            |a: &mut App| a.snap.setup_complete = true,
+            |a: &mut App| a.snap.matters = vec![snap_ui3::matter()],
+            |a: &mut App| a.snap.mail = fixtures::snapshot().mail,
+            |a: &mut App| a.agent_missing = false,
+        ] {
+            let mut c = fresh_quest();
+            f(&mut c);
+            c.load_guide();
+            assert_eq!(c.guide.done, Some(crate::onboarding::Done::Migrated));
+            // Even if everything were later emptied, it stays gone.
+            c.snap = Snapshot::default();
+            c.agent_missing = true;
+            assert!(!c.guide_shown());
+        }
+        // Nothing at all: a new user, not migrated.
+        let mut n = fresh_quest();
+        n.load_guide();
+        assert_eq!(n.guide.done, None);
+        assert!(n.guide_shown());
+        crate::onboarding::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// (c) The first contact (a CLI call, or pushed matters) flips it to
+    /// Connected!, then "Open Quest Log" lands in the Quest Log for good.
+    #[test]
+    fn first_contact_connects_then_lands_in_the_quest_log() {
+        for contact in [
+            Message::Bus(Bus::AgentContact),
+            Message::Bus(Bus::Sync(SyncEvent::MattersUpserted {
+                items: vec![snap_ui3::matter()],
+                new: Vec::new(),
+            })),
+        ] {
+            let mut a = fresh_quest();
+            let _ = a.update(contact);
+            assert_eq!(a.guide.done, Some(crate::onboarding::Done::Connected));
+            assert!(a.guide_shown(), "Connected! stays up until the user lands");
+            assert!(shows(&a, guide::CONNECTED));
+            assert!(shows(&a, guide::LAND));
+            assert!(!shows(&a, guide::WAITING));
+            let _ = a.update(Message::Guide(guide::Msg::Land));
+            assert!(!a.guide_shown());
+            assert!(!a.first_run.is_first_run());
+            assert_eq!(a.page, Page::Ongoing);
+            // No onboarding sheet pops up instead.
+            a.offer_onboarding();
+            assert!(a.modal.is_none());
+        }
+    }
+
+    /// (d) Skip for now: straight to the Quest Log, and it never comes back
+    /// (also not after a restart).
+    #[test]
+    fn skip_persists() {
+        let mut a = fresh_quest();
+        let _ = a.update(Message::Guide(guide::Msg::Skip));
+        assert_eq!(a.guide.done, Some(crate::onboarding::Done::Skipped));
+        assert!(!a.guide_shown());
+        assert!(!a.first_run.is_first_run());
+        a.offer_onboarding();
+        assert!(a.modal.is_none());
+        // Restart: the saved flag keeps it away.
+        let d = std::env::temp_dir().join(format!("nod-ui-onb-d-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        crate::onboarding::set_path_for_tests(Some(d.join("onboarding.json")));
+        crate::onboarding::save(crate::onboarding::Done::Skipped).unwrap();
+        let mut b = fresh_quest();
+        b.load_guide();
+        assert!(!b.guide_shown());
+        assert!(!b.first_run.is_first_run(), "no first-run screen either");
+        crate::onboarding::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// (e) Settings > Bot setup guide re-opens it with the current status.
+    #[test]
+    fn settings_reopens_the_guide() {
+        let mut a = fresh_quest();
+        let _ = a.update(Message::Guide(guide::Msg::Skip));
+        a.page = Page::Settings;
+        assert!(shows(&a, guide::SETTINGS_ENTRY));
+        let _ = a.update(Message::Guide(guide::Msg::Reopen));
+        assert!(a.guide_shown());
+        assert!(shows(&a, guide::WAITING));
+        assert!(shows(&a, guide::CLOSE));
+        let _ = a.update(Message::Guide(guide::Msg::Close));
+        assert!(!a.guide_shown());
+        assert_eq!(a.page, Page::Settings);
+        // Connected meanwhile: the same steps, status Connected!
+        a.agent_missing = false;
+        let _ = a.update(Message::Guide(guide::Msg::Reopen));
+        assert!(shows(&a, guide::CONNECTED));
+        // Classic Settings has no such entry (pixel-identical).
+        let mut c = app();
+        c.page = Page::Settings;
+        assert!(!shows(&c, guide::SETTINGS_ENTRY));
     }
 
     /// v0.10.5 bug 1 (c): Accept on a proposed action clicked twice sends

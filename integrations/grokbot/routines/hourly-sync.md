@@ -118,6 +118,14 @@ issues and pull requests, project tools, chat):
 - **Proactive proposals:** where you can move a matter forward, add a `do_it` offer with a
   concrete `preview` ("Send the supplier a follow-up asking for the delivery date"). Nothing is
   sent until the user presses Do it for me and then approves your proposal.
+- **Ready proposals (Nod >= 0.10.8):** when you already know exactly what to do, push the
+  proposal itself after the matters, so the card shows `Review` and the user approves in one
+  click: `nod ingest agent <file> --json` with one item per matter, `kind:"do_it"`,
+  `status:"needs_you"`, the `matter_id`, a new `request_id` starting with `proactive-`, a short
+  `summary` and 1 to 3 `actions` (same shape as proposal actions; `proposal:{summary,actions}`
+  works too). Re-pushing the same `request_id` is safe. Once the user dismissed it, that
+  `request_id` is ignored: offer something new under a new id. Proposals for unknown, done or
+  snoozed matters are ignored. Approve requests then name your `proactive-…` id.
 - Use each matter's memory (decisions and facts, sent with every request, and shown with
   `nod memory show <matter_id> --json`) as ground truth.
 - `sources` are references to evidence you pushed: `{"source_id","id","label"?}`. Quest! shows

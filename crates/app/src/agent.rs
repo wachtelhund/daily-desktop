@@ -127,7 +127,7 @@ impl Request {
         }
     }
 
-    fn body(self, request_id: String) -> RequestBody {
+    pub(crate) fn into_body(self, request_id: String) -> RequestBody {
         let mut b = RequestBody::new(request_id, self.kind());
         match self {
             Self::Ask { prompt, item } => {
@@ -355,7 +355,7 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let id = webhook::new_request_id()?;
     let kind = req.kind();
     let title = title_for(store, &req);
-    let mut body = req.body(id.clone());
+    let mut body = req.into_body(id.clone());
     body.title = Some(title.clone());
     if let Some(a) = body.approve.as_mut() {
         fill_approve(store, a)?;
@@ -469,7 +469,7 @@ pub fn note_thread(r: &AgentResult) {
     }
 }
 
-fn push_body(
+pub(crate) fn push_body(
     store: &Store,
     id: &str,
     kind: AgentKind,
@@ -1565,7 +1565,7 @@ fn matter_and_step(store: &Store, m: &MatterRef) -> (Option<String>, Option<Stri
     (matter.map(|m| m.title), step)
 }
 
-fn stored_result(store: &Store, request_id: &str) -> Option<AgentResult> {
+pub(crate) fn stored_result(store: &Store, request_id: &str) -> Option<AgentResult> {
     store
         .agent_result(request_id)
         .ok()
@@ -2001,6 +2001,21 @@ fn add_ids(store: &Store, key: &str, ids: &[String], now: DateTime<Utc>) -> Resu
         m.insert(id.clone(), now.timestamp());
     }
     store.set_kv(key, &serde_json::to_string(&m)?)
+}
+
+/// Record `id` in the id set at kv `key` (v0.10.8: proactive proposals).
+pub(crate) fn add_id(store: &Store, key: &str, id: &str, now: DateTime<Utc>) -> Result<()> {
+    add_ids(store, key, &[id.to_owned()], now)
+}
+
+/// Whether `id` is in the id set at kv `key`.
+pub(crate) fn has_id(store: &Store, key: &str, id: &str) -> bool {
+    id_set(store, key).is_ok_and(|m| m.contains_key(id))
+}
+
+/// Whether the user hid request `id`'s Activity row.
+pub(crate) fn row_dismissed(store: &Store, id: &str) -> bool {
+    has_id(store, DISMISSED_KEY, id)
 }
 
 /// The agent finished a request that needed the user: its row becomes "Answered later".

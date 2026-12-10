@@ -191,6 +191,20 @@ fn agent(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .into(),
     };
+    // Quest (v0.10.8): the first-time guide, any time (Classic unchanged).
+    let body: Element<'_, Message> = if theme::quest() {
+        column![
+            body,
+            iced::widget::button(text(super::guide::SETTINGS_ENTRY).size(size::SMALL))
+                .padding([space::SM, space::MD])
+                .style(theme::button_ghost)
+                .on_press(Message::Guide(super::guide::Msg::Reopen)),
+        ]
+        .spacing(space::MD)
+        .into()
+    } else {
+        body
+    };
     card("AGENT", body)
 }
 
