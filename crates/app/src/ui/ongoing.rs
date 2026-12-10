@@ -1181,10 +1181,12 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
         super::quest_window::inner_window(banner, sheet, Some(quest_footer(app, mi, m, false)));
     container(
         // The window wears the matter's rarity aura (square, like its frame).
-        container(super::aura::around(
+        // Its bloom stays within the margin round the window.
+        container(super::aura::around_within(
             win,
             aura_item(app, m),
             0.0,
+            space::SM,
             app.clock.boot,
             app.clock.now,
         ))
