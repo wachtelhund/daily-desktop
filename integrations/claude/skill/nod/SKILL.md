@@ -176,7 +176,9 @@ sanitized `html`; write `summary` in Markdown: a sentence or two, then a short l
   `params` is opaque to Nod (<= 32 KB) and comes back unchanged on approve. `fields` (<= 5,
   `text|textarea`) are what the user may edit. `danger: true` for anything hard to undo.
 - On `approve`: execute from `approve.kind` + `approve.params` + `approve.inputs` (the edited
-  field values), nothing more. Report the action's status on the original request
+  field values), nothing more. If `approve.edited_fields` is present (Nod >= 0.10.4: the user
+  edited the draft before approving; a plain `approve.note` says the same), use those values
+  verbatim, never your original draft. Report the action's status on the original request
   (`approve.request_id`) as
   `{"request_id":"<original>","kind":"<original kind>","status":"done","proposal":{"actions":[{"id":"a1","status":"sent","link":"https://..."}]}}`
   plus a `done` item for the approve request itself. On failure: action `status:"failed"`

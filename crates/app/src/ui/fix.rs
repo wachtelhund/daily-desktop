@@ -299,23 +299,35 @@ impl Slot {
     }
 }
 
-/// Inline editor for one multi-line field of an action.
+/// The one field being edited inline (v0.10.4: any text field; Esc or
+/// "Done" leaves edit mode and keeps the text).
 #[derive(Debug)]
 pub struct Editing {
     pub slot: Slot,
-    /// The field's `name`.
-    pub field: String,
+    pub key: DraftKey,
+    /// The agent's draft the edit starts from.
+    pub base: String,
+    /// A multi-line field (the editor's `content`); a single-line field
+    /// edits [`Fixes::drafts`] directly.
+    pub multiline: bool,
     pub content: text_editor::Content,
 }
+
+pub use super::draft_edit::Key as DraftKey;
+
+/// The inline editor's widget id (focused when editing starts).
+pub const DRAFT_INPUT_ID: &str = "draft-edit";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     /// The confirm button (a danger action arms on the first click).
     Approve(usize, usize),
-    /// Open the editor for a multi-line field (field name, its current value).
-    Edit(Slot, String, String),
-    /// A single-line field's new value (field name, value).
-    Field(Slot, String, String),
+    /// Edit a field in place (the field, the agent's draft, multi-line).
+    Edit(Slot, DraftKey, String, bool),
+    /// A single-line field's new value (the field, the agent's draft, value).
+    Field(DraftKey, String, String),
+    /// Back to the agent's draft for this field.
+    Reset(DraftKey),
     /// Dismiss pressed: ask for an optional comment first.
     DismissAsk(Slot),
     DismissComment(String),
@@ -327,8 +339,8 @@ pub enum Msg {
     /// matter).
     ApproveMatter(u32, usize),
     EditAction(text_editor::Action),
+    /// Leave edit mode keeping the text ("Done", Esc).
     EditDone,
-    EditCancel,
     Dismiss(usize, Option<usize>),
     Retry(usize),
     /// A new Act instruction for card N's item (the card stays).
@@ -345,9 +357,9 @@ pub enum Msg {
 pub struct Fixes {
     pub list: Vec<Fix>,
     pub editing: Option<Editing>,
-    /// The user's field values per (fix, action, field name), sent as
-    /// Approve `inputs` (fields not edited send the agent's value).
-    edited: Vec<((Slot, String), String)>,
+    /// The user's inline edits per (owner, action, field), sent as Approve
+    /// `inputs` (fields not edited send the agent's value).
+    pub drafts: super::draft_edit::Drafts,
     /// A danger action whose confirm button was pressed once: the next
     /// press approves.
     pub armed: Option<Slot>,
@@ -621,10 +633,10 @@ impl Fixes {
     pub fn rerun(&mut self, fi: usize, now: Instant) -> Option<Outgoing> {
         let request_id = self.next_id();
         let f = self.list.get_mut(fi)?;
+        self.drafts.forget(&f.request_id);
         f.request_id = request_id.clone();
         f.since = now;
         f.state = State::Pending;
-        self.edited.retain(|((s, _), _)| !s.of_fix(fi));
         if self.editing.as_ref().is_some_and(|e| e.slot.of_fix(fi)) {
             self.editing = None;
         }
@@ -850,7 +862,9 @@ impl Fixes {
                     return None;
                 }
                 let view = super::action::view_of(a);
-                let inputs = self.confirm(Slot::Fix(fi, ai), &view, now)?;
+                let aid = a.action_id.clone();
+                let owner = self.list[fi].request_id.clone();
+                let inputs = self.confirm(Slot::Fix(fi, ai), &owner, &aid, &view, now)?;
                 let (rid, a) = self.action(fi, ai)?;
                 let key = (rid.to_owned(), a.action_id.clone());
                 let prev = a.status;
@@ -864,16 +878,28 @@ impl Fixes {
                 self.status_since.insert(key, (prev, now));
                 Some(out)
             }
-            Msg::Edit(slot, field, current) => {
+            Msg::Edit(slot, key, base, multiline) => {
+                // Opening another field keeps what was typed in the last one.
+                self.update(Msg::EditDone, now);
+                let current = self.drafts.shown(&key, &base).to_owned();
                 self.editing = Some(Editing {
                     slot,
-                    field,
+                    key,
+                    base,
+                    multiline,
                     content: text_editor::Content::with_text(&current),
                 });
                 None
             }
-            Msg::Field(slot, field, value) => {
-                self.set_value(slot, field, value);
+            Msg::Field(key, base, value) => {
+                self.drafts.set(key, &base, value);
+                None
+            }
+            Msg::Reset(key) => {
+                self.drafts.reset(&key);
+                if self.editing.as_ref().is_some_and(|e| e.key == key) {
+                    self.editing = None;
+                }
                 None
             }
             Msg::ApproveMatter(..) => None,
@@ -884,14 +910,12 @@ impl Fixes {
                 None
             }
             Msg::EditDone => {
-                if let Some(e) = self.editing.take() {
+                if let Some(e) = self.editing.take()
+                    && e.multiline
+                {
                     let t = e.content.text().trim_end().to_owned();
-                    self.set_value(e.slot, e.field, t);
+                    self.drafts.set(e.key, &e.base, t);
                 }
-                None
-            }
-            Msg::EditCancel => {
-                self.editing = None;
                 None
             }
             Msg::Dismiss(fi, Some(ai)) => self.dismiss_action(fi, ai, None),
@@ -952,9 +976,9 @@ impl Fixes {
             }
             Msg::Close(fi) => {
                 if fi < self.list.len() {
-                    self.list.remove(fi);
+                    let f = self.list.remove(fi);
                     self.editing = None;
-                    self.edited.clear();
+                    self.drafts.forget(&f.request_id);
                 }
                 None
             }
@@ -982,42 +1006,29 @@ impl Fixes {
             })
     }
 
-    /// The user's value for a field, if they changed it.
-    pub fn value(&self, slot: Slot, field: &str) -> Option<&str> {
-        self.edited
-            .iter()
-            .find(|((s, n), _)| *s == slot && n == field)
-            .map(|(_, t)| t.as_str())
-    }
-
-    fn set_value(&mut self, slot: Slot, field: String, t: String) {
-        self.edited
-            .retain(|((s, n), _)| !(*s == slot && *n == field));
-        self.edited.push(((slot, field), t));
-    }
-
     /// Final field values by name: the user's edit, else the agent's value.
     pub fn inputs(
         &self,
-        slot: Slot,
+        owner: &str,
+        action: &str,
         view: &super::action::View,
     ) -> std::collections::BTreeMap<String, String> {
-        view.fields
-            .iter()
-            .map(|f| {
-                let v = self.value(slot, &f.name).unwrap_or(&f.value);
-                (f.name.clone(), v.to_owned())
-            })
-            .collect()
+        self.drafts.inputs(owner, action, view)
     }
 
     /// Every required field has a value.
-    pub fn ready(&self, slot: Slot, view: &super::action::View) -> bool {
-        let open = self.editing.as_ref().filter(|e| e.slot == slot);
+    pub fn ready(&self, slot: Slot, owner: &str, action: &str, view: &super::action::View) -> bool {
+        let open = self
+            .editing
+            .as_ref()
+            .filter(|e| e.slot == slot && e.multiline);
         view.fields.iter().filter(|f| f.required).all(|f| {
-            let v = match open.filter(|e| e.field == f.name) {
+            let v = match open.filter(|e| e.key.field == f.name) {
                 Some(e) => e.content.text(),
-                None => self.value(slot, &f.name).unwrap_or(&f.value).to_owned(),
+                None => self
+                    .drafts
+                    .shown(&DraftKey::new(owner, action, &f.name), &f.value)
+                    .to_owned(),
             };
             !v.trim().is_empty()
         })
@@ -1029,10 +1040,12 @@ impl Fixes {
     fn confirm(
         &mut self,
         slot: Slot,
+        owner: &str,
+        action: &str,
         view: &super::action::View,
         now: Instant,
     ) -> Option<std::collections::BTreeMap<String, String>> {
-        if !self.ready(slot, view) {
+        if !self.ready(slot, owner, action, view) {
             return None;
         }
         if view.danger && self.armed != Some(slot) {
@@ -1044,8 +1057,7 @@ impl Fixes {
         if self.editing.as_ref().is_some_and(|e| e.slot == slot) {
             self.update(Msg::EditDone, now);
         }
-        self.editing = None;
-        Some(self.inputs(slot, view))
+        Some(self.inputs(owner, action, view))
     }
 
     /// A matter action's status: a local approve/dismiss shows until the
@@ -1074,7 +1086,7 @@ impl Fixes {
             return None;
         }
         let view = super::action::view_of(a);
-        let inputs = self.confirm(Slot::Matter(mi, ai), &view, now)?;
+        let inputs = self.confirm(Slot::Matter(mi, ai), matter_id, &a.action_id, &view, now)?;
         let key = (matter_id.to_owned(), a.action_id.clone());
         self.status_since.insert(key.clone(), (st, now));
         self.matter_status.insert(key, ActionStatus::Approved);
@@ -1361,68 +1373,12 @@ pub(super) fn action_card<'a>(
         );
     }
 
-    // Editable fields while it is still a proposal.
+    // Editable fields while it is still a proposal: a quiet preview with
+    // "Edit" (v0.10.4), the field itself only while editing.
     let open = st == ActionStatus::Proposed && !replied;
     if open {
-        for f in &view.fields {
-            let value = fixes
-                .value(slot, &f.name)
-                .map_or_else(|| f.value.clone(), str::to_owned);
-            let label = text(if f.required {
-                format!("{} *", f.label)
-            } else {
-                f.label.clone()
-            })
-            .size(size::SMALL)
-            .font(theme::SANS_SEMIBOLD)
-            .color(color::TEXT_FAINT);
-            let editing = fixes
-                .editing
-                .as_ref()
-                .filter(|e| e.slot == slot && e.field == f.name);
-            let body: Element<'a, Message> = if !f.multiline {
-                let name = f.name.clone();
-                iced::widget::text_input("", &value)
-                    .font(crate::theme::SANS.get())
-                    .on_input(move |v| Message::Fix(Msg::Field(slot, name.clone(), v)))
-                    .size(size::SMALL)
-                    .padding([space::XS, space::SM])
-                    .style(super::memory::field)
-                    .into()
-            } else if let Some(e) = editing {
-                column![
-                    text_editor(&e.content)
-                        .font(crate::theme::SANS.get())
-                        .on_action(|x| Message::Fix(Msg::EditAction(x)))
-                        .size(size::SMALL)
-                        .height(Length::Fixed(140.0))
-                        .padding(space::MD)
-                        .style(theme::editor),
-                    row![
-                        Space::new().width(Length::Fill),
-                        super::widgets::ghost("Cancel", Some(Message::Fix(Msg::EditCancel))),
-                        super::widgets::ghost("Done", Some(Message::Fix(Msg::EditDone))),
-                    ]
-                    .spacing(space::SM),
-                ]
-                .spacing(space::SM)
-                .into()
-            } else {
-                row![
-                    text(value.clone())
-                        .size(size::SMALL)
-                        .width(Length::Fill)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                    super::widgets::ghost(
-                        "Edit",
-                        Some(Message::Fix(Msg::Edit(slot, f.name.clone(), value.clone())))
-                    ),
-                ]
-                .spacing(space::SM)
-                .align_y(Alignment::Start)
-                .into()
-            };
-            col = col.push(column![label, body].spacing(space::XS));
+        for f in super::draft_edit::editable(&view) {
+            col = col.push(draft_field(fixes, slot, owner, &a.action_id, f));
         }
     }
 
@@ -1459,7 +1415,7 @@ pub(super) fn action_card<'a>(
         .into(),
         ActionStatus::Proposed => {
             let armed = fixes.armed == Some(slot);
-            let ready = fixes.ready(slot, &view);
+            let ready = fixes.ready(slot, owner, &a.action_id, &view);
             let confirm = iced::widget::button(
                 text(if armed {
                     "Confirm".to_owned()
@@ -1572,6 +1528,88 @@ pub(super) fn action_card<'a>(
             theme::action_card
         })
         .into()
+}
+
+/// One editable field of a proposed action (v0.10.4): the draft as a quiet
+/// preview with "Edit" (or a click on the text); while editing, the field in
+/// place with "Done"; "Reset" and a small "edited" hint only once changed.
+fn draft_field<'a>(
+    fixes: &'a Fixes,
+    slot: Slot,
+    owner: &str,
+    action: &str,
+    f: &super::action::Field,
+) -> Element<'a, Message> {
+    let key = DraftKey::new(owner, action, &f.name);
+    let value = fixes.drafts.shown(&key, &f.value).to_owned();
+    let modified = fixes.drafts.modified(&key, &f.value);
+    let editing = fixes
+        .editing
+        .as_ref()
+        .filter(|e| e.slot == slot && e.key == key);
+    let edit = Message::Fix(Msg::Edit(slot, key.clone(), f.value.clone(), f.multiline));
+    let mut head = row![
+        text(if f.required {
+            format!("{} *", f.label)
+        } else {
+            f.label.clone()
+        })
+        .size(size::SMALL)
+        .font(theme::SANS_SEMIBOLD)
+        .color(color::TEXT_FAINT),
+    ]
+    .spacing(space::SM)
+    .align_y(Alignment::Center);
+    if modified {
+        head = head.push(text("edited").size(size::SMALL).color(color::TEXT_FAINT));
+    }
+    head = head.push(Space::new().width(Length::Fill));
+    if modified {
+        head = head.push(super::widgets::link(
+            "Reset",
+            Message::Fix(Msg::Reset(key.clone())),
+        ));
+    }
+    // An empty field has no preview: it is the input straight away.
+    let inline = !f.multiline && value.is_empty();
+    let body: Element<'a, Message> = if let Some(e) = editing.filter(|e| e.multiline) {
+        head = head.push(super::widgets::link("Done", Message::Fix(Msg::EditDone)));
+        text_editor(&e.content)
+            .id(DRAFT_INPUT_ID)
+            .font(crate::theme::SANS.get())
+            .on_action(|x| Message::Fix(Msg::EditAction(x)))
+            .size(size::SMALL)
+            .height(Length::Fixed(140.0))
+            .padding(space::MD)
+            .style(theme::editor)
+            .into()
+    } else if editing.is_some() || inline {
+        if editing.is_some() {
+            head = head.push(super::widgets::link("Done", Message::Fix(Msg::EditDone)));
+        }
+        let base = f.value.clone();
+        iced::widget::text_input("", &value)
+            .id(DRAFT_INPUT_ID)
+            .font(crate::theme::SANS.get())
+            .on_input(move |v| Message::Fix(Msg::Field(key.clone(), base.clone(), v)))
+            .on_submit(Message::Fix(Msg::EditDone))
+            .size(size::SMALL)
+            .padding([space::XS, space::SM])
+            .style(super::memory::field)
+            .into()
+    } else {
+        head = head.push(super::widgets::link("Edit", edit.clone()));
+        iced::widget::mouse_area(
+            text(value)
+                .size(size::SMALL)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        )
+        .on_press(edit)
+        .interaction(iced::mouse::Interaction::Text)
+        .into()
+    };
+    column![head, body].spacing(space::XS).into()
 }
 
 /// The confirm button of a `danger` action: solid warning tone, no glow;
@@ -2020,8 +2058,16 @@ mod tests {
         let rid = proposal(&mut fx);
         let now = Instant::now();
         assert!(
-            fx.update(Msg::Edit(Slot::Fix(0, 0), "body".into(), "Hi".into()), now)
-                .is_none()
+            fx.update(
+                Msg::Edit(
+                    Slot::Fix(0, 0),
+                    DraftKey::new(&rid, "a1", "body"),
+                    "Hi".into(),
+                    true
+                ),
+                now
+            )
+            .is_none()
         );
         fx.update(
             Msg::EditAction(text_editor::Action::Edit(text_editor::Edit::Insert('!'))),
@@ -2228,7 +2274,11 @@ mod tests {
         assert_eq!(fx.armed, None);
         let slot = Slot::Fix(0, 0);
         fx.update(
-            Msg::Field(slot, "brief".into(), "Fix the flaky test".into()),
+            Msg::Field(
+                DraftKey::new(&request_id, "a1", "brief"),
+                String::new(),
+                "Fix the flaky test".into(),
+            ),
             now,
         );
         // Danger: the first press arms, the second approves with the inputs.

@@ -537,6 +537,10 @@ Approve request (webhook, same bridge/signature):
 
 - `params` exactly as the agent sent it; `inputs` = final field values by `name` (`{{}}` when no fields); `matter_id` null
   when the action is not tied to a matter. Execute from `kind` + `params` + `inputs`; Nod does nothing itself.
+- Edited drafts (Nod >= 0.10.4): the user can edit a field's text before approving. If they did, the approve also
+  carries `edited_fields` (only the edited fields by `name`, with the user's text; the same values are in `inputs`)
+  and a plain `note` saying so. If edited fields are present, use them verbatim: never your original draft.
+  Unedited approves have neither key.
 - Dismiss: `{{"kind":"dismiss","dismiss":{{"action_id":"a1","request_id":...,"matter_id":...}}}}`.
 - Answer as before: result for the approve request_id and per-action status on the original (approved -> running ->
   sent/done/failed with `link`). Nod ticks the matter step on done/sent as before.
@@ -981,6 +985,7 @@ mod tests {
             "### Matter memory (Nod >= 0.5.2)",
             "### Agent-defined actions (Nod >= 0.5.3)",
             "\"inputs\":{\"body\"",
+            "If edited fields are present, use them verbatim",
             "Do not mix legacy and new keys in one action.",
             "\"memory_remove\":[\"d-...\",\"f-...\"]",
             "nod ingest memory --json",
