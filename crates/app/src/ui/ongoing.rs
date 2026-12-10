@@ -881,13 +881,19 @@ fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message
         .iter()
         .map(|&mi| aura_item(app, &app.snap.matters[mi as usize]))
         .collect();
+    // Quest: the cards sit further apart, so their glow breathes freely.
+    let gap = if theme::quest() {
+        theme::quest_style::aura::GAP
+    } else {
+        space::LG
+    };
     let cards = iced::widget::responsive(move |area| {
         let two = area.width >= TWO_COLUMNS;
         // Grid position of index `i` (two columns fill row by row).
         let at = |i: usize| -> iced::Vector {
             if two {
                 iced::Vector::new(
-                    (i % 2) as f32 * (area.width + space::LG) / 2.0,
+                    (i % 2) as f32 * (area.width + gap) / 2.0,
                     (i / 2) as f32 * motion::dist::CARD_ROW,
                 )
             } else {
@@ -942,8 +948,8 @@ fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message
         };
         if two {
             // Two columns, filled row by row so priority reads left to right.
-            let mut left = Column::new().spacing(space::LG).width(Length::Fill);
-            let mut right = Column::new().spacing(space::LG).width(Length::Fill);
+            let mut left = Column::new().spacing(gap).width(Length::Fill);
+            let mut right = Column::new().spacing(gap).width(Length::Fill);
             for (i, c) in cards.into_iter().enumerate() {
                 if i % 2 == 0 {
                     left = left.push(c);
@@ -951,9 +957,9 @@ fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message
                     right = right.push(c);
                 }
             }
-            row![left, right].spacing(space::LG).into()
+            row![left, right].spacing(gap).into()
         } else {
-            Column::with_children(cards).spacing(space::LG).into()
+            Column::with_children(cards).spacing(gap).into()
         }
     })
     .height(Length::Shrink);
@@ -964,6 +970,7 @@ fn cards_view(app: &App, list: Vec<u32>, quiet: Vec<u32>) -> Element<'_, Message
         app.clock.boot,
         app.clock.now,
         moving,
+        app.clock.visible,
     );
     // The pointer over the cards holds their order (v0.8.1).
     let cards = iced::widget::mouse_area(cards)
@@ -1117,11 +1124,16 @@ fn titled<'a>(
 /// A matter's aura: its rarity, pulsing while it works (0.8.1 working state).
 pub(super) fn aura_item(app: &App, m: &daily_core::matters::Matter) -> super::aura::Item {
     let phase = app.matter_run(&m.id).map(|r| r.phase);
+    // Quest: a card whose golden marker calls for the user needs you too
+    // (Common's ember glows for it; Classic ignores it).
+    let needs_you = phase == Some(super::RunPhase::NeedsYou)
+        || (theme::quest()
+            && super::marker::of(app, m).is_some_and(|k| k.tone == super::marker::Tone::Ready));
     super::aura::Item {
         id: m.id.clone(),
         rarity: m.rarity,
         working: phase == Some(super::RunPhase::Working),
-        needs_you: phase == Some(super::RunPhase::NeedsYou),
+        needs_you,
     }
 }
 
@@ -1162,6 +1174,7 @@ fn detail(app: &App, mi: u32) -> Element<'_, Message> {
             space::SM,
             app.clock.boot,
             app.clock.now,
+            app.clock.visible,
         ))
         .max_width(layout::CONTENT_MAX)
         .height(Length::Fill),
@@ -1222,6 +1235,7 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
             super::aura::CORNER,
             app.clock.boot,
             app.clock.now,
+            app.clock.visible,
         )
     };
     let mut col = column![top].spacing(if quest { space::XL } else { space::LG });

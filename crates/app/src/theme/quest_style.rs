@@ -504,17 +504,39 @@ mod tests {
 /// colour catches the outer edge of the bezel: an enchanted frame. Common
 /// has no bloom at all, only an ultra-subtle warm ivory glint. Legendary is
 /// the strongest, Rare the subtlest. `ui/aura.rs` draws it.
+///
+/// v0.10.7: the renderer feathers a light as `1 - smoothstep(-blur, blur, d)`,
+/// so a layer shows at half its alpha on the frame and is nearly gone by
+/// half its blur: the old 13 px reach read as a 4 px rim. The bloom now
+/// reaches much further, is far brighter, breathes deeply and swells, and
+/// the Quest Log's cards sit further apart so it breathes freely.
 pub mod aura {
     use daily_core::matters::Rarity;
     use iced::Color;
 
     /// How far the bloom reaches outside the frame (px): its tail fades to
-    /// nothing before the neighbour 16 px away (blooms may only meet, near
-    /// zero, in the middle of the gap; they never touch another frame).
-    pub const REACH: f32 = 13.0;
+    /// nearly nothing in the middle of the [`GAP`] between two cards (blooms
+    /// may only meet there, near zero; the cards hide whatever lies under
+    /// them, as the aura is drawn behind all of them).
+    pub const REACH: f32 = 22.0;
+    /// The Quest Log's gap between cards (px; Classic keeps 16): room for
+    /// the bloom to breathe.
+    pub const GAP: f32 = 28.0;
     /// The bloom layers' blur (px), widest first: each layer is the frame's
-    /// shape feathered over this distance; stacked they fall off smoothly.
-    pub const BLOOM_BLUR: [f32; 3] = [REACH, 7.0, 3.0];
+    /// shape feathered over this distance; stacked they fall off smoothly
+    /// (a wide soft halo, a mid glow and a hot rim on the frame). The widest
+    /// one is spread out from the frame first (`Layers::wide`, at most
+    /// [`WIDE_MAX`]): the renderer's feather is only half lit at its shape's
+    /// edge, so without the spread the light would die right at the frame.
+    pub const BLOOM_BLUR: [f32; BLOOM_LAYERS] = [REACH - WIDE_MAX, 11.0, 8.0, 3.5];
+    /// Bloom layers: two wide ones (spread out from the frame, the second
+    /// half as far), the mid glow and the hot rim.
+    pub const BLOOM_LAYERS: usize = 4;
+    /// The widest spread of the widest layer (px).
+    pub const WIDE_MAX: f32 = 6.0;
+    /// How far the widest layer draws in at the bottom of a breath (px; at
+    /// most its spread): the glow swells and ebbs, it does not only dim.
+    pub const SWELL: f32 = 4.0;
     /// Corner of the bloom's shape (px): the frame is square, the blur
     /// rounds the light smoothly through the corner.
     pub const CORNER: f32 = 2.0;
@@ -526,51 +548,61 @@ pub mod aura {
     /// Common's glint: warm ivory, not the cool white of its badge.
     pub const IVORY: Color = Color::from_rgb8(0xf6, 0xe9, 0xc6);
 
-    // The living glow (v0.10.6, `ui::aura_life`): the bloom breathes and a
-    // few soft lobes swell and drift along the frame. Calm: small depths,
-    // long periods with irrational ratios (never a visible loop).
+    // The living glow (v0.10.6; v0.10.7 clearly alive): the bloom breathes
+    // deeply and swells, and a few soft lobes swell and drift along the
+    // frame. Periods of a few seconds with irrational ratios: never a
+    // visible loop.
 
-    /// Peak strength of the living glow: Rare, Epic, Legendary (Common: none).
-    /// Each is above the next lower one's peak even at the bottom of its
-    /// breath (`1 - BREATH_DEPTH`), so rarer is brighter at every moment.
-    pub const STRENGTH: [f32; 3] = [0.52, 0.72, 1.0];
-    /// How deep the bloom breathes (fraction of its strength).
-    pub const BREATH_DEPTH: f32 = 0.22;
-    /// The breath's three periods (s): 7·φ, 3·π·√2 and 5·√5.
-    pub const BREATH_PERIODS: [f32; 3] = [11.326_238, 13.328_649, 11.180_34];
+    /// How deep the bloom breathes: at the bottom of a breath it is this
+    /// fraction dimmer than at its peak.
+    pub const BREATH_DEPTH: f32 = 0.58;
+    /// How hard the breath is pushed toward its ends (1 = a plain sum of
+    /// sines, which mostly idles near the middle): it fills and empties.
+    pub const BREATH_CONTRAST: f32 = 1.7;
+    /// The breath's three periods (s): 3·φ, 2·π and 5·√3.
+    pub const BREATH_PERIODS: [f32; 3] = [4.854_102, std::f32::consts::TAU, 8.660_254];
     /// A matter that needs you breathes this much deeper, and this much brighter.
-    pub const NEEDS_YOU_DEPTH: f32 = 1.5;
-    pub const NEEDS_YOU_GAIN: f32 = 1.12;
-    /// A lobe's own fade periods (s): 4·√3, 3·e and 2·π (each lobe a bit slower).
-    pub const LOBE_PERIODS: [f32; 3] = [6.928_203, 8.154_845, std::f32::consts::TAU];
-    /// How much slower each further lobe's rhythm is (irrational: √2 - 1).
-    pub const LOBE_STRETCH: f32 = 0.414_213_57;
-    /// A lobe's drift round its home spot (s): 9·√5 and 11·φ ...
-    pub const DRIFT_PERIODS: [f32; 2] = [20.124_612, 17.798_374];
+    pub const NEEDS_YOU_DEPTH: f32 = 1.2;
+    pub const NEEDS_YOU_GAIN: f32 = 1.15;
+    /// A lobe's own fade periods (s): √13, π·√2 and 4·√2 (each lobe a bit slower).
+    pub const LOBE_PERIODS: [f32; 3] = [3.605_551, 4.442_883, 5.656_854];
+    /// How much slower each further lobe's rhythm is (irrational: √5 - 2).
+    pub const LOBE_STRETCH: f32 = 0.236_068;
+    /// A lobe's drift round its home spot (s): 7·√2 and 5·√5 ...
+    pub const DRIFT_PERIODS: [f32; 2] = [9.899_495, 11.180_34];
     /// ... and how far it may wander (fraction of the perimeter).
-    pub const DRIFT: f32 = 0.035;
+    pub const DRIFT: f32 = 0.06;
     /// A lobe's blur (px) and how far its shape sits out from the frame:
     /// together they stay within [`REACH`].
-    pub const LOBE_BLUR: f32 = 9.0;
-    pub const LOBE_OUT: f32 = 2.5;
+    pub const LOBE_BLUR: f32 = 16.0;
+    pub const LOBE_OUT: f32 = 4.0;
     /// How deep under the frame a lobe's shape starts (px; hidden by the card).
     pub const LOBE_IN: f32 = 6.0;
     /// A lobe's length along the edge: this fraction of the card's half
     /// perimeter, within [`LOBE_LEN_MIN`, `LOBE_LEN_MAX`] px.
-    pub const LOBE_LEN: f32 = 0.2;
-    pub const LOBE_LEN_MIN: f32 = 48.0;
-    pub const LOBE_LEN_MAX: f32 = 180.0;
+    pub const LOBE_LEN: f32 = 0.28;
+    pub const LOBE_LEN_MIN: f32 = 64.0;
+    pub const LOBE_LEN_MAX: f32 = 260.0;
+    /// How lit a lobe is at rest (it swells to 1 now and then).
+    pub const LOBE_REST: f32 = 0.12;
     /// Redraws per second for the living glow alone (a working card still
-    /// draws every frame): it changes so slowly that more buys nothing.
+    /// draws every frame): smooth for a glow, cheap.
     pub const LIFE_FPS: f32 = 30.0;
+
+    /// Common's ember (it needs you or works): a faint warm glow, no neon.
+    pub const EMBER: Color = Color::from_rgb8(0xe8, 0x6a, 0x1c);
+    pub const EMBER_HEART: Color = Color::from_rgb8(0xff, 0xa0, 0x3c);
+    /// The ember's bloom alphas (per [`BLOOM_BLUR`] layer) and lobe alpha.
+    pub const EMBER_BLOOM: [f32; BLOOM_LAYERS] = [0.36, 0.0, 0.30, 0.22];
+    pub const EMBER_LOBE: f32 = 0.30;
 
     /// The peak alpha of a rarity's lobes (Common: no lobes).
     pub fn lobe_alpha(r: Rarity) -> f32 {
         match r {
             Rarity::Common => 0.0,
-            Rarity::Rare => 0.40,
-            Rarity::Epic => 0.48,
-            Rarity::Legendary => 0.60,
+            Rarity::Rare => 0.80,
+            Rarity::Epic => 0.88,
+            Rarity::Legendary => 0.95,
         }
     }
 
@@ -582,9 +614,10 @@ pub mod aura {
             Rarity::Common => return c,
             Rarity::Rare => Color::from_rgb8(0x4f, 0xa8, 0xff),
             Rarity::Epic => Color::from_rgb8(0xc4, 0x84, 0xff),
-            Rarity::Legendary => Color::from_rgb8(0xff, 0xc2, 0x4a),
+            Rarity::Legendary => Color::from_rgb8(0xff, 0xd8, 0x4a),
         };
-        let m = 0.45;
+        // Legendary's swells run hottest: molten gold.
+        let m = if r == Rarity::Legendary { 0.7 } else { 0.45 };
         Color::from_rgb(
             c.r + (heart.r - c.r) * m,
             c.g + (heart.g - c.g) * m,
@@ -597,7 +630,9 @@ pub mod aura {
     /// alpha.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Layers {
-        pub bloom: [f32; 3],
+        pub bloom: [f32; BLOOM_LAYERS],
+        /// How far the widest layer is spread out from the frame (px).
+        pub wide: f32,
         pub spread: f32,
         pub glint: f32,
     }
@@ -608,14 +643,19 @@ pub mod aura {
         // so a thin blue haze mixes to grey. Its light gathers in a slightly
         // spread band close to the frame instead, where it reads as blue;
         // its wide bloom stays the softest of the three.
-        let (bloom, spread, glint) = match r {
-            Rarity::Common => ([0.0, 0.0, 0.0], 0.0, 0.18),
-            Rarity::Rare => ([0.50, 0.66, 0.74], SPREAD, 0.46),
-            Rarity::Epic => ([0.65, 0.72, 0.78], 0.0, 0.48),
-            Rarity::Legendary => ([0.75, 0.80, 0.85], 0.0, 0.56),
+        // v0.10.7: the wide layer carries the glow (spread out, brightest);
+        // Legendary spreads furthest: its amber is close to the parchment
+        // in lightness, so it needs the most light to read as molten gold.
+        let (bloom, wide, spread, glint) = match r {
+            // (Common's ember, when it shows, uses `EMBER_BLOOM`.)
+            Rarity::Common => ([0.0; BLOOM_LAYERS], 2.5, 0.0, 0.18),
+            Rarity::Rare => ([0.74, 0.30, 0.60, 0.48], 4.5, SPREAD, 0.46),
+            Rarity::Epic => ([0.80, 0.36, 0.62, 0.50], 4.0, 0.0, 0.48),
+            Rarity::Legendary => ([0.92, 0.88, 0.84, 0.76], WIDE_MAX, 0.0, 0.56),
         };
         Layers {
             bloom,
+            wide,
             spread,
             glint,
         }
@@ -642,23 +682,25 @@ pub mod aura {
         #[test]
         fn layers_per_rarity() {
             let c = layers(Rarity::Common);
-            assert_eq!(c.bloom, [0.0; 3]);
+            assert_eq!(c.bloom, [0.0; BLOOM_LAYERS]);
             assert!(c.glint > 0.0 && c.glint <= 0.25, "ultra subtle");
             assert_eq!(glint_color(Rarity::Common, Color::WHITE), IVORY);
             assert_eq!(glint_color(Rarity::Epic, Color::BLACK), Color::BLACK);
             for w in R.windows(2) {
                 let (a, b) = (layers(w[0]), layers(w[1]));
                 assert!(a.glint < b.glint, "{:?}", w[1]);
-                for i in 0..3 {
+                for i in 0..BLOOM_LAYERS {
                     assert!(a.bloom[i] < b.bloom[i], "{:?} layer {i}", w[1]);
                 }
             }
             for r in R {
                 let l = layers(r);
-                // Soft: never a solid line, and the tight layers are the
-                // brighter ones (light gathers at the frame).
-                assert!(l.glint < 0.6 && l.bloom.iter().all(|a| *a < 0.9));
-                assert!(l.bloom[0] <= l.bloom[1] && l.bloom[1] <= l.bloom[2]);
+                // Soft: never a solid line, and the wide layer carries the
+                // glow (v0.10.7), spread no further than allowed and always
+                // at least as far as it swells back in.
+                assert!(l.glint < 0.6 && l.bloom.iter().all(|a| *a < 0.95));
+                assert!(l.bloom.iter().all(|a| *a <= l.bloom[0]) && l.bloom[2] >= l.bloom[3]);
+                assert!(l.wide >= SWELL / 2.0 && l.wide <= WIDE_MAX, "{r:?}");
             }
         }
 
@@ -666,23 +708,22 @@ pub mod aura {
         /// clear of the neighbouring card.
         #[test]
         fn radii_stay_clear_of_the_neighbour() {
-            assert_eq!(BLOOM_BLUR[0], REACH);
+            assert_eq!(BLOOM_BLUR[0] + WIDE_MAX, REACH);
             // Only Rare spreads its tight layers, and they stay within reach.
-            const { assert!(SPREAD + BLOOM_BLUR[1] <= REACH) };
+            const { assert!(SPREAD + BLOOM_BLUR[2] <= REACH) };
+            const { assert!(WIDE_MAX / 2.0 + BLOOM_BLUR[1] <= REACH) };
             for r in R {
                 let want = if r == Rarity::Rare { SPREAD } else { 0.0 };
                 assert_eq!(layers(r).spread, want, "{r:?}");
             }
             assert!(BLOOM_BLUR.windows(2).all(|w| w[0] > w[1] && w[1] > 0.0));
-            const {
-                assert!(
-                    REACH + 3.0 <= crate::theme::space::LG,
-                    "clear of the neighbour"
-                )
-            };
+            // The rarer, the further it spreads.
+            assert!(layers(Rarity::Legendary).wide >= layers(Rarity::Rare).wide);
+            const { assert!(REACH + 3.0 <= GAP, "clear of the neighbour") };
+            const { assert!(SWELL < BLOOM_BLUR[0] / 2.0, "swells, never vanishes") };
             // Halfway across the gap the widest layer is nearly gone
             // (feather: 1 - smoothstep(-REACH, REACH, d), the renderer's).
-            let x: f32 = (crate::theme::space::LG / 2.0 + REACH) / (2.0 * REACH);
+            let x: f32 = (GAP / 2.0 + REACH) / (2.0 * REACH);
             let left = 1.0 - x * x * (3.0 - 2.0 * x);
             assert!(left < 0.1, "{left}");
             const { assert!(GLINT_INSET + GLINT_W <= 3.0, "on the bezel's outer edge") };

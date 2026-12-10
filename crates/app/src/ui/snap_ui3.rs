@@ -415,7 +415,7 @@ pub fn matter() -> daily_core::matters::Matter {
 
 /// The first four Ongoing cards (in shown order) get one rarity each:
 /// common, rare, epic, legendary.
-fn rarity_four(a: &mut App) {
+pub(super) fn rarity_four(a: &mut App) {
     use daily_core::matters::Rarity as R;
     a.rebuild();
     let shown = super::ongoing::split(a).0;
@@ -1144,7 +1144,7 @@ pub fn animations() -> Vec<super::snap::Anim> {
         ),
         (
             "aura-quest",
-            "v0.10.6: the living Quest glow (rare, epic, legendary, idle): the bloom breathes and soft lobes swell and drift along each frame, every card on its own phase; time runs 10x here (900 ms = 9 s)",
+            "v0.10.6 (v0.10.7 deeper, wider, quicker): the living Quest glow (rare, epic, legendary, idle; common cards that need you a faint ember): the bloom breathes and swells and soft lobes swell and drift along each frame, every card on its own phase; time runs 10x here (900 ms = 9 s)",
             |t| {
                 at(demo_app(demo::snapshot()), t, |a, t0| {
                     a.look = crate::theme::Kind::Quest;

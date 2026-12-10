@@ -2,22 +2,26 @@
 //! breathe and wander instead of standing still. Pure math, no drawing:
 //! `aura.rs` turns it into light.
 //!
-//! Two things move, both slowly and gently:
-//! - the whole bloom breathes in intensity: a sum of three sines whose
-//!   periods have irrational ratios, so the breath never repeats;
+//! Two things move, organically and (v0.10.7) unmistakably:
+//! - the whole bloom breathes in intensity, deeply, over a few seconds: a
+//!   sum of three sines whose periods have irrational ratios, pushed toward
+//!   its ends so it fills and empties, and never repeats;
 //! - a few soft lobes (swellings of light on the frame's edge) each fade in
 //!   and out on their own incommensurate rhythm and drift a little along the
 //!   edge around a home spot. They never orbit and never sweep round.
 //!
 //! Every card gets its own phase from its matter id, so cards do not breathe
 //! in step. Under Reduce motion everything is constant (a still, soft glow).
+//! Common has no living glow, except a faint ember while its matter needs
+//! you or works (`aura.rs` decides).
 //! Tokens: `theme::quest_style::aura`.
 
 use crate::theme::quest_style::aura as qa;
+#[cfg(test)]
 use daily_core::matters::Rarity;
 use std::f32::consts::TAU;
 
-/// Lobes per card (Common has none: its glow is restrained).
+/// Lobes per living card.
 pub const LOBES: usize = 3;
 
 /// A card's phase seed in [0, 1) from its matter id (FNV-1a: stable across
@@ -56,44 +60,47 @@ fn wave(t: f32, periods: [f32; 3], phase: f32) -> f32 {
     (0.5 + 0.5 * s / (W[0] + W[1] + W[2])).clamp(0.0, 1.0)
 }
 
-/// How strong a rarity's glow is at its brightest (0 = none): Legendary the
-/// richest, then Epic, Rare; Common has no living glow at all.
+/// How strong a rarity's glow is at its brightest (its widest bloom
+/// layer, which carries the glow): Legendary the richest, then Epic, Rare;
+/// Common's is its faint ember (shown only while it needs you or works).
+#[cfg(test)]
 pub fn strength(r: Rarity) -> f32 {
     match r {
-        Rarity::Common => 0.0,
-        Rarity::Rare => qa::STRENGTH[0],
-        Rarity::Epic => qa::STRENGTH[1],
-        Rarity::Legendary => qa::STRENGTH[2],
+        Rarity::Common => qa::EMBER_BLOOM[0],
+        _ => qa::layers(r).bloom[0],
     }
 }
 
-/// The glow's overall intensity in [0, 1] for rarity `r` at time `t` with
-/// card seed `seed`. It breathes between `1 - BREATH_DEPTH` and 1 of the
-/// rarity's strength (a little deeper and brighter when the matter needs
-/// you). Under `reduced` it is constant (the breath's middle).
-pub fn intensity(r: Rarity, t: f32, seed: f32, needs_you: bool, reduced: bool) -> f32 {
-    let s = strength(r);
-    let w = if reduced {
-        0.5
-    } else {
-        wave(t, qa::BREATH_PERIODS, seed)
-    };
+/// The breath's level in [0, 1] at time `t` for card seed `seed`: three
+/// incommensurate sines, pushed toward the ends (`BREATH_CONTRAST`) and
+/// smoothed there, so it fills and empties instead of idling in the
+/// middle. 0.5 under `reduced`.
+pub fn level(t: f32, seed: f32, reduced: bool) -> f32 {
+    if reduced {
+        return 0.5;
+    }
+    let w = wave(t, qa::BREATH_PERIODS, seed);
+    let x = (0.5 + qa::BREATH_CONTRAST * (w - 0.5)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The breath as a factor on the bloom's alphas: from `1 - BREATH_DEPTH`
+/// to 1 (deeper, and brighter by `NEEDS_YOU_GAIN`, when the matter needs
+/// you). Constant under `reduced`.
+pub fn breath(t: f32, seed: f32, needs_you: bool, reduced: bool) -> f32 {
     let (depth, k) = if needs_you {
         (qa::BREATH_DEPTH * qa::NEEDS_YOU_DEPTH, qa::NEEDS_YOU_GAIN)
     } else {
         (qa::BREATH_DEPTH, 1.0)
     };
-    (s * k * (1.0 - depth + depth * w)).clamp(0.0, 1.0)
+    k * (1.0 - depth + depth * level(t, seed, reduced))
 }
 
-/// The breath as a factor on the bloom's alphas: 1 on average, swinging by
-/// about ±`BREATH_DEPTH / 2` (1 under `reduced`, and for Common).
-pub fn breath(r: Rarity, t: f32, seed: f32, needs_you: bool, reduced: bool) -> f32 {
-    let s = strength(r);
-    if s <= 0.0 {
-        return 1.0;
-    }
-    intensity(r, t, seed, needs_you, reduced) / (s * (1.0 - qa::BREATH_DEPTH / 2.0))
+/// The glow's overall intensity for rarity `r` (its strength times the
+/// breath).
+#[cfg(test)]
+pub fn intensity(r: Rarity, t: f32, seed: f32, needs_you: bool, reduced: bool) -> f32 {
+    (strength(r) * breath(t, seed, needs_you, reduced)).clamp(0.0, 1.0)
 }
 
 /// One lobe: where it sits on the perimeter (0..1, clockwise from the top
@@ -128,9 +135,10 @@ pub fn lobes(t: f32, seed: f32, reduced: bool) -> [Lobe; LOBES] {
         // Shape the level so a lobe rests faint most of the time and swells
         // softly now and then (never on/off).
         let w = wave(t, p, ph);
+        let x = (0.5 + qa::BREATH_CONTRAST * (w - 0.5)).clamp(0.0, 1.0);
         Lobe {
             at: (home + drift).rem_euclid(1.0),
-            level: w * w * (3.0 - 2.0 * w),
+            level: x * x * (3.0 - 2.0 * x),
         }
     })
 }
@@ -176,8 +184,8 @@ mod tests {
                     for ny in [false, true] {
                         let i = intensity(r, t, s, ny, false);
                         assert!((0.0..=1.0).contains(&i), "{r:?} {t} {i}");
-                        let b = breath(r, t, s, ny, false);
-                        assert!((0.8..=1.3).contains(&b), "calm breath {b}");
+                        let b = breath(t, s, ny, false);
+                        assert!((0.3..=1.15).contains(&b), "breath {b}");
                     }
                 }
                 for l in lobes(t, s, false) {
@@ -222,7 +230,7 @@ mod tests {
             for k in 1..100 {
                 let t = k as f32 * 1.37;
                 assert_eq!(intensity(r, t, s, false, true), a);
-                assert_eq!(breath(r, t, s, true, true), breath(r, 0.0, s, true, true));
+                assert_eq!(breath(t, s, true, true), breath(0.0, s, true, true));
                 assert_eq!(lobes(t, s, true), lobes(0.0, s, true));
             }
         }
@@ -233,16 +241,42 @@ mod tests {
         );
     }
 
-    /// Legendary > Epic > Rare > Common at every moment, whatever the seed.
+    /// Rarer is brighter: Legendary > Epic > Rare > Common's ember, on
+    /// average and at the peak, whatever the seed.
     #[test]
-    fn rarity_ordering_holds_at_every_moment() {
+    fn rarity_ordering_holds() {
         for id in ["x", "y", "z"] {
             let s = seed(id);
-            for k in 0..2000 {
-                let t = k as f32 * 0.29;
-                let v = R.map(|r| intensity(r, t, s, false, false));
-                assert!(v[0] < v[1] && v[1] < v[2] && v[2] < v[3], "{t}: {v:?}");
-                assert_eq!(v[0], 0.0, "Common: no living glow");
+            let stats = |r| {
+                let v: Vec<f32> = (0..2000)
+                    .map(|k| intensity(r, k as f32 * 0.29, s, false, false))
+                    .collect();
+                let mean = v.iter().sum::<f32>() / v.len() as f32;
+                (mean, v.iter().copied().fold(0.0, f32::max))
+            };
+            let v = R.map(stats);
+            for w in v.windows(2) {
+                assert!(w[0].0 < w[1].0 && w[0].1 < w[1].1, "{id}: {v:?}");
+            }
+            assert!(v[0].1 <= 0.4, "Common's ember stays faint: {v:?}");
+        }
+    }
+
+    /// The breath is deep (v0.10.7): it really fills and empties within
+    /// seconds, not a few percent over half a minute.
+    #[test]
+    fn breath_is_deep_and_quick() {
+        for id in ["m-1", "m-2", "m-3"] {
+            let s = seed(id);
+            // Over any 10 s window it swings by at least a third.
+            for start in 0..30 {
+                let v: Vec<f32> = (0..100)
+                    .map(|k| breath(start as f32 * 10.0 + k as f32 * 0.1, s, false, false))
+                    .collect();
+                let (lo, hi) = v
+                    .iter()
+                    .fold((f32::MAX, 0.0f32), |(a, b), x| (a.min(*x), b.max(*x)));
+                assert!(hi - lo > 0.33, "{id} @{start}0 s: {lo}..{hi}");
             }
         }
     }
