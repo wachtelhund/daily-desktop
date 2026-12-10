@@ -17,6 +17,10 @@
 //! frame, and no frames at all when nothing works, motion is reduced or the
 //! window is not drawn (hidden windows get no redraws).
 //!
+//! Quest (v0.10.3): on the parchment the halos are much stronger and a crisp,
+//! steady rim in the exact rarity colour traces the frame, so all four
+//! rarities read clearly (a soft light glow alone washes out on parchment).
+//!
 //! Reduce motion: static; working cards still brighter.
 
 use super::Message;
@@ -32,13 +36,17 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-/// The lights one card's aura draws: the tight inner halo and the wider soft one.
-pub const MAX_LIGHTS: usize = 2;
+/// The lights one card's aura draws: the wide halo, the tight halo and (Quest)
+/// the crisp rim.
+pub const MAX_LIGHTS: usize = 3;
 /// How far any light may reach outside the card (glow included): it hugs the edge
 /// and never reaches a neighbouring card (the gap is 16 px) or far into the page.
 pub const MAX_REACH: f32 = 7.0;
 /// Blur of the tight, bright inner halo (px).
 pub const INNER_BLUR: f32 = 3.0;
+/// Quest: width of the crisp rim just outside the frame (px), and its blur.
+pub const RIM_W: f32 = 3.0;
+pub const RIM_BLUR: f32 = 1.0;
 /// Corner radius of the cards (and the detail panel) the halo follows.
 pub const CORNER: f32 = theme::radius::LG;
 
@@ -60,25 +68,41 @@ pub struct Look {
     pub inner: f32,
     /// Alpha of the softer, wider halo.
     pub halo: f32,
+    /// Alpha of the crisp rim right outside the edge (Quest: light rarity
+    /// colours vanish into the parchment without it; 0 = none, Classic).
+    pub rim: f32,
     /// One breath (s) and its depth (0 = steady; working cards breathe).
     pub pulse: f32,
     pub pulse_depth: f32,
 }
 
-/// The aura of `r` (working = brighter and breathing).
+/// The aura of `r` (working = brighter and breathing) in the look being drawn.
 pub fn look(r: Rarity, working: bool) -> Look {
+    look_in(r, working, theme::quest())
+}
+
+/// The aura of `r` in Classic (`quest: false`) or Quest. Quest (v0.10.3) sits
+/// on parchment, where a soft glow in a light colour washes out: there the
+/// halos are much stronger and a crisp, steady rim in the exact rarity colour
+/// traces the frame.
+pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
     let color = theme::rarity_color(r);
-    let (inner, halo): (f32, f32) = match r {
-        Rarity::Common => (0.42, 0.26),
-        Rarity::Rare => (0.72, 0.46),
-        Rarity::Epic => (0.78, 0.50),
-        Rarity::Legendary => (0.86, 0.56),
+    let (inner, halo, rim): (f32, f32, f32) = match (quest, r) {
+        (false, Rarity::Common) => (0.42, 0.26, 0.0),
+        (false, Rarity::Rare) => (0.72, 0.46, 0.0),
+        (false, Rarity::Epic) => (0.78, 0.50, 0.0),
+        (false, Rarity::Legendary) => (0.86, 0.56, 0.0),
+        (true, Rarity::Common) => (0.90, 0.70, 1.0),
+        (true, Rarity::Rare) => (0.92, 0.72, 1.0),
+        (true, Rarity::Epic) => (0.92, 0.74, 1.0),
+        (true, Rarity::Legendary) => (0.95, 0.78, 1.0),
     };
     let k = if working { 1.2 } else { 1.0 };
     Look {
         color,
         inner: (inner * k).min(0.95),
-        halo: (halo * k).min(0.8),
+        halo: (halo * k).min(0.85),
+        rim,
         // A slow, calm breath of the whole halo.
         pulse: 3.2,
         pulse_depth: if working { 0.22 } else { 0.0 },
@@ -133,6 +157,20 @@ pub fn plan_with(card: Rectangle, corner: f32, l: &Look, t: f32, out: &mut Vec<L
         color: with_alpha(l.color, l.inner * breath),
         blur: INNER_BLUR,
     });
+    // Quest: a crisp rim right outside the frame, steady (it never breathes).
+    if l.rim > 0.0 {
+        out.push(Light {
+            bounds: Rectangle {
+                x: card.x - RIM_W,
+                y: card.y - RIM_W,
+                width: card.width + 2.0 * RIM_W,
+                height: card.height + 2.0 * RIM_W,
+            },
+            radius: if corner > 0.0 { corner + RIM_W } else { 0.0 },
+            color: with_alpha(l.color, l.rim),
+            blur: RIM_BLUR,
+        });
+    }
 }
 
 fn with_alpha(c: Color, a: f32) -> Color {
@@ -370,6 +408,15 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
                 t,
             );
             drop(rects);
+            // Forget the cards' places: the cards drawn next record theirs
+            // again, so a card not drawn this frame (scrolled away, another
+            // look's layout) never leaves a stale aura behind.
+            if let Some(r) = self.rects {
+                let mut m = r.borrow_mut();
+                for it in &self.items {
+                    m.remove(&it.id);
+                }
+            }
             for l in lights {
                 // The fill sits under the content; only the blurred rim shows.
                 <iced::Renderer as renderer::Renderer>::fill_quad(
@@ -387,9 +434,14 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
                         },
                         snap: false,
                     },
-                    Color {
-                        a: l.color.a * 0.5,
-                        ..l.color
+                    // The Quest rim is solid; the halos' fill only backs their glow.
+                    if l.blur <= RIM_BLUR {
+                        l.color
+                    } else {
+                        Color {
+                            a: l.color.a * 0.5,
+                            ..l.color
+                        }
                     },
                 );
             }
@@ -526,8 +578,8 @@ mod tests {
             let peak = v.iter().map(|l| l.color.a).fold(0.0, f32::max);
             assert!(peak > old_peak[i], "{r:?} peak {peak}");
             assert!(look(r, false).halo > old_halo[i], "{r:?} halo");
-            // A tight bright halo and a softer wider one.
-            assert_eq!(v.len(), MAX_LIGHTS);
+            // A tight bright halo and a softer wider one (Classic: no rim).
+            assert_eq!(v.len(), 2);
             assert!(v[0].blur > v[1].blur && v[1].color.a > v[0].color.a);
         }
     }
@@ -620,7 +672,7 @@ mod tests {
             working,
         };
         let v = lights_for(&[item(false)], None, panel, CORNER, 0.5);
-        assert_eq!(v.len(), MAX_LIGHTS);
+        assert_eq!(v.len(), 2);
         assert!(v.iter().all(|l| l.bounds == panel && l.radius == CORNER));
         assert_eq!(v[0].color.r, look(Rarity::Epic, false).color.r);
         let busy = lights_for(&[item(true)], None, panel, CORNER, 0.0);
@@ -675,12 +727,94 @@ mod tests {
                 );
                 plan(c, &look(R[i % 4], i % 3 == 0), f as f32 / 60.0, &mut v);
             }
-            assert_eq!(v.len(), 15 * MAX_LIGHTS);
+            assert!(v.len() <= 15 * MAX_LIGHTS);
         }
         assert!(
             start.elapsed() < Duration::from_millis(500),
             "{:?}",
             start.elapsed()
         );
+    }
+
+    /// Quest: on parchment every rarity gets much stronger halos and a crisp,
+    /// steady rim in its exact colour, square for the Quest window, never
+    /// past MAX_REACH and never breathing in place.
+    #[test]
+    fn quest_glow_is_clearly_visible_on_parchment() {
+        let c = card();
+        for r in R {
+            let (classic, quest) = (look_in(r, false, false), look_in(r, false, true));
+            assert_eq!(quest.color, classic.color, "{r:?} exact colour");
+            assert!(quest.inner >= classic.inner && quest.halo > classic.halo + 0.1);
+            assert!(quest.halo >= 0.7 && quest.rim == 1.0 && classic.rim == 0.0);
+            for working in [false, true] {
+                let l = look_in(r, working, true);
+                let mut v = vec![];
+                plan_with(c, CORNER, &l, 0.0, &mut v);
+                assert_eq!(v.len(), MAX_LIGHTS);
+                let rim = v[2];
+                assert_eq!(rim.color, Color { a: 1.0, ..l.color }, "no grey, no tint");
+                assert!(rim.blur <= RIM_BLUR && rim.radius == CORNER + RIM_W);
+                let g0: Vec<_> = v.iter().map(|l| (l.bounds, l.radius, l.blur)).collect();
+                for k in 1..50 {
+                    let mut w = vec![];
+                    plan_with(c, CORNER, &l, k as f32 * 0.21, &mut w);
+                    let g: Vec<_> = w.iter().map(|l| (l.bounds, l.radius, l.blur)).collect();
+                    assert_eq!(g, g0, "steady");
+                    assert_eq!(w[2].color.a, 1.0, "the rim never breathes");
+                    for x in &w {
+                        let e = x.extent();
+                        assert!(
+                            e.x >= c.x - MAX_REACH - 1e-3
+                                && e.y >= c.y - MAX_REACH - 1e-3
+                                && e.x + e.width <= c.x + c.width + MAX_REACH + 1e-3
+                                && e.y + e.height <= c.y + c.height + MAX_REACH + 1e-3,
+                            "{r:?}: {e:?}"
+                        );
+                    }
+                }
+            }
+            // The Quest window: square rim too.
+            let mut v = vec![];
+            plan_with(c, 0.0, &look_in(r, false, true), 0.0, &mut v);
+            assert!(v.iter().all(|l| l.radius == 0.0));
+        }
+        // `look` follows the look being drawn (thread-local).
+        theme::set_kind(theme::Kind::Quest);
+        let q = look(Rarity::Rare, false);
+        theme::set_kind(theme::Kind::Classic);
+        assert_eq!(q, look_in(Rarity::Rare, false, true));
+        assert_eq!(
+            look(Rarity::Rare, false),
+            look_in(Rarity::Rare, false, false)
+        );
+    }
+
+    /// A card that is not drawn (scrolled away, or laid out for the other
+    /// look) loses its recorded place: no stale aura on the next frame.
+    #[test]
+    fn places_of_cards_not_drawn_are_forgotten() {
+        let rects = RefCell::new(HashMap::from([(
+            "gone".to_owned(),
+            Rectangle::new(Point::new(10.0, 10.0), Size::new(100.0, 60.0)),
+        )]));
+        let item = Item {
+            id: "gone".into(),
+            rarity: Rarity::Common,
+            working: false,
+        };
+        let now = Instant::now();
+        let el = layer(
+            iced::widget::Space::new(),
+            vec![item],
+            &rects,
+            now,
+            now,
+            false,
+        );
+        let mut sim =
+            iced_test::Simulator::with_size(crate::ui::snap::settings(), crate::ui::snap::SIZE, el);
+        let _ = sim.snapshot(&theme::theme());
+        assert!(rects.borrow().is_empty());
     }
 }
