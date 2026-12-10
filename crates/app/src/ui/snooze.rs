@@ -177,6 +177,12 @@ impl App {
         }
         let s = Snooze::new(m, p, &self.wall());
         let before = self.find_order();
+        // For the Undo toast (v0.10.4): the snooze, page and focus from before.
+        let was = super::undo::Undone::Snooze {
+            prev: self.snooze.all.get(id).cloned(),
+        };
+        let open = self.matter_open.clone();
+        let focus = self.find.focus.clone();
         self.snooze.all.insert(id.to_owned(), s);
         // From the matter's own page: back to the list, where it now sits
         // under "Snoozed".
@@ -203,7 +209,10 @@ impl App {
                     .cloned();
             }
         }
-        self.notice = Some("Snoozed");
+        self.offer_undo(id, was, open);
+        if let Some(u) = &mut self.undo {
+            u.focus = focus;
+        }
     }
 
     /// Wake what is due, drop what is gone or done (every update; cheap and
@@ -233,7 +242,7 @@ impl App {
     }
 
     /// After any change: the tray's counts, the badge thread, the store.
-    fn snoozes_changed(&mut self) {
+    pub(super) fn snoozes_changed(&mut self) {
         self.tray.snoozed = self.snooze.all.keys().cloned().collect();
         // The filter's chips, counts and the Snoozed section follow.
         self.refresh_find();
@@ -531,6 +540,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             let _ = a.update(Message::Snooze(Msg::Pick(p)));
         }
         a.notice = None;
+        a.undo = None;
         a
     };
     let home = {

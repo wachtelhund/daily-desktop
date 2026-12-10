@@ -14,8 +14,9 @@ const BASELINE: &str = include_str!("classic-baseline.txt");
 /// Screens that show the wall clock (relative times) or a running sweep
 /// (it reads the process-wide reduce-motion flag other tests flip): never
 /// recorded.
-const VOLATILE: [&str; 9] = [
+const VOLATILE: [&str; 10] = [
     "ongoing-card-working",
+    "topbar-pill-needs-you",
     "activity-fixtures",
     "tray-pill",
     "tray-running-and-done",

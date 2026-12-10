@@ -17,15 +17,18 @@
 //! frame, and no frames at all when nothing works, motion is reduced or the
 //! window is not drawn (hidden windows get no redraws).
 //!
-//! Quest (v0.10.3): on the parchment the halos are much stronger and a crisp,
-//! steady rim in the exact rarity colour traces the frame, so all four
-//! rarities read clearly (a soft light glow alone washes out on parchment).
+//! Quest (v0.10.4): no line around the frame. A feathered bloom of several
+//! low-alpha layers radiates from behind the dark bevelled frame onto the
+//! parchment and a faint glint in the same colour catches the bezel's outer
+//! edge (drawn over the card): an enchanted frame. Common: no bloom, only an
+//! ultra-subtle ivory glint. Tokens: `theme::quest_style::aura`.
 //!
 //! Reduce motion: static; working cards still brighter.
 
 use super::Message;
 use crate::motion;
 use crate::theme;
+use crate::theme::quest_style::aura as qa;
 use daily_core::matters::Rarity;
 use iced::{Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Vector};
 use iced_graphics::core::layout::{self, Layout};
@@ -36,17 +39,14 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-/// The lights one card's aura draws: the wide halo, the tight halo and (Quest)
-/// the crisp rim.
-pub const MAX_LIGHTS: usize = 3;
+/// The most lights one card's aura draws: Classic the wide and the tight
+/// halo; Quest three bloom layers and the glint.
+pub const MAX_LIGHTS: usize = 4;
 /// How far any light may reach outside the card (glow included): it hugs the edge
 /// and never reaches a neighbouring card (the gap is 16 px) or far into the page.
 pub const MAX_REACH: f32 = 7.0;
 /// Blur of the tight, bright inner halo (px).
 pub const INNER_BLUR: f32 = 3.0;
-/// Quest: width of the crisp rim just outside the frame (px), and its blur.
-pub const RIM_W: f32 = 3.0;
-pub const RIM_BLUR: f32 = 1.0;
 /// Corner radius of the cards (and the detail panel) the halo follows.
 pub const CORNER: f32 = theme::radius::LG;
 
@@ -68,9 +68,14 @@ pub struct Look {
     pub inner: f32,
     /// Alpha of the softer, wider halo.
     pub halo: f32,
-    /// Alpha of the crisp rim right outside the edge (Quest: light rarity
-    /// colours vanish into the parchment without it; 0 = none, Classic).
-    pub rim: f32,
+    /// Quest: alphas of the feathered bloom layers (per
+    /// `quest_style::aura::BLOOM_BLUR`; all 0 in Classic).
+    pub bloom: [f32; 3],
+    /// Quest: how far the two tight bloom layers sit out from the frame (px).
+    pub spread: f32,
+    /// Quest: alpha of the glint on the bezel (0 = none, Classic), and its colour.
+    pub glint: f32,
+    pub glint_color: Color,
     /// One breath (s) and its depth (0 = steady; working cards breathe).
     pub pulse: f32,
     pub pulse_depth: f32,
@@ -81,28 +86,38 @@ pub fn look(r: Rarity, working: bool) -> Look {
     look_in(r, working, theme::quest())
 }
 
-/// The aura of `r` in Classic (`quest: false`) or Quest. Quest (v0.10.3) sits
-/// on parchment, where a soft glow in a light colour washes out: there the
-/// halos are much stronger and a crisp, steady rim in the exact rarity colour
-/// traces the frame.
+/// The aura of `r` in Classic (`quest: false`) or Quest. Quest (v0.10.4)
+/// sits on parchment inside a dark bevelled frame: a feathered bloom and a
+/// glint on the bezel instead of the two Classic halos.
 pub fn look_in(r: Rarity, working: bool, quest: bool) -> Look {
     let color = theme::rarity_color(r);
-    let (inner, halo, rim): (f32, f32, f32) = match (quest, r) {
-        (false, Rarity::Common) => (0.42, 0.26, 0.0),
-        (false, Rarity::Rare) => (0.72, 0.46, 0.0),
-        (false, Rarity::Epic) => (0.78, 0.50, 0.0),
-        (false, Rarity::Legendary) => (0.86, 0.56, 0.0),
-        (true, Rarity::Common) => (0.90, 0.70, 1.0),
-        (true, Rarity::Rare) => (0.92, 0.72, 1.0),
-        (true, Rarity::Epic) => (0.92, 0.74, 1.0),
-        (true, Rarity::Legendary) => (0.95, 0.78, 1.0),
-    };
     let k = if working { 1.2 } else { 1.0 };
+    let (inner, halo, bloom, spread, glint) = if quest {
+        let q = qa::layers(r);
+        (
+            0.0,
+            0.0,
+            q.bloom.map(|a| (a * k).min(0.95)),
+            q.spread,
+            (q.glint * k).min(0.7),
+        )
+    } else {
+        let (inner, halo): (f32, f32) = match r {
+            Rarity::Common => (0.42, 0.26),
+            Rarity::Rare => (0.72, 0.46),
+            Rarity::Epic => (0.78, 0.50),
+            Rarity::Legendary => (0.86, 0.56),
+        };
+        (inner, halo, [0.0; 3], 0.0, 0.0)
+    };
     Look {
         color,
         inner: (inner * k).min(0.95),
         halo: (halo * k).min(0.85),
-        rim,
+        bloom,
+        spread,
+        glint,
+        glint_color: qa::glint_color(r, color),
         // A slow, calm breath of the whole halo.
         pulse: 3.2,
         pulse_depth: if working { 0.22 } else { 0.0 },
@@ -116,6 +131,9 @@ pub struct Light {
     pub radius: f32,
     pub color: Color,
     pub blur: f32,
+    /// Quest: a hairline glint drawn over the card (on its bezel), not a
+    /// glow behind it.
+    pub glint: bool,
 }
 
 impl Light {
@@ -143,32 +161,52 @@ pub fn plan(card: Rectangle, l: &Look, t: f32, out: &mut Vec<Light>) {
 pub fn plan_with(card: Rectangle, corner: f32, l: &Look, t: f32, out: &mut Vec<Light>) {
     let breath = 1.0 + l.pulse_depth * (TAU * t / l.pulse).sin();
     let corner = corner.clamp(0.0, card.width.min(card.height) / 2.0);
-    // The wide, soft halo (under the card, so only the rim shows).
-    out.push(Light {
+    let halo = |alpha: f32, blur: f32, radius: f32| Light {
         bounds: card,
-        radius: corner,
-        color: with_alpha(l.color, l.halo * breath),
-        blur: MAX_REACH,
-    });
-    // The tight, bright halo hugging the edge, on top of the wide one.
-    out.push(Light {
-        bounds: card,
-        radius: corner,
-        color: with_alpha(l.color, l.inner * breath),
-        blur: INNER_BLUR,
-    });
-    // Quest: a crisp rim right outside the frame, steady (it never breathes).
-    if l.rim > 0.0 {
+        radius,
+        color: with_alpha(l.color, alpha * breath),
+        blur,
+        glint: false,
+    };
+    if l.halo > 0.0 || l.inner > 0.0 {
+        // The wide, soft halo (under the card, so only the rim shows).
+        out.push(halo(l.halo, MAX_REACH, corner));
+        // The tight, bright halo hugging the edge, on top of the wide one.
+        out.push(halo(l.inner, INNER_BLUR, corner));
+    }
+    // Quest: the feathered bloom, widest layer first, following the square
+    // frame (the blur rounds it smoothly through the corners).
+    let qc = corner.min(qa::CORNER);
+    for (i, (a, blur)) in l.bloom.into_iter().zip(qa::BLOOM_BLUR).enumerate() {
+        if a > 0.0 {
+            let mut h = halo(a, blur, qc);
+            if i > 0 && l.spread > 0.0 {
+                let s = l.spread;
+                h.bounds = Rectangle {
+                    x: card.x - s,
+                    y: card.y - s,
+                    width: card.width + 2.0 * s,
+                    height: card.height + 2.0 * s,
+                };
+                h.radius = if qc > 0.0 { qc + s } else { 0.0 };
+            }
+            out.push(h);
+        }
+    }
+    // Quest: the glint on the bezel's outer edge, over the card.
+    if l.glint > 0.0 {
+        let i = qa::GLINT_INSET;
         out.push(Light {
             bounds: Rectangle {
-                x: card.x - RIM_W,
-                y: card.y - RIM_W,
-                width: card.width + 2.0 * RIM_W,
-                height: card.height + 2.0 * RIM_W,
+                x: card.x + i,
+                y: card.y + i,
+                width: (card.width - 2.0 * i).max(0.0),
+                height: (card.height - 2.0 * i).max(0.0),
             },
-            radius: if corner > 0.0 { corner + RIM_W } else { 0.0 },
-            color: with_alpha(l.color, l.rim),
-            blur: RIM_BLUR,
+            radius: 0.0,
+            color: with_alpha(l.glint_color, l.glint * breath),
+            blur: 0.0,
+            glint: true,
         });
     }
 }
@@ -210,6 +248,7 @@ pub fn layer<'a>(
         items,
         rects: Some(rects),
         corner: CORNER,
+        reach: f32::INFINITY,
         origin,
         now,
         hidden,
@@ -226,11 +265,26 @@ pub fn around<'a>(
     origin: Instant,
     now: Instant,
 ) -> Element<'a, Message> {
+    around_within(content, item, corner, f32::INFINITY, origin, now)
+}
+
+/// [`around`] with no light reaching further than `reach` outside the panel
+/// (the Quest window sits in a narrow margin: its widest bloom layer would
+/// spill onto the stone frame as a flat band).
+pub fn around_within<'a>(
+    content: impl Into<Element<'a, Message>>,
+    item: Item,
+    corner: f32,
+    reach: f32,
+    origin: Instant,
+    now: Instant,
+) -> Element<'a, Message> {
     Element::new(Aura {
         content: content.into(),
         items: vec![item],
         rects: None,
         corner,
+        reach,
         origin,
         now,
         hidden: false,
@@ -238,12 +292,14 @@ pub fn around<'a>(
 }
 
 /// The lights the layer draws for `items` at time `t`: at the recorded `rects`, or
-/// (`rects: None`) around `own`, the content's bounds.
+/// (`rects: None`) around `own`, the content's bounds. Glows blurred further
+/// than `reach` are left out.
 pub fn lights_for(
     items: &[Item],
     rects: Option<&HashMap<String, Rectangle>>,
     own: Rectangle,
     corner: f32,
+    reach: f32,
     t: f32,
 ) -> Vec<Light> {
     let mut lights = Vec::with_capacity(items.len() * MAX_LIGHTS);
@@ -256,6 +312,7 @@ pub fn lights_for(
             plan_with(r, corner, &look(it.rarity, it.working), t, &mut lights);
         }
     }
+    lights.retain(|l| l.blur <= reach);
     lights
 }
 
@@ -266,6 +323,8 @@ struct Aura<'a> {
     rects: Option<&'a RefCell<HashMap<String, Rectangle>>>,
     /// Corner radius the path follows.
     corner: f32,
+    /// The furthest any glow may reach outside.
+    reach: f32,
     origin: Instant,
     /// The app's clock at build: the aura's time until its first redraw
     /// (and in snapshots, which draw without one).
@@ -395,16 +454,21 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if !self.hidden {
+        let t = if self.hidden {
+            0.0
+        } else {
             let seen = tree.state.downcast_ref::<State>().now;
             let now = seen.map_or(self.now, |s| s.max(self.now));
-            let t = clock(self.origin, now, motion::reduced());
+            clock(self.origin, now, motion::reduced())
+        };
+        if !self.hidden {
             let rects = self.rects.map(RefCell::borrow);
             let lights = lights_for(
                 &self.items,
                 rects.as_deref(),
                 layout.bounds(),
                 self.corner,
+                self.reach,
                 t,
             );
             drop(rects);
@@ -417,7 +481,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
                     m.remove(&it.id);
                 }
             }
-            for l in lights {
+            for l in lights.iter().filter(|l| !l.glint) {
                 // The fill sits under the content; only the blurred rim shows.
                 <iced::Renderer as renderer::Renderer>::fill_quad(
                     renderer,
@@ -434,14 +498,9 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
                         },
                         snap: false,
                     },
-                    // The Quest rim is solid; the halos' fill only backs their glow.
-                    if l.blur <= RIM_BLUR {
-                        l.color
-                    } else {
-                        Color {
-                            a: l.color.a * 0.5,
-                            ..l.color
-                        }
+                    Color {
+                        a: l.color.a * 0.5,
+                        ..l.color
                     },
                 );
             }
@@ -455,6 +514,37 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Aura<'_> {
             cursor,
             viewport,
         );
+        if !self.hidden {
+            // Quest: the glints sit on the frames just drawn, at the places
+            // the cards recorded this frame (no lag while scrolling).
+            let rects = self.rects.map(RefCell::borrow);
+            for l in lights_for(
+                &self.items,
+                rects.as_deref(),
+                layout.bounds(),
+                self.corner,
+                self.reach,
+                t,
+            )
+            .into_iter()
+            .filter(|l| l.glint)
+            {
+                <iced::Renderer as renderer::Renderer>::fill_quad(
+                    renderer,
+                    renderer::Quad {
+                        bounds: l.bounds,
+                        border: Border {
+                            color: l.color,
+                            width: qa::GLINT_W,
+                            radius: 0.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: true,
+                    },
+                    Color::TRANSPARENT,
+                );
+            }
+        }
     }
 
     fn mouse_interaction(
@@ -671,14 +761,24 @@ mod tests {
             rarity: Rarity::Epic,
             working,
         };
-        let v = lights_for(&[item(false)], None, panel, CORNER, 0.5);
+        let v = lights_for(&[item(false)], None, panel, CORNER, f32::INFINITY, 0.5);
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|l| l.bounds == panel && l.radius == CORNER));
         assert_eq!(v[0].color.r, look(Rarity::Epic, false).color.r);
-        let busy = lights_for(&[item(true)], None, panel, CORNER, 0.0);
+        let busy = lights_for(&[item(true)], None, panel, CORNER, f32::INFINITY, 0.0);
         assert!(busy[1].color.a > v[1].color.a, "brighter while working");
         // In the cards layer an unknown card draws nothing.
-        assert!(lights_for(&[item(false)], Some(&HashMap::new()), panel, CORNER, 0.5).is_empty());
+        assert!(
+            lights_for(
+                &[item(false)],
+                Some(&HashMap::new()),
+                panel,
+                CORNER,
+                f32::INFINITY,
+                0.5
+            )
+            .is_empty()
+        );
     }
 
     /// Quest's matter window is square: the halo has square corners too.
@@ -697,7 +797,7 @@ mod tests {
             working: false,
         };
         assert!(
-            lights_for(&[item], None, w, 0.0, 0.0)
+            lights_for(&[item], None, w, 0.0, f32::INFINITY, 0.0)
                 .iter()
                 .all(|l| l.radius == 0.0)
         );
@@ -736,49 +836,86 @@ mod tests {
         );
     }
 
-    /// Quest: on parchment every rarity gets much stronger halos and a crisp,
-    /// steady rim in its exact colour, square for the Quest window, never
-    /// past MAX_REACH and never breathing in place.
+    /// Quest (v0.10.4): no solid line anywhere. Rare, Epic and Legendary get
+    /// a feathered bloom of three layers (widest = the full reach, half the
+    /// card gap) in the exact rarity colour plus a faint glint on the bezel;
+    /// Common only a faint ivory glint. Square for the Quest window, steady
+    /// in place, breathing in alpha only while working.
     #[test]
-    fn quest_glow_is_clearly_visible_on_parchment() {
+    fn quest_glow_is_a_feathered_bloom_not_a_line() {
         let c = card();
         for r in R {
             let (classic, quest) = (look_in(r, false, false), look_in(r, false, true));
             assert_eq!(quest.color, classic.color, "{r:?} exact colour");
-            assert!(quest.inner >= classic.inner && quest.halo > classic.halo + 0.1);
-            assert!(quest.halo >= 0.7 && quest.rim == 1.0 && classic.rim == 0.0);
+            assert_eq!((classic.bloom, classic.glint), ([0.0; 3], 0.0));
+            assert_eq!((quest.inner, quest.halo), (0.0, 0.0), "no Classic halos");
             for working in [false, true] {
                 let l = look_in(r, working, true);
                 let mut v = vec![];
                 plan_with(c, CORNER, &l, 0.0, &mut v);
-                assert_eq!(v.len(), MAX_LIGHTS);
-                let rim = v[2];
-                assert_eq!(rim.color, Color { a: 1.0, ..l.color }, "no grey, no tint");
-                assert!(rim.blur <= RIM_BLUR && rim.radius == CORNER + RIM_W);
-                let g0: Vec<_> = v.iter().map(|l| (l.bounds, l.radius, l.blur)).collect();
+                assert!(v.len() <= MAX_LIGHTS);
+                let (glints, bloom): (Vec<Light>, Vec<Light>) = v.iter().partition(|l| l.glint);
+                // Exactly one glint, a hairline just inside the frame, never opaque.
+                assert_eq!(glints.len(), 1);
+                let g = glints[0];
+                assert!(g.color.a < 0.9 && g.blur == 0.0 && g.radius == 0.0);
+                assert!(g.bounds.x > c.x && g.bounds.width < c.width);
+                if r == Rarity::Common {
+                    assert!(bloom.is_empty(), "no rectangle around common");
+                    assert_eq!(Color { a: 1.0, ..g.color }, qa::IVORY);
+                    assert!(g.color.a <= 0.25);
+                    continue;
+                }
+                assert_eq!(bloom.len(), 3, "{r:?} layered");
+                assert_eq!(
+                    Color { a: 1.0, ..g.color },
+                    l.color,
+                    "glint in the rarity colour"
+                );
+                for b in &bloom {
+                    // Feathered (blurred), soft, exact colour, square-ish shape.
+                    assert!(b.blur >= 2.0 && b.color.a <= 0.95, "{r:?} {b:?}");
+                    assert_eq!(Color { a: 1.0, ..b.color }, l.color);
+                    assert!(b.radius <= qa::CORNER + qa::SPREAD);
+                    let e = b.extent();
+                    assert!(
+                        e.x >= c.x - qa::REACH - 1e-3
+                            && e.y >= c.y - qa::REACH - 1e-3
+                            && e.x + e.width <= c.x + c.width + qa::REACH + 1e-3
+                            && e.y + e.height <= c.y + c.height + qa::REACH + 1e-3,
+                        "{r:?}: {e:?}"
+                    );
+                }
+                // Steady in place; working breathes in alpha only.
+                let geo = |v: &[Light]| -> Vec<_> {
+                    v.iter()
+                        .map(|l| (l.bounds, l.radius, l.blur, l.glint))
+                        .collect()
+                };
                 for k in 1..50 {
                     let mut w = vec![];
                     plan_with(c, CORNER, &l, k as f32 * 0.21, &mut w);
-                    let g: Vec<_> = w.iter().map(|l| (l.bounds, l.radius, l.blur)).collect();
-                    assert_eq!(g, g0, "steady");
-                    assert_eq!(w[2].color.a, 1.0, "the rim never breathes");
-                    for x in &w {
-                        let e = x.extent();
-                        assert!(
-                            e.x >= c.x - MAX_REACH - 1e-3
-                                && e.y >= c.y - MAX_REACH - 1e-3
-                                && e.x + e.width <= c.x + c.width + MAX_REACH + 1e-3
-                                && e.y + e.height <= c.y + c.height + MAX_REACH + 1e-3,
-                            "{r:?}: {e:?}"
-                        );
-                    }
+                    assert_eq!(geo(&w), geo(&v), "steady");
                 }
             }
-            // The Quest window: square rim too.
+            // Legendary strongest, Rare subtlest: the brightest bloom layer.
+            // The Quest window: square everywhere.
             let mut v = vec![];
             plan_with(c, 0.0, &look_in(r, false, true), 0.0, &mut v);
             assert!(v.iter().all(|l| l.radius == 0.0));
         }
+        let peak = |r| {
+            look_in(r, false, true)
+                .bloom
+                .into_iter()
+                .fold(0.0, f32::max)
+        };
+        assert!(peak(Rarity::Rare) < peak(Rarity::Epic));
+        assert!(peak(Rarity::Epic) < peak(Rarity::Legendary));
+        // Working is brighter (alpha only).
+        let busy = look_in(Rarity::Rare, true, true);
+        assert!(busy.bloom[2] > look_in(Rarity::Rare, false, true).bloom[2]);
+        assert!(busy.pulse_depth > 0.0);
         // `look` follows the look being drawn (thread-local).
         theme::set_kind(theme::Kind::Quest);
         let q = look(Rarity::Rare, false);
@@ -788,6 +925,33 @@ mod tests {
             look(Rarity::Rare, false),
             look_in(Rarity::Rare, false, false)
         );
+    }
+
+    /// The Quest window sits in an 8 px margin: with a reach cap only the
+    /// bloom layers that fit are drawn (and the glint); uncapped, all of them.
+    #[test]
+    fn reach_cap_keeps_the_window_bloom_in_its_margin() {
+        let w = Rectangle::new(Point::new(40.0, 80.0), Size::new(900.0, 500.0));
+        let item = Item {
+            id: "m".into(),
+            rarity: Rarity::Legendary,
+            working: false,
+        };
+        theme::set_kind(theme::Kind::Quest);
+        let all = lights_for(
+            std::slice::from_ref(&item),
+            None,
+            w,
+            0.0,
+            f32::INFINITY,
+            0.0,
+        );
+        let capped = lights_for(&[item], None, w, 0.0, theme::space::SM, 0.0);
+        theme::set_kind(theme::Kind::Classic);
+        assert_eq!(all.len(), 4);
+        assert_eq!(capped.len(), 3, "the widest layer is left out");
+        assert!(capped.iter().all(|l| l.blur <= theme::space::SM));
+        assert!(capped.iter().any(|l| l.glint) && capped.iter().any(|l| !l.glint));
     }
 
     /// A card that is not drawn (scrolled away, or laid out for the other

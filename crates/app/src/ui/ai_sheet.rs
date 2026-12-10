@@ -721,7 +721,19 @@ fn actions_block(s: &Sheet) -> Option<Element<'_, Message>> {
 }
 
 pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
-    if let Some(c) = &app.chat {
+    view_with(app, s, app.chat.as_ref(), app.fixes.compose.as_ref())
+}
+
+/// [`view`] with the chat and Act box given: the open panel passes the live
+/// ones, a closing panel the snapshot it took when it closed (v0.10.4), so it
+/// slides out with its content instead of empty.
+pub fn view_with<'a>(
+    app: &'a App,
+    s: &'a Sheet,
+    chat: Option<&'a super::chat::Chat>,
+    compose: Option<&'a super::fix::Compose>,
+) -> Element<'a, Message> {
+    if let Some(c) = chat {
         return frame(super::chat::view(app, c));
     }
     let head = row![
@@ -752,8 +764,8 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
             s.latest_open,
         ));
     }
-    if let Some(box_) = super::fix::composer(&app.fixes) {
-        c = c.push(box_);
+    if let Some(box_) = compose {
+        c = c.push(super::fix::compose_box(box_));
     } else if let Some(fi) = s.fix {
         c = c.push(super::fix::card(
             &app.fixes,
@@ -765,7 +777,7 @@ pub fn view<'a>(app: &'a App, s: &'a Sheet) -> Element<'a, Message> {
         c = c.push(context_block(s));
     }
     // The Act box is the prompt while it is open.
-    if app.fixes.compose.is_none() {
+    if compose.is_none() {
         c = c.push(prompt_block(s));
     }
     if app.agent_missing && s.mode == Mode::Plan {

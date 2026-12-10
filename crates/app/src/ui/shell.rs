@@ -302,9 +302,8 @@ fn topbar_bar<'a>(app: &'a App, search: button::Button<'a, Message>) -> Element<
         sync_indicator(app),
         super::sync_now::button_view(app),
     ];
-    if let Some(p) = super::tray::pill(app) {
-        bar = bar.push(p);
-    }
+    // A fixed slot in every state: the controls beside it never move.
+    bar = bar.push(super::tray::pill(app));
     container(bar.push(help).spacing(space::LG).align_y(Alignment::Center))
         .height(Length::Fixed(layout::TOPBAR))
         .padding([0.0, space::XL])

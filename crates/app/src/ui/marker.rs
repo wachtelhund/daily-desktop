@@ -1,6 +1,7 @@
 //! Quest markers (v0.9.0, Quest theme): the "!" or "?" above the left of a
 //! Quest Log card's title, drawn here as vector paths (no font glyphs, no
-//! images): yellow with a dark outline, or grey.
+//! images): golden (v0.10.4: a gold-to-orange gradient) with a crisp dark
+//! outline, or grey.
 //!
 //! - yellow "?": something to turn in: proposed actions wait for approval;
 //! - yellow "!": the user is needed (blocked on them, a needs-you result,
@@ -17,11 +18,21 @@ use iced::{Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 pub const W: f32 = 16.0;
 pub const H: f32 = 24.0;
 
-/// Marker yellow and its outline; the grey for working / waiting.
-pub const YELLOW: Color = Color::from_rgb(1.0, 0.82, 0.0); // #ffd100
+/// v0.10.4: the "for you" marker is golden: a vertical gradient from bright
+/// gold at the top to a warm rich orange at the bottom (stroke and dot
+/// alike), inside a crisp dark outline.
+pub const GOLD_TOP: Color = Color::from_rgb8(0xff, 0xe1, 0x00);
+pub const GOLD_BOTTOM: Color = Color::from_rgb8(0xff, 0x8e, 0x00);
+/// The outline, and the greys for working / waiting (top, bottom).
 pub const OUTLINE: Color = Color::from_rgb(0.102, 0.063, 0.0); // #1a1000
-pub const GREY: Color = Color::from_rgb(0.616, 0.616, 0.616); // #9d9d9d
-const OUTLINE_W: f32 = 1.75;
+pub const GREY: Color = Color::from_rgb8(0xbc, 0xbc, 0xbc);
+pub const GREY_BOTTOM: Color = Color::from_rgb8(0x89, 0x89, 0x89);
+/// The outline's width (px) outside the shape: thin, so the colour, not
+/// the outline, carries the glyph at its small size.
+pub const OUTLINE_W: f32 = 1.2;
+/// The "?" hook's stroke width and the dot's radius (px): chunky.
+const HOOK_W: f32 = 4.2;
+const DOT_R: f32 = 2.75;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
@@ -91,11 +102,11 @@ pub fn view<'a>(mk: Marker) -> Element<'a, Message> {
         .into()
 }
 
-/// What a marker's fill is.
-pub fn fill(t: Tone) -> Color {
+/// A marker's colour ramp: (top, bottom) of its vertical gradient.
+pub fn ramp(t: Tone) -> (Color, Color) {
     match t {
-        Tone::Ready => YELLOW,
-        Tone::Waiting => GREY,
+        Tone::Ready => (GOLD_TOP, GOLD_BOTTOM),
+        Tone::Waiting => (GREY, GREY_BOTTOM),
     }
 }
 
@@ -116,50 +127,102 @@ impl canvas::Program<Message> for Draw {
         // Authored on a 16 x 24 grid.
         let k = (bounds.width / W).min(bounds.height / H);
         let p = |x: f32, y: f32| Point::new(x * k, y * k);
-        let c = fill(self.0.tone);
-        let outline = Stroke::default()
-            .with_color(OUTLINE)
-            .with_width(OUTLINE_W * k)
-            .with_line_join(canvas::LineJoin::Round);
-        let dot = Path::circle(p(8.0, 20.0), 2.4 * k);
+        // One gradient over the whole glyph: gold at the top of the stroke,
+        // orange by the bottom of the dot.
+        let (top, bottom) = ramp(self.0.tone);
+        let grad = canvas::gradient::Linear::new(p(8.0, 1.0), p(8.0, 23.0))
+            .add_stop(0.0, top)
+            .add_stop(1.0, bottom);
+        let paint = canvas::Style::Gradient(grad.into());
+        let line = |w: f32, style: canvas::Style| Stroke {
+            style,
+            width: w,
+            line_cap: canvas::LineCap::Round,
+            line_join: canvas::LineJoin::Round,
+            ..Stroke::default()
+        };
+        // The outline sits outside the shape (stroked under it, twice its
+        // width), so the colour keeps its full chunky size.
+        let outline = line(2.0 * OUTLINE_W * k, OUTLINE.into());
+        let dot = Path::circle(p(8.0, 20.0), DOT_R * k);
         match self.0.glyph {
             Glyph::Exclaim => {
-                // A tapered bar: wide at the top, narrow above the dot.
+                // A chunky bar, rounded at the top, tapering to a rounded
+                // narrow foot above the dot.
                 let bar = Path::new(|b| {
-                    b.move_to(p(4.6, 2.0));
-                    b.line_to(p(11.4, 2.0));
-                    b.line_to(p(9.3, 15.5));
-                    b.line_to(p(6.7, 15.5));
+                    b.move_to(p(4.3, 4.4));
+                    b.bezier_curve_to(p(4.3, 1.4), p(11.7, 1.4), p(11.7, 4.4));
+                    b.line_to(p(9.9, 14.4));
+                    b.bezier_curve_to(p(9.6, 16.3), p(6.4, 16.3), p(6.1, 14.4));
                     b.close();
                 });
                 for path in [&bar, &dot] {
-                    f.fill(path, c);
                     f.stroke(path, outline);
+                    f.fill(path, grad);
                 }
             }
             Glyph::Question => {
-                // A hook and a stem, stroked thick: the outline underneath,
+                // A thick rounded hook and stem: the outline underneath,
                 // then the colour.
                 let hook = Path::new(|b| {
-                    b.move_to(p(3.6, 6.6));
-                    b.bezier_curve_to(p(3.6, 1.6), p(12.4, 1.6), p(12.4, 6.4));
-                    b.bezier_curve_to(p(12.4, 9.4), p(8.0, 9.8), p(8.0, 13.0));
-                    b.line_to(p(8.0, 15.0));
+                    b.move_to(p(3.9, 7.0));
+                    b.bezier_curve_to(p(3.9, 2.2), p(12.1, 2.2), p(12.1, 6.6));
+                    b.bezier_curve_to(p(12.1, 9.6), p(8.0, 10.0), p(8.0, 12.8));
+                    b.line_to(p(8.0, 14.4));
                 });
-                let thick = 3.4 * k;
-                let line = |w: f32, col: Color| {
-                    Stroke::default()
-                        .with_color(col)
-                        .with_width(w)
-                        .with_line_cap(canvas::LineCap::Round)
-                        .with_line_join(canvas::LineJoin::Round)
-                };
-                f.stroke(&hook, line(thick + 2.0 * OUTLINE_W * k, OUTLINE));
-                f.stroke(&hook, line(thick, c));
-                f.fill(&dot, c);
+                f.stroke(&hook, line((HOOK_W + 2.0 * OUTLINE_W) * k, OUTLINE.into()));
+                f.stroke(&hook, line(HOOK_W * k, paint));
                 f.stroke(&dot, outline);
+                f.fill(&dot, grad);
             }
         }
         vec![f.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::quest as q;
+
+    fn lum(c: Color) -> f32 {
+        let f = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// v0.10.4: the golden ramp (exact colours, gold at the top, orange at
+    /// the bottom), a crisp outline against both ends and the parchment, and
+    /// the gold itself lighter than the parchment, so it pops (not dark).
+    #[test]
+    fn golden_marker_pops_on_parchment() {
+        let (top, bottom) = ramp(Tone::Ready);
+        assert_eq!(top, Color::from_rgb8(0xff, 0xe1, 0x00));
+        assert_eq!(bottom, Color::from_rgb8(0xff, 0x8e, 0x00));
+        assert!(lum(top) > lum(bottom), "bright at the top");
+        for c in [top, bottom] {
+            assert!(contrast(OUTLINE, c) >= 7.0, "crisp edge on {c:?}");
+        }
+        assert!(contrast(OUTLINE, q::PARCHMENT) >= 7.0);
+        assert!(
+            lum(top) > lum(q::PARCHMENT),
+            "the gold is brighter than the page"
+        );
+        // Grey (working / waiting) is still clearly grey, outlined the same.
+        let (gt, gb) = ramp(Tone::Waiting);
+        assert!(gt.r == gt.g && gt.g == gt.b && gb.r == gb.g && lum(gt) > lum(gb));
+        assert!(contrast(OUTLINE, gb) >= 4.5);
+        // Chunky at the 16 x 24 size: the colour is wider than its outline.
+        const { assert!(HOOK_W > 3.0 * OUTLINE_W && DOT_R > 2.0 * OUTLINE_W) };
     }
 }

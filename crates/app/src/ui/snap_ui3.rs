@@ -535,6 +535,11 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
             tray_app(false, false),
         ),
         (
+            "topbar-pill-needs-you",
+            "v0.10.4: top bar, panel closed: the pill reads '1 needs you' in its fixed slot",
+            tray_app(true, false),
+        ),
+        (
             "tray-running-and-done",
             "Activity tray after closing the panels: running + finished",
             tray_app(false, true),
@@ -1225,6 +1230,21 @@ pub fn animations() -> Vec<super::snap::Anim> {
                     let _ = a.update(Message::SyncNow);
                     if let Some(e) = a.tray.list.last_mut() {
                         e.since = t0;
+                    }
+                })
+            },
+        ),
+        (
+            "act-close",
+            "v0.10.4: the Act drawer closes: it slides out with its conversation and dock",
+            |t| {
+                at(demo_app(demo::snapshot()), t, |a, t0| {
+                    a.agent_missing = false;
+                    a.drawn = true;
+                    let _ = a.update(Message::ActFor(super::FixSubject::Matter(1)));
+                    a.close_modal();
+                    if let Some(c) = a.closing.as_mut() {
+                        c.since = t0;
                     }
                 })
             },

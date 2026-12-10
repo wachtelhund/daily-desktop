@@ -65,6 +65,7 @@ mod summary;
 mod sync_now;
 mod textfit;
 mod tray;
+mod undo;
 mod update_pill;
 mod widgets;
 
@@ -160,6 +161,8 @@ const CASCADE_MAX: usize = 8;
 
 /// How often the clock ticks (now line, relative times, day change).
 const CLOCK_TICK: Duration = Duration::from_secs(60);
+/// How often running frames re-check that the window is still on screen.
+const VISIBILITY_PROBE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -214,6 +217,26 @@ pub enum FixSubject {
     Item(Sel),
     /// An agent matter (index into `Snapshot::matters`).
     Matter(u32),
+}
+
+/// Whether closing `m` plays the slide-out: side panels (Act / AI,
+/// Activity) once the window has drawn, unless Reduce motion is on (then
+/// they just close). The palette, help and menus always just go.
+fn slides_out(m: &Modal, drawn: bool, reduced: bool) -> bool {
+    matches!(m, Modal::Ai(_) | Modal::Tray) && drawn && !reduced
+}
+
+/// A side panel that just closed (v0.10.4): what it showed, kept until its
+/// slide-out ends so it never slides away empty. Cleared once the slide is
+/// done, or at once when another modal opens (reopening mid-close).
+#[derive(Debug)]
+struct Closing {
+    modal: Modal,
+    since: Instant,
+    /// The Act chat it showed (the panel's conversation, composer, dock).
+    chat: Option<chat::Chat>,
+    /// The Act box it showed.
+    compose: Option<fix::Compose>,
 }
 
 #[derive(Debug)]
@@ -279,6 +302,9 @@ pub struct App {
     drawn: bool,
     /// Frame clock for motion (advances only while something animates).
     clock: motion::Clock,
+    /// When the window's visibility was last asked (at most every
+    /// [`VISIBILITY_PROBE`] while frames run).
+    visibility_probed: Instant,
     /// When the current page was entered by navigation (view transition).
     page_since: Instant,
     /// Origin of the card entrance cascade (boot and page changes).
@@ -288,10 +314,13 @@ pub struct App {
     handles: Handles,
     shortcuts: keys::Shortcuts,
     modal: Option<Modal>,
-    /// A side panel (AI, Activity) that just closed, drawn sliding out.
-    closing: Option<(Modal, Instant)>,
+    /// A side panel (AI, Activity) that just closed, drawn sliding out with
+    /// the content it had (v0.10.4).
+    closing: Option<Closing>,
     /// One-line feedback in the rail ("Kopierat", "Synkar …").
     notice: Option<&'static str>,
+    /// The 5 s Undo toast after Resolve / Snooze (v0.10.4, `ui/undo.rs`).
+    undo: Option<undo::Toast>,
 
     // Mail
     sel_mail: Option<String>,
@@ -442,6 +471,8 @@ pub enum Message {
     OpenMatter(u32),
     /// "Mark resolved": the user closes the matter (it stays closed).
     Resolve(u32),
+    /// The Undo toast's Undo (or ⌘Z): put the last resolve / snooze back.
+    Undo,
     CloseMatter,
     /// Ongoing detail: show/hide the Sources chips.
     ToggleSources,
@@ -581,6 +612,7 @@ impl App {
             update: UpdateState::Idle,
             load_error,
             drawn: false,
+            visibility_probed: Instant::now(),
             clock: motion::Clock::new(boot_t),
             page_since: boot_t - Duration::from_secs(60),
             cards_since: boot_t,
@@ -590,6 +622,7 @@ impl App {
             modal: None,
             closing: None,
             notice: None,
+            undo: None,
             sel_mail: None,
             anim_bench: None,
             matter_open: None,
@@ -651,7 +684,7 @@ impl App {
             || self
                 .closing
                 .as_ref()
-                .is_some_and(|(_, t)| self.panel_progress(*t) >= 0.999)
+                .is_some_and(|c| self.panel_progress(c.since) >= 0.999)
         {
             self.closing = None;
         }
@@ -687,6 +720,15 @@ impl App {
             || self.fixes.animating()
             || self.tray.animating(Instant::now())
             || matches!(self.modal, Some(Modal::Tray));
+    }
+
+    /// Ask AppKit whether the window is on screen; unknown keeps the last
+    /// answer.
+    fn probe_visibility(&mut self, t: Instant) {
+        self.visibility_probed = t;
+        if let Some(v) = visibility() {
+            self.clock.visible = v;
+        }
     }
 
     /// Tick/untick a next step: local at once (kept across pushes), and the
@@ -741,6 +783,11 @@ impl App {
         if m.state == daily_core::matters::MatterState::Done {
             return;
         }
+        let before = undo::Undone::Resolve {
+            state: m.state,
+            updated_at: m.updated_at,
+        };
+        let id = m.id.clone();
         let shown = if self.agent_live {
             match crate::agent::close_matter(&m.id) {
                 Ok(m) => m,
@@ -759,6 +806,8 @@ impl App {
         if let Some(m) = shown {
             self.show_matter(m);
         }
+        let open = self.matter_open.clone();
+        self.offer_undo(&id, before, open);
     }
 
     /// A push changed the Ongoing cards: remember where each one was so the
@@ -2266,15 +2315,23 @@ impl App {
     }
 
     fn close_modal(&mut self) {
-        self.fixes.compose = None;
-        self.chat = None;
-        // Side panels slide out; the palette and help just go.
-        if let Some(m @ (Modal::Ai(_) | Modal::Tray)) = self.modal.take()
-            && self.drawn
+        // The open chat and Act box leave the app now (nothing acts on them
+        // any more) but go with the panel, so it slides out showing them.
+        let compose = self.fixes.compose.take();
+        let chat = self.chat.take();
+        // Side panels slide out; the palette and help just go, and so does
+        // everything with Reduce motion on.
+        if let Some(modal) = self.modal.take()
+            && slides_out(&modal, self.drawn, motion::reduced())
         {
-            let t = Instant::now();
-            self.clock.keep_until(t + motion::dur::PANEL);
-            self.closing = Some((m, t));
+            let since = Instant::now();
+            self.clock.keep_until(since + motion::dur::PANEL);
+            self.closing = Some(Closing {
+                modal,
+                since,
+                chat,
+                compose,
+            });
         }
     }
 
@@ -2519,6 +2576,16 @@ impl App {
                 Task::none()
             }
             A::Activate | A::Delete | A::Digit(_) => Task::none(),
+            // ⌘1–⌘4: the same one-tap actions, also while typing (v0.10.4).
+            A::Quick(c) if self.chat.is_some() && matches!(self.modal, Some(Modal::Ai(_))) => {
+                self.quick_send(c as u8 - b'1');
+                Task::none()
+            }
+            A::Quick(_) => Task::none(),
+            A::Undo => {
+                self.undo_last();
+                Task::none()
+            }
             A::Snooze => self.snooze_key(),
             A::ShowSnoozed => self.shift_z(),
             A::CommandEnter => match &self.modal {
@@ -2575,6 +2642,7 @@ impl App {
             Message::StepToggle(mi, si) => return self.step_toggle(mi, si),
             Message::StepSelect(mi, si) => self.step_select(mi, si),
             Message::Resolve(mi) => self.mark_resolved(mi),
+            Message::Undo => self.undo_last(),
             Message::Snooze(m) => return self.on_snooze(m),
             Message::Bus(Bus::Sync(e)) => {
                 trace_bus(&e);
@@ -2671,6 +2739,11 @@ impl App {
             }
             Message::Frame(t) => {
                 self.clock.tick(t);
+                // Frames run: check now and then that the window is still on
+                // screen (minimized / hidden / covered stops ambient motion).
+                if t.saturating_duration_since(self.visibility_probed) >= VISIBILITY_PROBE {
+                    self.probe_visibility(t);
+                }
                 if self.anim_bench.is_some() {
                     return bench::anim_frame(self, t);
                 }
@@ -2678,13 +2751,25 @@ impl App {
                     return task;
                 }
             }
+            // Focus only decides banners. Motion and live updates keep
+            // running while the window is visible but unfocused (v0.10.4).
             Message::Focus(f) => {
-                self.clock.focused = f;
                 crate::notify::set_app_active(f);
+                if f {
+                    self.clock.visible = true;
+                } else {
+                    self.probe_visibility(Instant::now());
+                }
             }
             Message::Notify(ev) => return self.on_notify(ev),
             Message::SyncNow => return self.sync_now(),
             Message::Second => {
+                self.expire_undo(Instant::now());
+                // Paused off screen: resume once the window shows again
+                // (uncovered without being focused).
+                if !self.clock.visible {
+                    self.probe_visibility(Instant::now());
+                }
                 if let Some(c) = &mut self.chat
                     && c.memory.refresh(&c.matter_id)
                 {
@@ -2698,6 +2783,7 @@ impl App {
                 }
             }
             Message::Tick => {
+                self.expire_undo(Instant::now());
                 self.tray.prune(Instant::now());
                 self.now = Local::now();
                 self.notice = None;
@@ -3010,13 +3096,10 @@ fn subscription(app: &App) -> Subscription<Message> {
     // The "Sync now" countdown redraws once a second, only while it counts.
     // Also while a matter chat is open: it re-reads memory when the store
     // revision moves (agent results, `nod ingest memory`).
-    if !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready)
-        || app.chat.is_some()
-        || app.pair.waiting()
-    {
+    if wants_second(app) {
         base.push(Subscription::run(second_stream));
     }
-    if app.drawn && app.clock.animating() {
+    if wants_frames(app) {
         Subscription::batch(
             base.into_iter()
                 .chain([iced::window::frames().map(Message::Frame)]),
@@ -3030,6 +3113,22 @@ fn subscription(app: &App) -> Subscription<Message> {
                 .chain([iced::window::frames().map(|_| Message::Drawn)]),
         )
     }
+}
+
+/// The once-a-second stream: the "Sync now" countdown, an open matter chat,
+/// pairing, and (v0.10.4) a window paused off screen waiting to show again.
+fn wants_second(app: &App) -> bool {
+    !matches!(app.sync_gate(Instant::now()), sync_now::Gate::Ready)
+        || app.chat.is_some()
+        || app.pair.waiting()
+        || app.undo.is_some()
+        || (!app.clock.visible && app.clock.continuous)
+}
+
+/// Window frames: only while something animates and the window is on
+/// screen. Focus plays no part (v0.10.4).
+fn wants_frames(app: &App) -> bool {
+    app.drawn && app.clock.animating()
 }
 
 fn on_event(e: iced::Event, status: iced::event::Status, _: iced::window::Id) -> Option<Message> {
@@ -3184,6 +3283,16 @@ fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn view_inner(app: &App) -> Element<'_, Message> {
+    let v = view_layers(app);
+    // The Undo toast floats over everything (v0.10.4); it takes no clicks
+    // outside its own pill.
+    match undo::view(app).filter(|_| !app.first_run.is_first_run()) {
+        Some(t) => stack![v, t].into(),
+        None => v,
+    }
+}
+
+fn view_layers(app: &App) -> Element<'_, Message> {
     let first = app.first_run.is_first_run();
     let body = if first {
         // Before setup the first-run screen is the ONLY thing shown (first_run.rs).
@@ -3198,11 +3307,13 @@ fn view_inner(app: &App) -> Element<'_, Message> {
     let base: Element<'_, Message> = base.into();
     let Some(modal) = app.modal.as_ref().filter(|_| !first) else {
         // A side panel that just closed slides out over the page.
-        if let Some((m, t)) = &app.closing {
-            let p = app.panel_progress(*t);
+        if let Some(c) = &app.closing {
+            let p = app.panel_progress(c.since);
             if p < 0.999 && !first {
-                let sheet = match m {
-                    Modal::Ai(s) => ai_sheet::view(app, s),
+                let sheet = match &c.modal {
+                    Modal::Ai(s) => {
+                        ai_sheet::view_with(app, s, c.chat.as_ref(), c.compose.as_ref())
+                    }
                     _ => tray::panel(app),
                 };
                 let out = anim::slide_from(
@@ -3593,6 +3704,81 @@ mod tests {
         a
     }
 
+    /// v0.10.4: an app with the agent "working" sweep running (continuous
+    /// motion), drawn, and the visibility probe answering `vis`.
+    fn working_app(vis: Option<bool>) -> App {
+        VISIBLE.with(|c| c.set(vis));
+        let mut a = home(1);
+        a.drawn = true;
+        let _ = super::update(&mut a, Message::DoIt(0, None));
+        a.close_modal();
+        a.after_update(a.page, false);
+        assert!(a.clock.continuous, "a pending Do it sweeps");
+        a
+    }
+
+    /// Frames run (Reduce motion, a process-wide flag other tests flip, stops
+    /// ambient motion on purpose).
+    fn frames(a: &App) -> bool {
+        wants_frames(a) || motion::reduced()
+    }
+
+    #[test]
+    fn unfocused_but_visible_keeps_animating() {
+        let mut a = working_app(Some(true));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(a.clock.visible);
+        assert!(frames(&a), "unfocused + visible: frames keep coming");
+        // Frames keep advancing the clock (and re-probe: still visible).
+        let t = a.clock.now + Duration::from_secs(1);
+        let _ = super::update(&mut a, Message::Frame(t));
+        assert_eq!(a.clock.now, t);
+        assert!(a.clock.visible && frames(&a));
+        // Live data still lands while unfocused: the minute tick rebuilds.
+        let _ = super::update(&mut a, Message::Tick);
+        assert!(frames(&a));
+        VISIBLE.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn minimized_or_covered_pauses_and_resumes_when_shown() {
+        // Minimized (or ⌘H, or fully covered) when focus goes.
+        let mut a = working_app(Some(false));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(!a.clock.visible);
+        assert!(!wants_frames(&a), "off screen: no frames");
+        assert!(wants_second(&a), "a slow check waits for it to show");
+        // Uncovered without being focused: the next second resumes motion.
+        VISIBLE.with(|c| c.set(Some(true)));
+        let _ = super::update(&mut a, Message::Second);
+        assert!(a.clock.visible && frames(&a));
+        // Covered while frames run: the frame probe pauses it.
+        VISIBLE.with(|c| c.set(Some(false)));
+        let t = Instant::now() + VISIBILITY_PROBE;
+        let _ = super::update(&mut a, Message::Frame(t));
+        assert!(!wants_frames(&a));
+        // Focus brings it back at once.
+        let _ = super::update(&mut a, Message::Focus(true));
+        assert!(a.clock.visible && frames(&a));
+        VISIBLE.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn idle_and_unfocused_is_no_redraw_loop() {
+        VISIBLE.with(|c| c.set(Some(false)));
+        let mut a = home(1);
+        a.drawn = true;
+        a.clock.tick(Instant::now() + Duration::from_secs(5));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(!a.clock.continuous);
+        assert!(!wants_frames(&a), "nothing animates: no frames");
+        assert!(!wants_second(&a), "and no visibility polling");
+        // Unknown visibility keeps the last answer.
+        VISIBLE.with(|c| c.set(None));
+        let _ = super::update(&mut a, Message::Focus(false));
+        assert!(!a.clock.visible);
+    }
+
     /// v0.10.4: a matter with one proposed action carrying a draft (subject + body).
     fn home_with_draft() -> App {
         let mut a = home(1);
@@ -3772,6 +3958,106 @@ mod tests {
         assert!(!on_home(&a, "Open"));
     }
 
+    /// v0.10.4: the one-tap set follows the matter's source fields, never its
+    /// tags: a tagged email matter (with a loose "issue" ref) sends "Draft a
+    /// reply", a real PR sends "Summarize & review".
+    #[test]
+    fn one_tap_category_comes_from_the_sources() {
+        use daily_core::matters::{MatterSource, MatterSourceType as S};
+        let src = |kind, r: &str, url: Option<&str>| MatterSource {
+            kind,
+            reference: r.into(),
+            label: "l".into(),
+            url: url.map(Into::into),
+            source_id: None,
+        };
+        let sent = |a: &App| match a.agent_out.last() {
+            Some(fix::Outgoing::Act { prompt, .. }) => prompt.clone(),
+            other => panic!("not an act: {other:?}"),
+        };
+        let mut a = home(2);
+        a.snap.matters[0].tags = vec!["#bess".into(), "#resilion".into()];
+        a.snap.matters[0].sources = vec![src(S::Issue, "#bess", None), src(S::Mail, "msg-1", None)];
+        a.snap.matters[1].sources = vec![src(
+            S::Pr,
+            "Release",
+            Some("https://code.example.com/example/app/pull/412"),
+        )];
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let _ = a.update(Message::Quick(0));
+        assert!(sent(&a).starts_with("Draft a reply for this matter: Matter 0."));
+        a.close_modal();
+        let _ = a.update(Message::ActFor(FixSubject::Matter(1)));
+        let _ = a.update(Message::Quick(0));
+        assert!(sent(&a).starts_with("Summarize & review for this matter: Matter 1."));
+    }
+
+    /// v0.10.4: a closing Act drawer keeps its content (the chat) through the
+    /// whole slide-out, then lets it go; the live app has no chat meanwhile.
+    #[test]
+    fn closing_drawer_keeps_its_content_until_the_slide_ends() {
+        let mut a = home(2);
+        a.drawn = true;
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        assert!(a.chat.is_some() && a.modal.is_some());
+        let _ = update(&mut a, Message::CloseModal);
+        assert!(a.modal.is_none());
+        assert!(a.chat.is_none(), "nothing acts on a closed chat");
+        let c = a.closing.as_ref().expect("the drawer slides out");
+        assert!(matches!(c.modal, Modal::Ai(_)));
+        assert_eq!(c.chat.as_ref().map(|c| c.matter_id.as_str()), Some("m-0"));
+        let since = c.since;
+        // Halfway through the slide: still there, with its content.
+        let _ = update(&mut a, Message::Frame(since + motion::dur::PANEL / 2));
+        assert!(a.closing.as_ref().is_some_and(|c| c.chat.is_some()));
+        // The slide ends: unmounted.
+        let _ = update(
+            &mut a,
+            Message::Frame(since + motion::dur::PANEL + Duration::from_millis(1)),
+        );
+        assert!(a.closing.is_none());
+        assert!(a.chat.is_none() && a.modal.is_none());
+    }
+
+    /// v0.10.4: reopening mid-close drops the closing snapshot and opens a
+    /// live drawer (no ghost panel, the new chat is the live one).
+    #[test]
+    fn reopening_mid_close_opens_a_live_drawer() {
+        let mut a = home(2);
+        a.drawn = true;
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        let _ = update(&mut a, Message::CloseModal);
+        let since = a.closing.as_ref().map(|c| c.since).expect("closing");
+        let _ = update(&mut a, Message::Frame(since + motion::dur::PANEL / 3));
+        // The same matter again, and then another one.
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(0)));
+        assert!(a.closing.is_none());
+        assert!(matches!(a.modal, Some(Modal::Ai(_))));
+        assert_eq!(a.chat.as_ref().map(|c| c.matter_id.as_str()), Some("m-0"));
+        let _ = update(&mut a, Message::CloseModal);
+        let _ = update(&mut a, Message::ActFor(FixSubject::Matter(1)));
+        assert!(a.closing.is_none());
+        assert_eq!(a.chat.as_ref().map(|c| c.matter_id.as_str()), Some("m-1"));
+        // Closing the reopened drawer slides out with its own chat.
+        let _ = update(&mut a, Message::CloseModal);
+        assert!(a.closing.as_ref().is_some_and(|c| c.chat.is_some()));
+    }
+
+    /// v0.10.4: side panels slide out once drawn, never with Reduce motion
+    /// on (they just close) and never before the first frame; the palette,
+    /// help and menus always just go.
+    #[test]
+    fn which_panels_slide_out() {
+        let ai = Modal::Ai(Box::new(ai_sheet::Sheet::new(&home(1), None)));
+        assert!(slides_out(&ai, true, false));
+        assert!(slides_out(&Modal::Tray, true, false));
+        assert!(!slides_out(&ai, true, true));
+        assert!(!slides_out(&Modal::Tray, true, true));
+        assert!(!slides_out(&ai, false, false));
+        assert!(!slides_out(&Modal::Palette, true, false));
+        assert!(!slides_out(&Modal::Help, true, false));
+    }
+
     /// v0.10.2: a one-tap action in Act sends exactly what typing its text
     /// and pressing Send would (same Act request, same target), the matter
     /// shows it working at once, and nothing else goes out while it is in
@@ -3827,6 +4113,176 @@ mod tests {
         let n = c.agent_out.len();
         let _ = c.update(Message::Key(keys::Press::plain(keys::K::Char('1'))));
         assert_eq!(c.agent_out.len(), n);
+    }
+
+    /// v0.10.4: ⌘1–⌘4 press Act's one-tap actions also while the composer
+    /// has the key (a plain digit there is just typed).
+    #[test]
+    fn command_digits_send_one_tap_actions_while_typing() {
+        let mut a = home(2);
+        let _ = a.update(Message::ActFor(FixSubject::Matter(0)));
+        let n = a.agent_out.len();
+        let typing = |k: char, command: bool| {
+            Message::Key(keys::Press {
+                command,
+                captured: true,
+                ..keys::Press::plain(keys::K::Char(k))
+            })
+        };
+        let _ = a.update(typing('3', false));
+        assert_eq!(a.agent_out.len(), n, "a typed digit is text");
+        let _ = a.update(typing('3', true));
+        assert_eq!(a.agent_out.len(), n + 1);
+        let want = quick::prompt(&quick::for_matter(&a.snap.matters[0])[2], "Matter 0");
+        match a.agent_out.last() {
+            Some(fix::Outgoing::Act { prompt, .. }) => assert_eq!(prompt, &want),
+            other => panic!("not an act: {other:?}"),
+        }
+        // In flight: ⌘2 does not send twice.
+        let _ = a.update(typing('2', true));
+        assert_eq!(a.agent_out.len(), n + 1);
+        // No Act open: ⌘1 is nothing.
+        let mut b = home(1);
+        let n = b.agent_out.len();
+        let _ = b.update(typing('1', true));
+        assert_eq!(b.agent_out.len(), n);
+    }
+
+    /// v0.10.4: Resolve shows `Resolved · Undo`; Undo (button or ⌘Z) puts
+    /// the state, the list position and the open matter page back.
+    #[test]
+    fn undo_after_resolve_restores_the_exact_state() {
+        use daily_core::matters::MatterState as S;
+        let mut a = home(3);
+        a.snap.matters[1].state = S::Waiting;
+        a.rebuild();
+        let before = a.snap.matters[1].clone();
+        let order = shown(&a);
+        let _ = a.update(Message::OpenMatter(1));
+        let _ = a.update(Message::Resolve(1));
+        assert_eq!(a.snap.matters[1].state, S::Done);
+        let t = a.undo.as_ref().expect("toast");
+        assert_eq!(t.label(), "Resolved");
+        // Off the matter page meanwhile (Back), then Undo.
+        let _ = a.update(Message::CloseMatter);
+        let _ = a.update(Message::Undo);
+        assert!(a.undo.is_none());
+        assert_eq!(a.snap.matters[1].state, S::Waiting);
+        assert_eq!(a.snap.matters[1].updated_at, before.updated_at);
+        let _ = a.update(Message::CloseMatter);
+        a.after_update(Page::Ongoing, false);
+        assert_eq!(shown(&a), order, "back in its place");
+        // ⌘Z does the same; a second ⌘Z has nothing left to undo.
+        let s0 = a.snap.matters[0].state;
+        let _ = a.update(Message::Resolve(0));
+        let cz = Message::Key(keys::Press {
+            command: true,
+            ..keys::Press::plain(keys::K::Char('z'))
+        });
+        let _ = a.update(cz.clone());
+        assert_eq!(a.snap.matters[0].state, s0);
+        let _ = a.update(cz);
+        assert_eq!(a.snap.matters[0].state, s0);
+        // Quest wording.
+        let _ = a.update(Message::Resolve(2));
+        crate::theme::set_kind(crate::theme::Kind::Quest);
+        assert_eq!(a.undo.as_ref().map(|t| t.label()), Some("Completed"));
+        crate::theme::set_kind(crate::theme::Kind::Classic);
+    }
+
+    /// v0.10.4: the store side of Undo: the close record goes and the
+    /// matter reads as before, with content the agent pushed meanwhile.
+    #[test]
+    fn undo_resolve_in_the_store_forgets_the_close() {
+        use daily_core::matters::MatterState as S;
+        let (d, store) = temp_store("undo-resolve");
+        let mut m = snap_ui3::matter();
+        m.state = S::Blocked;
+        store.upsert_shared(std::slice::from_ref(&m)).unwrap();
+        let t = chrono::Utc::now();
+        crate::agent::close_matter_in(&store, &m.id, crate::agent::ClosedBy::User, t).unwrap();
+        let mut newer = m.clone();
+        newer.state = S::Done;
+        newer.status = "Pushed meanwhile".into();
+        store.upsert_shared(std::slice::from_ref(&newer)).unwrap();
+        let shown = crate::agent::reopen_matter_in(&store, &m.id, S::Blocked, m.updated_at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.state, S::Blocked);
+        assert_eq!(shown.updated_at, m.updated_at);
+        assert_eq!(shown.status, "Pushed meanwhile");
+        assert!(crate::agent::closed_matters(&store).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// v0.10.4: Snooze shows `Snoozed · Undo`; Undo wakes it into its old
+    /// place with the focus ring and the matter page back. A new action
+    /// replaces the toast; after 5 s it is gone and ⌘Z does nothing.
+    #[test]
+    fn undo_after_snooze_and_the_toast_rules() {
+        let mut a = home(3);
+        let order = shown(&a);
+        a.find.focus = Some("m-1".into());
+        let _ = a.update(Message::OpenMatter(1));
+        let _ = a.update(Message::Snooze(snooze::Msg::Menu(1)));
+        let _ = a.update(Message::Snooze(snooze::Msg::Pick(
+            crate::snooze::Preset::Tomorrow,
+        )));
+        assert!(a.is_snoozed("m-1"));
+        assert!(a.matter_open.is_none(), "snoozing leaves the page");
+        assert_eq!(a.undo.as_ref().map(|t| t.label()), Some("Snoozed"));
+        let _ = a.update(Message::Undo);
+        assert!(!a.is_snoozed("m-1"));
+        assert_eq!(a.matter_open.as_deref(), Some("m-1"));
+        assert_eq!(a.find.focus.as_deref(), Some("m-1"));
+        let _ = a.update(Message::CloseMatter);
+        a.after_update(Page::Ongoing, false);
+        assert_eq!(shown(&a), order);
+        // One toast at a time: a resolve replaces the snooze toast.
+        let _ = a.update(Message::Snooze(snooze::Msg::Menu(0)));
+        let _ = a.update(Message::Snooze(snooze::Msg::Pick(
+            crate::snooze::Preset::Hour,
+        )));
+        let _ = a.update(Message::Resolve(2));
+        assert_eq!(a.undo.as_ref().map(|t| t.label()), Some("Resolved"));
+        let _ = a.update(Message::Undo);
+        assert!(a.is_snoozed("m-0"), "only the last action is undone");
+        // Expired: the tick drops it, Undo is a no-op.
+        let _ = a.update(Message::Resolve(2));
+        if let Some(t) = &mut a.undo {
+            t.since -= undo::WINDOW;
+        }
+        a.clock.now = Instant::now();
+        assert!(undo::view(&a).is_none());
+        let _ = a.update(Message::Tick);
+        assert!(a.undo.is_none());
+        let _ = a.update(Message::Undo);
+        assert_eq!(
+            a.snap.matters[2].state,
+            daily_core::matters::MatterState::Done
+        );
+    }
+
+    /// v0.10.4: the ready pill is one click: Message::Restart asks the
+    /// updater to install (it re-checks, swaps and relaunches).
+    #[test]
+    fn update_pill_restart_installs_in_one_click() {
+        let (sync, _s) = channel();
+        let (update, rx) = channel();
+        let mut a = App::new(fixtures::snapshot(), None, Handles { sync, update });
+        a.update = daily_updater::UpdateState::Ready {
+            version: "0.10.4".parse().unwrap(),
+        };
+        assert!(shell::update_pill(&a).is_some());
+        let _ = a.update(Message::Restart);
+        assert!(matches!(rx.try_recv(), Ok(UpdateAction::Install)));
+        a.update = daily_updater::UpdateState::Downloading {
+            version: "0.10.4".parse().unwrap(),
+        };
+        assert!(
+            shell::update_pill(&a).is_none(),
+            "no space while downloading"
+        );
     }
 
     /// v0.8.1 A: every kind of request on a matter works the card from the
@@ -4039,7 +4495,7 @@ mod tests {
         };
         push(&mut a, result(&rid, K::DoIt, R::NeedsYou, Some(p)));
         assert_eq!(at(&a), mk(G::Question, T::Ready));
-        // Colours: yellow #ffd100, grey #9d9d9d, dark outline.
+        // Colours (v0.10.4): gold #ffe100 -> orange #ff8e00, a grey ramp, dark outline.
         let rgb = |c: iced::Color| {
             (
                 (c.r * 255.0).round() as u8,
@@ -4047,8 +4503,16 @@ mod tests {
                 (c.b * 255.0).round() as u8,
             )
         };
-        assert_eq!(rgb(marker::fill(T::Ready)), (0xff, 0xd1, 0x00));
-        assert_eq!(rgb(marker::fill(T::Waiting)), (0x9d, 0x9d, 0x9d));
+        let (top, bottom) = marker::ramp(T::Ready);
+        assert_eq!(
+            (rgb(top), rgb(bottom)),
+            ((0xff, 0xe1, 0x00), (0xff, 0x8e, 0x00))
+        );
+        let (top, bottom) = marker::ramp(T::Waiting);
+        assert_eq!(
+            (rgb(top), rgb(bottom)),
+            ((0xbc, 0xbc, 0xbc), (0x89, 0x89, 0x89))
+        );
         assert_eq!(rgb(marker::OUTLINE), (0x1a, 0x10, 0x00));
     }
 
@@ -4870,5 +5334,24 @@ mod tests {
         })));
         assert!(!a.first_run.is_first_run());
         assert!(a.snap.setup_complete);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: what the visibility probe answers (`None` = unknown).
+    static VISIBLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the window is on screen (AppKit's occlusion state), `None` when
+/// unknown.
+fn visibility() -> Option<bool> {
+    #[cfg(test)]
+    {
+        VISIBLE.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        daily_notify::app_visible()
     }
 }

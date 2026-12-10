@@ -290,6 +290,22 @@ pub fn pill(hot: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// The top-bar pill's text on its parchment plate (v0.10.4): crisp ink.
+/// The bar around it is stone, whose light stone colours would vanish on
+/// the plate, so the parchment values are used directly: body and muted
+/// text as they are, state colours (needs you, failed) inked.
+pub fn pill_ink(c: theme::Tok) -> Color {
+    if c == color::TEXT || c == color::TEXT_MUTED {
+        c.quest
+    } else {
+        ink(c.quest)
+    }
+}
+
+/// The badge's digits: gold on its red plate (the stone text-on-accent is
+/// dark and vanished into the red).
+pub const BADGE_INK: Color = q::GOLD;
+
 /// The unseen count: a red plate with gold digits and a gold trim.
 pub fn badge(_: &Theme) -> container::Style {
     container::Style {
@@ -357,6 +373,39 @@ mod tests {
                 assert!(c >= min, "{name}: {c:.2} < {min} on {bg:?}");
             }
         }
+    }
+
+    /// v0.10.4: every top-bar pill state reads on every face of its
+    /// parchment plate (idle, hovered, pressed), and the badge digits on red.
+    #[test]
+    fn pill_states_meet_wcag_aa() {
+        let base = color::SURFACE.quest;
+        let deep = color::SURFACE_ACTIVE.quest;
+        let light = mix(q::PARCHMENT, Color::WHITE, 0.4);
+        let plates = [
+            ("idle", base),
+            ("idle low", deep),
+            ("hovered", mix(base, light, 0.4)),
+            ("pressed", mix(deep, q::PARCHMENT_EDGE, 0.3)),
+        ];
+        let states = [
+            ("needs you", pill_ink(color::ACCENT)),
+            ("running", pill_ink(color::TEXT)),
+            ("running glyph", pill_ink(color::TEXT_MUTED)),
+            ("failed", pill_ink(color::URGENT)),
+            ("quiet", pill_ink(color::TEXT_MUTED)),
+        ];
+        for (p, bg) in plates {
+            for (st, fg) in states {
+                let c = contrast(fg, bg);
+                assert!(c >= 4.5, "{st} on {p}: {c:.2}");
+            }
+        }
+        let c = contrast(BADGE_INK, q::RED);
+        assert!(c >= 4.5, "badge: {c:.2}");
+        // The old pill: light stone text on the plate, dark digits on red.
+        assert!(contrast(color::ACCENT.stone, base) < 4.5);
+        assert!(contrast(color::TEXT_ON_ACCENT.stone, q::RED) < 4.5);
     }
 
     #[test]

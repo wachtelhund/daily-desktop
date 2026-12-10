@@ -1154,33 +1154,69 @@ pub fn unanswered(since: Instant, now: Instant) -> bool {
 
 /// The "working" sweep: a bright, rounded segment travelling calmly along a
 /// visible track, [`theme::stroke::WORK_LINE`] tall (v0.10.3: chunkier).
-/// Static (centered) when motion is reduced.
+/// Static (centered) when motion is reduced. Always exactly one segment
+/// (v0.10.4): never stacked on another fill, clipped to the track as it
+/// enters and leaves ([`sweep_segment`]).
 pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     let p = if motion::reduced() {
         0.5
     } else {
         motion::cycle(since, motion::dur::BREATHE, now)
     };
-    let seg = 0.28_f32;
-    let left = ((p * (1.0 + seg) - seg).max(0.0) * 1000.0) as u16;
-    let width =
-        ((seg.min(p * (1.0 + seg)).min((1.0 + seg) - p * (1.0 + seg))).max(0.02) * 1000.0) as u16;
-    let right = 1000u16.saturating_sub(left + width).max(1);
-    container(
-        row![
-            Space::new().width(Length::FillPortion(left.max(1))),
-            container(Space::new())
-                .width(Length::FillPortion(width.max(1)))
-                .height(Length::Fill)
-                .style(theme::agent_segment),
-            Space::new().width(Length::FillPortion(right)),
-        ]
-        .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(theme::stroke::WORK_LINE))
-    .style(theme::agent_track)
-    .into()
+    let (left, width) = sweep_segment(p);
+    let mut r = iced::widget::Row::new();
+    if left > 0 {
+        r = r.push(Space::new().width(Length::FillPortion(left)));
+    }
+    r = r.push(
+        container(Space::new())
+            .width(Length::FillPortion(width))
+            .height(Length::Fill)
+            .style(theme::agent_segment),
+    );
+    let right = SWEEP_SCALE - left - width;
+    if right > 0 {
+        r = r.push(Space::new().width(Length::FillPortion(right)));
+    }
+    container(r.height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(theme::stroke::WORK_LINE))
+        .clip(true)
+        .style(theme::agent_track)
+        .into()
+}
+
+/// The track's length in [`sweep_segment`] units.
+pub const SWEEP_SCALE: u16 = 1000;
+/// The segment's length, a share of the track.
+const SWEEP_SEG: f32 = 0.28;
+/// The least visible length while it enters / leaves (a share of the track).
+const SWEEP_MIN: f32 = 0.02;
+
+/// The working segment at phase `p` (0..1, wraps): `(left, width)` in
+/// [`SWEEP_SCALE`] units. The segment slides in from the left edge and out at
+/// the right, the part outside the track cut off; `left + width` never passes
+/// the track's end and `width` is never 0, so exactly one segment shows.
+pub fn sweep_segment(p: f32) -> (u16, u16) {
+    let p = if p.is_finite() {
+        p.rem_euclid(1.0)
+    } else {
+        0.0
+    };
+    // The segment's head travels from 0 to 1 + SEG, so it enters and leaves
+    // fully; its tail is the head less SEG. Visible part: clamped to [0, 1].
+    let head = p * (1.0 + SWEEP_SEG);
+    let a = (head - SWEEP_SEG).clamp(0.0, 1.0);
+    let b = head.clamp(0.0, 1.0);
+    let scale = f32::from(SWEEP_SCALE);
+    let min = (SWEEP_MIN * scale) as u16;
+    let mut left = (a * scale).round() as u16;
+    let mut width = ((b - a) * scale).round() as u16;
+    if width < min {
+        width = min;
+        left = left.min(SWEEP_SCALE - min);
+    }
+    (left, width.min(SWEEP_SCALE - left))
 }
 
 /// How far an action is along proposed -> approved -> sending -> sent.
@@ -1465,8 +1501,9 @@ pub(super) fn action_card<'a>(
             r.into()
         }
         ActionStatus::Approved | ActionStatus::Running | ActionStatus::Sending => column![
-            // Determinate stage with the agent's shimmer on top while it works.
-            iced::widget::stack![progress(frac, color::ACCENT.get(), 1.0), sweep(since, now)],
+            // One working line (v0.10.4): the sweep alone, never stacked on
+            // the stage fill (that drew a second segment in the track).
+            sweep(since, now),
             muted(match st {
                 ActionStatus::Approved => "Approved. Waiting for your agent to start…",
                 ActionStatus::Sending => "Sending…",
@@ -1646,9 +1683,9 @@ pub fn sends_mail(a: &Action) -> bool {
     a.legacy_sends_mail()
 }
 
-/// The "Act" prompt box: tell the agent what to do with an item.
-pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
-    let c = fixes.compose.as_ref()?;
+/// The "Act" prompt box: tell the agent what to do with an item (the open
+/// panel's `Fixes::compose`, or a closing panel's snapshot of it).
+pub fn compose_box(c: &Compose) -> Element<'_, Message> {
     let ready = !c.content.text().trim().is_empty();
     let send = iced::widget::button(
         row![
@@ -1662,55 +1699,53 @@ pub fn composer(fixes: &Fixes) -> Option<Element<'_, Message>> {
     .padding([space::XS + space::XXS, space::LG])
     .style(theme::button_primary)
     .on_press_maybe(ready.then_some(Message::Fix(Msg::ComposeSend)));
-    Some(
-        container(
-            column![
-                row![
-                    text(kind_label(c.target.kind))
+    container(
+        column![
+            row![
+                text(kind_label(c.target.kind))
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::TEXT_MUTED),
+                column![
+                    text("ACT")
                         .size(size::SMALL)
                         .font(theme::SANS_SEMIBOLD)
                         .color(color::TEXT_MUTED),
-                    column![
-                        text("ACT")
-                            .size(size::SMALL)
-                            .font(theme::SANS_SEMIBOLD)
-                            .color(color::TEXT_MUTED),
-                        text(c.title.as_str())
-                            .size(size::BODY)
-                            .font(theme::SANS_SEMIBOLD)
-                            .wrapping(text::Wrapping::WordOrGlyph),
-                    ]
-                    .spacing(space::XXS)
-                    .width(Length::Fill),
+                    text(c.title.as_str())
+                        .size(size::BODY)
+                        .font(theme::SANS_SEMIBOLD)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                 ]
-                .spacing(space::MD)
-                .align_y(Alignment::Center),
-                text_editor(&c.content)
-                    .font(crate::theme::SANS.get())
-                    .id(ACT_INPUT_ID)
-                    .placeholder(super::summary::placeholder(&c.title))
-                    .on_action(|a| Message::Fix(Msg::ComposeAction(a)))
-                    .size(size::BODY)
-                    .height(Length::Fixed(theme::overlay::PROMPT_H))
-                    .padding(space::MD)
-                    .style(theme::editor),
-                row![
-                    muted("The item is attached. You approve every action.")
-                        .size(size::SMALL)
-                        .width(Length::Fill),
-                    super::widgets::ghost("Cancel", Some(Message::Fix(Msg::ComposeCancel))),
-                    send,
-                ]
-                .spacing(space::SM)
-                .align_y(Alignment::Center),
+                .spacing(space::XXS)
+                .width(Length::Fill),
             ]
-            .spacing(space::MD),
-        )
-        .padding(space::LG)
-        .width(Length::Fill)
-        .style(theme::fix_card(color::ACCENT.get(), true))
-        .into(),
+            .spacing(space::MD)
+            .align_y(Alignment::Center),
+            text_editor(&c.content)
+                .font(crate::theme::SANS.get())
+                .id(ACT_INPUT_ID)
+                .placeholder(super::summary::placeholder(&c.title))
+                .on_action(|a| Message::Fix(Msg::ComposeAction(a)))
+                .size(size::BODY)
+                .height(Length::Fixed(theme::overlay::PROMPT_H))
+                .padding(space::MD)
+                .style(theme::editor),
+            row![
+                muted("The item is attached. You approve every action.")
+                    .size(size::SMALL)
+                    .width(Length::Fill),
+                super::widgets::ghost("Cancel", Some(Message::Fix(Msg::ComposeCancel))),
+                send,
+            ]
+            .spacing(space::SM)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(space::MD),
     )
+    .padding(space::LG)
+    .width(Length::Fill)
+    .style(theme::fix_card(color::ACCENT.get(), true))
+    .into()
 }
 
 /// "Run again" (a new request for the same thing; reopening never sends
@@ -1971,6 +2006,53 @@ pub fn agent_name(app: &App) -> &str {
 mod tests {
     use super::*;
     use daily_core::ProposalActionType as ActionType;
+
+    /// v0.10.4: over the whole animation phase the working line is exactly
+    /// one segment, inside the track, that enters at the left edge, travels
+    /// right without jumping back, and leaves at the right edge.
+    #[test]
+    fn sweep_is_one_segment_inside_the_track_over_the_whole_phase() {
+        let n = 10_000;
+        let mut prev_left = 0u16;
+        let mut prev_right = 0u16;
+        for i in 0..n {
+            let p = i as f32 / n as f32;
+            let (left, width) = sweep_segment(p);
+            assert!(width > 0, "p={p}: no segment");
+            assert!(
+                left + width <= SWEEP_SCALE,
+                "p={p}: overflows ({left}+{width})"
+            );
+            // Never wider than the segment itself (no second piece glued on).
+            assert!(
+                f32::from(width) <= SWEEP_SEG * f32::from(SWEEP_SCALE) + 1.0,
+                "p={p}"
+            );
+            // Moves only forward within one cycle.
+            assert!(
+                left >= prev_left && left + width >= prev_right,
+                "p={p}: jumped back"
+            );
+            prev_left = left;
+            prev_right = left + width;
+        }
+        // Enters at the left edge, leaves at the right edge.
+        assert_eq!(sweep_segment(0.0).0, 0);
+        assert_eq!(
+            sweep_segment(0.999_9).0 + sweep_segment(0.999_9).1,
+            SWEEP_SCALE
+        );
+        // Wraps: 1.0 is the start again; out-of-range and NaN phases stay sane.
+        assert_eq!(sweep_segment(1.0), sweep_segment(0.0));
+        assert_eq!(sweep_segment(1.25), sweep_segment(0.25));
+        assert_eq!(sweep_segment(-0.75), sweep_segment(0.25));
+        let (l, w) = sweep_segment(f32::NAN);
+        assert!(w > 0 && l + w <= SWEEP_SCALE);
+        // Reduced motion (p = 0.5): one whole segment, fully inside.
+        let (l, w) = sweep_segment(0.5);
+        assert!(l > 0 && l + w < SWEEP_SCALE);
+        assert_eq!(w, (SWEEP_SEG * f32::from(SWEEP_SCALE)).round() as u16);
+    }
 
     fn target() -> Target {
         Target {

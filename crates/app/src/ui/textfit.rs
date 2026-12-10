@@ -6,6 +6,8 @@
 use std::borrow::Cow;
 
 pub const MONO_EM: f32 = 0.6;
+/// A conservative average glyph width of the UI fonts (Inter, the Quest serif).
+pub const SANS_EM: f32 = 0.5;
 
 /// `s` shortened with "…" so it fits `width` px at `size` px (`em` per glyph).
 pub fn fit(s: &str, width: f32, size: f32, em: f32) -> Cow<'_, str> {

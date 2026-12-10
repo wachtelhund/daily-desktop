@@ -21,6 +21,7 @@
 use iced::widget::{button, container};
 use iced::{Background, Border, Color, Font, Shadow, Theme, font};
 
+pub mod chat_style;
 pub mod quest_style;
 
 // ---------------------------------------------------------------------------
@@ -808,6 +809,23 @@ pub fn card(_: &Theme) -> container::Style {
     }
 }
 
+/// The Undo toast (v0.10.4): a raised surface pill with a hairline edge
+/// (Quest: a parchment slip). No glow: it is calm, not a call to act.
+pub fn undo_toast(_: &Theme) -> container::Style {
+    // Opaque in both looks: it floats over cards (Quest: a parchment slip).
+    let bg = if quest() {
+        color::BG_RAISED.get()
+    } else {
+        color::SURFACE_2.get()
+    };
+    container::Style {
+        background: Some(Background::Color(bg)),
+        border: border(color::BORDER_HOVER.get(), radius::MD),
+        text_color: Some(color::TEXT.get()),
+        ..Default::default()
+    }
+}
+
 /// Hero card (AI brief): a flat, slightly raised surface, hairline edge.
 pub fn card_accent(_: &Theme) -> container::Style {
     container::Style {
@@ -1452,14 +1470,18 @@ pub fn update_pill(c: Color, live: bool) -> impl Fn(&Theme) -> container::Style 
     }
 }
 
-/// Small accent button inside the update pill ("Restart").
-pub fn button_pill(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// The one-click update pill (v0.10.4): the calm pill look, the whole pill a
+/// button. Hover brightens its edge and tint (no lift, no glow storm).
+pub fn update_pill_button(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if hovered { c } else { alpha(c, 0.85) })),
-            text_color: color::TEXT_ON_ACCENT.get(),
-            border: border(c, radius::SM),
+            background: Some(Background::Color(alpha(c, if hot { 0.18 } else { 0.10 }))),
+            text_color: c,
+            border: border(
+                alpha(c, if hot { 1.0 } else { tone::EDGE_LIVE }),
+                radius::MD,
+            ),
             shadow: Shadow::default(),
             snap: true,
         }
@@ -1895,7 +1917,7 @@ mod tests {
             Box::new(row_item(true)),
             Box::new(chip(false)),
             Box::new(chip(true)),
-            Box::new(button_pill(color::OK.get())),
+            Box::new(update_pill_button(color::OK.get())),
             Box::new(thread_stub),
             Box::new(activity_pill(color::ACCENT.get())),
         ];

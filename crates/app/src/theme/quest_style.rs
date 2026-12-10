@@ -496,3 +496,130 @@ mod tests {
         }
     }
 }
+
+/// The Quest rarity aura (v0.10.4): no hard line around a card any more. A
+/// soft, feathered bloom radiates from behind the dark bevelled frame onto
+/// the parchment (several low-alpha layers of falling width, so the falloff
+/// is smooth and gaussian-like, no banding) and a faint glint in the same
+/// colour catches the outer edge of the bezel: an enchanted frame. Common
+/// has no bloom at all, only an ultra-subtle warm ivory glint. Legendary is
+/// the strongest, Rare the subtlest. `ui/aura.rs` draws it.
+pub mod aura {
+    use daily_core::matters::Rarity;
+    use iced::Color;
+
+    /// How far the bloom reaches outside the frame (px): its tail fades to
+    /// nothing before the neighbour 16 px away (blooms may only meet, near
+    /// zero, in the middle of the gap; they never touch another frame).
+    pub const REACH: f32 = 13.0;
+    /// The bloom layers' blur (px), widest first: each layer is the frame's
+    /// shape feathered over this distance; stacked they fall off smoothly.
+    pub const BLOOM_BLUR: [f32; 3] = [REACH, 7.0, 3.0];
+    /// Corner of the bloom's shape (px): the frame is square, the blur
+    /// rounds the light smoothly through the corner.
+    pub const CORNER: f32 = 2.0;
+    /// The glint on the bezel: a hairline this far inside the frame's edge.
+    pub const GLINT_INSET: f32 = 1.5;
+    pub const GLINT_W: f32 = 1.0;
+    /// Rare's spread (see [`layers`]).
+    pub const SPREAD: f32 = 1.5;
+    /// Common's glint: warm ivory, not the cool white of its badge.
+    pub const IVORY: Color = Color::from_rgb8(0xf6, 0xe9, 0xc6);
+
+    /// One rarity's layers: the bloom alphas (per [`BLOOM_BLUR`] layer), how
+    /// far the two tight layers sit out from the frame (px), and the glint's
+    /// alpha.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Layers {
+        pub bloom: [f32; 3],
+        pub spread: f32,
+        pub glint: f32,
+    }
+
+    /// The layers of rarity `r` (idle; working brightens them in alpha only).
+    pub fn layers(r: Rarity) -> Layers {
+        // Rare (v0.10.4 tune): blue is nearly opposite the parchment's tan,
+        // so a thin blue haze mixes to grey. Its light gathers in a slightly
+        // spread band close to the frame instead, where it reads as blue;
+        // its wide bloom stays the softest of the three.
+        let (bloom, spread, glint) = match r {
+            Rarity::Common => ([0.0, 0.0, 0.0], 0.0, 0.18),
+            Rarity::Rare => ([0.50, 0.66, 0.74], SPREAD, 0.46),
+            Rarity::Epic => ([0.65, 0.72, 0.78], 0.0, 0.48),
+            Rarity::Legendary => ([0.75, 0.80, 0.85], 0.0, 0.56),
+        };
+        Layers {
+            bloom,
+            spread,
+            glint,
+        }
+    }
+
+    /// The glint's colour for rarity `r` in rarity colour `c`.
+    pub fn glint_color(r: Rarity, c: Color) -> Color {
+        if r == Rarity::Common { IVORY } else { c }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const R: [Rarity; 4] = [
+            Rarity::Common,
+            Rarity::Rare,
+            Rarity::Epic,
+            Rarity::Legendary,
+        ];
+
+        /// Common: no bloom, only a faint ivory glint. Then each rarer one is
+        /// brighter in every layer; Legendary strongest.
+        #[test]
+        fn layers_per_rarity() {
+            let c = layers(Rarity::Common);
+            assert_eq!(c.bloom, [0.0; 3]);
+            assert!(c.glint > 0.0 && c.glint <= 0.25, "ultra subtle");
+            assert_eq!(glint_color(Rarity::Common, Color::WHITE), IVORY);
+            assert_eq!(glint_color(Rarity::Epic, Color::BLACK), Color::BLACK);
+            for w in R.windows(2) {
+                let (a, b) = (layers(w[0]), layers(w[1]));
+                assert!(a.glint < b.glint, "{:?}", w[1]);
+                for i in 0..3 {
+                    assert!(a.bloom[i] < b.bloom[i], "{:?} layer {i}", w[1]);
+                }
+            }
+            for r in R {
+                let l = layers(r);
+                // Soft: never a solid line, and the tight layers are the
+                // brighter ones (light gathers at the frame).
+                assert!(l.glint < 0.6 && l.bloom.iter().all(|a| *a < 0.9));
+                assert!(l.bloom[0] <= l.bloom[1] && l.bloom[1] <= l.bloom[2]);
+            }
+        }
+
+        /// The layers narrow from the widest (the full reach) inwards, all
+        /// clear of the neighbouring card.
+        #[test]
+        fn radii_stay_clear_of_the_neighbour() {
+            assert_eq!(BLOOM_BLUR[0], REACH);
+            // Only Rare spreads its tight layers, and they stay within reach.
+            const { assert!(SPREAD + BLOOM_BLUR[1] <= REACH) };
+            for r in R {
+                let want = if r == Rarity::Rare { SPREAD } else { 0.0 };
+                assert_eq!(layers(r).spread, want, "{r:?}");
+            }
+            assert!(BLOOM_BLUR.windows(2).all(|w| w[0] > w[1] && w[1] > 0.0));
+            const {
+                assert!(
+                    REACH + 3.0 <= crate::theme::space::LG,
+                    "clear of the neighbour"
+                )
+            };
+            // Halfway across the gap the widest layer is nearly gone
+            // (feather: 1 - smoothstep(-REACH, REACH, d), the renderer's).
+            let x: f32 = (crate::theme::space::LG / 2.0 + REACH) / (2.0 * REACH);
+            let left = 1.0 - x * x * (3.0 - 2.0 * x);
+            assert!(left < 0.1, "{left}");
+            const { assert!(GLINT_INSET + GLINT_W <= 3.0, "on the bezel's outer edge") };
+        }
+    }
+}

@@ -344,8 +344,10 @@ pub struct Clock {
     until: Instant,
     /// Ambient/looping motion wanted (e.g. first-run grid, waiting dots).
     pub continuous: bool,
-    /// Window focused; continuous motion pauses when not.
-    pub focused: bool,
+    /// The window is on screen (v0.10.4): motion pauses only
+    /// when it is minimized, hidden or fully covered, never just because
+    /// another app has focus.
+    pub visible: bool,
 }
 
 impl Clock {
@@ -355,7 +357,7 @@ impl Clock {
             boot: now,
             until: now,
             continuous: false,
-            focused: true,
+            visible: true,
         }
     }
 
@@ -381,7 +383,9 @@ impl Clock {
     }
 
     pub fn animating(&self) -> bool {
-        self.now < self.until || (self.continuous && self.focused && !reduced())
+        // Off screen nothing is drawn: no frames at all (time catches up
+        // on the first frame back).
+        self.visible && (self.now < self.until || (self.continuous && !reduced()))
     }
 
     /// Boot scanline progress 0..1 (1 = finished).
@@ -472,8 +476,8 @@ mod tests {
         assert_eq!(c.boot_progress(), 1.0);
         c.continuous = true;
         assert!(c.animating());
-        c.focused = false;
-        assert!(!c.animating(), "paused when unfocused");
+        c.visible = false;
+        assert!(!c.animating(), "paused when not on screen");
     }
 
     #[test]

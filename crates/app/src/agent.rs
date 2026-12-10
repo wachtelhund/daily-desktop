@@ -2179,6 +2179,40 @@ pub fn close_matter(id: &str) -> Result<Option<Matter>> {
     close_matter_in(&open()?, id, ClosedBy::User, Utc::now())
 }
 
+/// Undo of the user's own close (v0.10.4, the 5 s Undo toast): forget the close record and
+/// show the matter in its state from before (`state`, `updated_at`), keeping any content the
+/// agent pushed meanwhile. Resolving sends nothing to the agent (it reads the close from the
+/// store), so this is the whole revert. Returns the matter as now shown.
+pub fn reopen_matter_in(
+    store: &Store,
+    id: &str,
+    state: MatterState,
+    updated_at: DateTime<Utc>,
+) -> Result<Option<Matter>> {
+    let mut closed = closed_matters(store)?;
+    if closed.remove(id).is_some() {
+        put_closed(store, &closed)?;
+    }
+    let Some(mut m) = store.get_many::<Matter>(&[id])?.pop() else {
+        return Ok(None);
+    };
+    m.state = state;
+    m.updated_at = updated_at;
+    store.upsert_shared(std::slice::from_ref(&m))?;
+    let mut v = vec![m];
+    store.apply_step_ticks(&mut v)?;
+    Ok(v.pop())
+}
+
+/// [`reopen_matter_in`] on the app's store.
+pub fn reopen_matter(
+    id: &str,
+    state: MatterState,
+    updated_at: DateTime<Utc>,
+) -> Result<Option<Matter>> {
+    reopen_matter_in(&open()?, id, state, updated_at)
+}
+
 /// Close `id` when it has next steps and all of them are done (a matter without steps: when
 /// `whole`, i.e. an approve finished a Do it for me on the whole matter).
 fn close_if_complete(
