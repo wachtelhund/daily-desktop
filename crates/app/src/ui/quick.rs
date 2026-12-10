@@ -401,6 +401,19 @@ pub fn screens() -> Vec<(&'static str, &'static str, super::App)> {
             }),
         ),
         (
+            "act-long-title-collapsed",
+            "v0.10.4: a long title on the collapsed summary row: cut, never under Show summary",
+            {
+                let mut a = chat(demo::snapshot(), Some(Family::Conversation), &|m| {
+                    m.title = "Some Company: several questions about the customer contract \
+                               before the meeting"
+                        .into();
+                });
+                let _ = a.update(Message::ToggleSummary);
+                a
+            },
+        ),
+        (
             "act-composer-typed",
             "v0.10.4: a long message typed: the composer grew to six lines and scrolls",
             {

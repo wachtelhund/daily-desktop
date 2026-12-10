@@ -96,6 +96,15 @@ pub fn composer_text_w() -> f32 {
     if super::quest() { 270.0 } else { 360.0 }
 }
 
+/// The text width (px) a drawer header row leaves its title (the collapsed
+/// summary row): the side sheet less the panel / window padding, the row's
+/// inset padding and its right-hand control ("Show summary") with spacing.
+/// Conservative; the same in both looks (Quest's larger type fits fewer
+/// characters in it).
+pub fn header_title_w() -> f32 {
+    300.0
+}
+
 /// The composer's height in body lines (v0.10.4): it starts comfortable at
 /// [`COMPOSER_MIN_LINES`], grows with what you type up to
 /// [`COMPOSER_MAX_LINES`], then scrolls.
