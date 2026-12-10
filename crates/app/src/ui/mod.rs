@@ -2167,7 +2167,7 @@ impl App {
         let Some(s) = m.next_steps.get(si as usize) else {
             return;
         };
-        if ongoing::step_done(self, m, si as usize) {
+        if theme::quest() || ongoing::step_done(self, m, si as usize) {
             return;
         }
         let key = (m.id.clone(), s.id.clone());
@@ -2205,7 +2205,12 @@ impl App {
                 false,
             );
         }
-        let sel = self.selected_steps(mi);
+        // Quest has no picking (v0.10.9): a stale Classic pick never narrows it.
+        let sel = if theme::quest() {
+            Vec::new()
+        } else {
+            self.selected_steps(mi)
+        };
         if !sel.is_empty() {
             return (sel, true);
         }
@@ -5569,6 +5574,167 @@ mod tests {
         finish_last_do_it(&mut a);
         let _ = a.update(Message::DoIt(0, None));
         assert_eq!(sent_steps(&a), vec!["s1", "s3"]);
+    }
+
+    /// v0.10.9: Quest's matter page has ONE box per step, on the left: it
+    /// marks the step done and open again. No picking, no "Mark done"
+    /// column, no hint; "Do all for me" sends the open steps, "Do this" one.
+    #[test]
+    fn quest_step_rows_have_one_box_that_marks_done() {
+        use crate::theme::{Kind, set_kind};
+        let mut a = steps_app();
+        let mid = a.snap.matters[0].id.clone();
+        let _ = a.update(Message::OpenMatter(0));
+        // A pick left over from Classic never narrows what Quest sends.
+        a.step_select.insert((mid.clone(), "s2".into()));
+        a.look = Kind::Quest;
+        set_kind(Kind::Quest);
+        for gone in [
+            "Mark done",
+            "Select steps on the left to send only those.",
+            "Only the selected steps go to your agent.",
+        ] {
+            assert!(!on_page(&a, gone), "{gone}");
+        }
+        assert!(on_page(&a, names::do_selected(0).as_str()));
+        assert!(on_page(&a, ongoing::DO_THIS));
+        // Picking is gone: the message does nothing in Quest.
+        let _ = a.update(Message::StepSelect(0, 2));
+        assert!(!a.step_select.contains(&(mid.clone(), "s3".into())));
+        // The box: done, then open again; kept as the user's own tick.
+        let _ = a.update(Message::StepToggle(0, 1));
+        assert!(ongoing::step_done(&a, &a.snap.matters[0], 1));
+        assert_eq!(
+            a.step_overrides.get(&(mid.clone(), "s2".into())),
+            Some(&true)
+        );
+        let _ = a.update(Message::StepToggle(0, 1));
+        assert!(!ongoing::step_done(&a, &a.snap.matters[0], 1));
+        assert_eq!(
+            a.step_overrides.get(&(mid.clone(), "s2".into())),
+            Some(&false)
+        );
+        let _ = a.update(Message::StepToggle(0, 0));
+        // "Do this" on a step: just that step (the first open one is s2).
+        let mut sim = iced_test::Simulator::with_size(snap::settings(), snap::SIZE, view(&a));
+        assert!(sim.click(ongoing::DO_THIS).is_ok());
+        let msgs: Vec<Message> = sim.into_messages().collect();
+        assert!(
+            msgs.iter().any(|m| matches!(m, Message::DoIt(0, Some(1)))),
+            "{msgs:?}"
+        );
+        let _ = a.update(Message::DoIt(0, Some(1)));
+        assert_eq!(sent_steps(&a), vec!["s2"]);
+        a.close_modal();
+        finish_last_do_it(&mut a);
+        // "Do all for me": every open step, never the done one (s1).
+        let _ = a.update(Message::OpenMatter(0));
+        let _ = a.update(Message::DoIt(0, None));
+        assert_eq!(sent_steps(&a), vec!["s2", "s3"]);
+        set_kind(Kind::Classic);
+    }
+
+    fn on_page(a: &App, l: &str) -> bool {
+        iced_test::Simulator::with_size(snap::settings(), snap::SIZE, view(a))
+            .find(l)
+            .is_ok()
+    }
+
+    /// v0.10.9 Bug 1: a long multi-line Done reply (> 2000 chars, bullets,
+    /// paragraphs) survives `ingest agent` -> the store -> the activity
+    /// list -> the matter page whole: no cut, no "…", every bullet; the card
+    /// still flattens it to one line.
+    #[test]
+    fn long_done_text_survives_ingest_to_matter_page_whole() {
+        use crate::theme::Kind;
+        let store = daily_store::Store::open_in_memory().unwrap();
+        let mut a = app();
+        a.snap.matters = vec![snap_ui3::matter()];
+        let mid = a.snap.matters[0].id.clone();
+        let rid = crate::agent::request_in(
+            &store,
+            crate::agent::Request::DoIt {
+                matter: daily_core::matters::MatterRef {
+                    id: mid.clone(),
+                    step_id: None,
+                },
+                prompt: None,
+                step_ids: Vec::new(),
+            },
+            chrono::Utc::now() - chrono::Duration::minutes(2),
+        )
+        .unwrap();
+        let bullets: Vec<String> = (1..=16)
+            .map(|i| {
+                format!(
+                    "Item {i}: ask the depot owner about cabinet slot {i} and confirm \
+                     the morning visit window with the installer crew"
+                )
+            })
+            .collect();
+        let first = "Status: the questions went to the grid operator on Monday. \
+                     The installer answered the same day and the revised diagram is out.";
+        let last = "Closing note: nothing else waits on you until the operator replies \
+                    with a date for the meter swap at the harbor depot.";
+        let long = format!(
+            "{first}\n\nNext steps, in order:\n\n{}\n\n{last}",
+            bullets
+                .iter()
+                .map(|b| format!("- {b}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(long.chars().count() > 2000, "{}", long.chars().count());
+        let ans = serde_json::json!({"schema": "v1", "source": "agent", "items": [{
+            "request_id": rid, "kind": "do_it", "status": "done",
+            "matter_id": mid, "summary": long,
+        }]});
+        let ev = std::cell::RefCell::new(Vec::new());
+        let out = crate::ingest::ingest_agent(&store, &ans, &|e| ev.borrow_mut().push(e)).unwrap();
+        assert_eq!(out["new"], 1, "{out}");
+        // Stored whole.
+        let stored = crate::agent::stored_result(&store, &rid).unwrap();
+        assert_eq!(stored.summary.as_deref(), Some(long.as_str()));
+        // Reloaded from the store (as after a restart), then the live event.
+        a.tray.load(
+            crate::agent::activity_in(&store, chrono::Utc::now()).unwrap(),
+            Instant::now(),
+        );
+        let run = a.matter_run(&mid).expect("run");
+        assert_eq!(run.phase, RunPhase::Done);
+        assert_eq!(run.detail.as_deref(), Some(long.as_str()));
+        for e in ev.into_inner() {
+            let _ = a.update(Message::Bus(Bus::Sync(e)));
+        }
+        let run = a.matter_run(&mid).expect("run");
+        assert_eq!(run.detail.as_deref(), Some(long.as_str()));
+        // What the matter page renders: every paragraph and bullet, whole.
+        let blocks = ongoing::status_blocks(&a, &long, &rid);
+        let list = blocks
+            .iter()
+            .find_map(|b| match b {
+                rich::Block::List { items, .. } => Some(items.len()),
+                _ => None,
+            })
+            .expect("a list");
+        assert_eq!(list, bullets.len());
+        let text = rich::plain(&blocks);
+        for l in std::iter::once(first)
+            .chain(bullets.iter().map(String::as_str))
+            .chain([last])
+        {
+            assert!(text.contains(l), "missing: {l}");
+        }
+        assert!(!text.contains('…') && !text.contains("..."));
+        // The card line stays one line.
+        let card = rich::line(&long, rich::Format::Markdown);
+        assert!(card.iter().all(|s| !s.text.contains('\n')));
+        // Drawn in both looks with its "Done" label.
+        let _ = a.update(Message::OpenMatter(0));
+        for k in [Kind::Quest, Kind::Classic] {
+            a.look = k;
+            assert!(on_page(&a, "Done"), "{k:?}");
+        }
     }
 
     /// Priority bug 2 (v0.5.3): dismissing actions in the matter chat left

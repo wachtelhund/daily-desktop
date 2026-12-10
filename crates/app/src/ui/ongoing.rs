@@ -297,6 +297,9 @@ fn checkbox<'a>(done: bool) -> Element<'a, Message> {
         .into()
 }
 
+/// Quest's matter page: a step's own quiet send (v0.10.9).
+pub(crate) const DO_THIS: &str = "Do this";
+
 /// One next step: checkbox + text (+ its own "Do it" when the agent offers one).
 fn step_row<'a>(
     app: &'a App,
@@ -344,9 +347,11 @@ fn step_row<'a>(
             color::TEXT_FAINT.get(),
         )
     };
-    if !wide {
-        // Cards: the box marks the step done.
-        return row![
+    if !wide || theme::quest() {
+        // One box, on the left, marks the step done (cards; Quest's matter
+        // page too, v0.10.9). Quest's page adds a quiet "Do this" on open
+        // steps: the agent takes just that one.
+        let mut r = row![
             button(checkbox(done))
                 .padding(0)
                 .style(theme::button_link)
@@ -354,8 +359,19 @@ fn step_row<'a>(
             txt,
         ]
         .spacing(space::MD)
-        .align_y(Alignment::Center)
-        .into();
+        .align_y(Alignment::Center);
+        if wide && !done {
+            // Locked while a run on the matter is in flight (v0.10.5).
+            let go = matches!(app.offer(&m.id, true), super::Offer::Send)
+                .then_some(Message::DoIt(mi, Some(si as u32)));
+            r = r.push(
+                button(text(DO_THIS).size(size::SMALL).color(color::TEXT_FAINT))
+                    .padding([space::XS, space::SM])
+                    .style(theme::button_link)
+                    .on_press_maybe(go),
+            );
+        }
+        return r.into();
     }
     // Matter page: the left box picks steps for the agent ("Do selected");
     // done steps can't be picked. "Done" on the right is the user's own tick.
@@ -427,13 +443,37 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
         .then_some(r.detail.as_deref())
         .flatten()
         .map(|d| (d.to_owned(), r.request_id.as_str()));
-    status_row(
-        app,
-        label,
-        tone,
-        detail,
-        (r.phase == P::Working).then_some(r.since),
-    )
+    let sweep = (r.phase == P::Working).then_some(r.since);
+    match detail {
+        // The matter page: the agent's whole text, wrapped (v0.10.9).
+        Some(d) if sweep.is_none() => status_full(app, label, tone, d),
+        detail => status_row(app, label, tone, detail, sweep),
+    }
+}
+
+/// The matter page's status: the label, then the agent's complete text
+/// rendered as blocks (paragraphs, line breaks, lists), never cut.
+fn status_full<'a>(
+    app: &App,
+    label: &'static str,
+    tone: theme::Tok,
+    (d, request_id): (String, &str),
+) -> Element<'a, Message> {
+    column![
+        text(label)
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(tone)
+            .wrapping(text::Wrapping::None),
+        super::rich::view(
+            &status_blocks(app, &d, request_id),
+            size::BODY.get(),
+            color::TEXT.get(),
+        ),
+    ]
+    .spacing(space::SM)
+    .width(Length::Fill)
+    .into()
 }
 
 /// One status line: a coloured label, then (optionally) the agent's text on
@@ -475,6 +515,18 @@ fn status_row<'a>(
         ));
     }
     line.into()
+}
+
+/// The matter page's status text as blocks: the agent's original text in
+/// its stated format, whole (the card line flattens the same text).
+pub(crate) fn status_blocks(app: &App, d: &str, request_id: &str) -> Vec<super::rich::Block> {
+    let format = app
+        .tray
+        .formats
+        .get(request_id)
+        .copied()
+        .unwrap_or_default();
+    super::rich::parse(d, format)
 }
 
 /// The card's one status line (see [`super::options::status`]).
@@ -1285,9 +1337,11 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
         .filter(|&i| !step_done(app, m, i))
         .count();
     if open > 0 {
+        // Quest (v0.10.9): no picking; the button sends every open step.
         let picked = (0..m.next_steps.len())
             .filter(|&i| {
-                !step_done(app, m, i)
+                !quest
+                    && !step_done(app, m, i)
                     && app
                         .step_select
                         .contains(&(m.id.clone(), m.next_steps[i].id.clone()))
@@ -1318,7 +1372,9 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
             .on_press_maybe(go_msg)
             .into()
         };
-        steps = steps.push(
+        steps = steps.push(if quest {
+            go
+        } else {
             row![
                 go,
                 faint(if picked > 0 {
@@ -1329,8 +1385,9 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
                 .size(size::SMALL),
             ]
             .spacing(space::MD)
-            .align_y(Alignment::Center),
-        );
+            .align_y(Alignment::Center)
+            .into()
+        });
     }
     let left_done = (0..m.next_steps.len())
         .filter(|&i| step_done(app, m, i))
