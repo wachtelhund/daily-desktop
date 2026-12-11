@@ -47,6 +47,7 @@ fn status_label(s: ActionStatus) -> &'static str {
         ActionStatus::Done => "Done",
         ActionStatus::Failed => "Failed",
         ActionStatus::Dismissed => "Dismissed",
+        ActionStatus::Superseded => crate::revise::ASKED,
     }
 }
 
@@ -59,7 +60,7 @@ fn status_color(s: ActionStatus) -> Color {
         ActionStatus::Sent => color::OK.get(),
         ActionStatus::Done => color::OK.get(),
         ActionStatus::Failed => color::URGENT.get(),
-        ActionStatus::Dismissed => color::TEXT_FAINT.get(),
+        ActionStatus::Dismissed | ActionStatus::Superseded => color::TEXT_FAINT.get(),
     }
 }
 
@@ -162,6 +163,15 @@ pub enum Outgoing {
         prompt: String,
         item: Option<Target>,
     },
+    /// "Ask for changes" on a proposal (v0.10.10): an `act` on `target`
+    /// asking for a revised proposal; a new card waits for it.
+    AskChanges {
+        request_id: String,
+        target: Target,
+        owner: crate::agent::ActionOwner,
+        action_id: String,
+        instruction: String,
+    },
 }
 
 impl Outgoing {
@@ -174,6 +184,7 @@ impl Outgoing {
             | Outgoing::Dismiss { request_id, .. }
             | Outgoing::Ask { request_id, .. }
             | Outgoing::Act { request_id, .. }
+            | Outgoing::AskChanges { request_id, .. }
             | Outgoing::DoIt { request_id, .. } => request_id,
         }
     }
@@ -198,6 +209,18 @@ impl Outgoing {
             Outgoing::Act { target, prompt, .. } => Request::Act {
                 item: target,
                 prompt,
+            },
+            Outgoing::AskChanges {
+                target,
+                owner,
+                action_id,
+                instruction,
+                ..
+            } => Request::AskChanges {
+                item: target,
+                owner,
+                action_id,
+                instruction,
             },
             Outgoing::Approve {
                 request_id,
@@ -335,6 +358,14 @@ pub enum Msg {
     Reset(DraftKey),
     /// Dismiss pressed: ask for an optional comment first.
     DismissAsk(Slot),
+    /// "Ask for changes" pressed: open "What should change?" (v0.10.10).
+    ReviseAsk(Slot),
+    ReviseEdit(text_editor::Action),
+    /// Send it (Enter / "Send"); nothing goes out while it is empty.
+    /// Handled by the app for a matter action (it needs the matter).
+    ReviseSend,
+    /// Esc: close it, nothing sent.
+    ReviseCancel,
     DismissComment(String),
     /// Send the dismiss with the comment typed so far (Enter / "Dismiss");
     /// `false` = without a comment (Esc). Handled by the app (a matter
@@ -381,6 +412,11 @@ pub struct Fixes {
     ops: std::collections::HashMap<String, (String, String, bool)>,
     /// Dismiss was pressed on this action: its optional comment ("why not").
     pub dismissing: Option<(Slot, String)>,
+    /// "Ask for changes" is open on this action: what should change.
+    pub revising: Option<(Slot, text_editor::Content)>,
+    /// Matter actions superseded here: (matter id, action id) -> what the
+    /// user asked to change (until the matter's next read carries it).
+    pub asked: std::collections::HashMap<(String, String), String>,
     /// The format of each request's latest result text (absent: markdown).
     formats: std::collections::HashMap<String, MessageFormat>,
 }
@@ -388,6 +424,8 @@ pub struct Fixes {
 /// Longest dismiss comment.
 pub const COMMENT_MAX: usize = 500;
 pub const COMMENT_ID: &str = "dismiss-comment";
+/// The "What should change?" field (focused when it opens).
+pub const REVISE_ID: &str = "revise-instruction";
 
 /// The agent no longer has the proposal an approve refers to (its runs are
 /// isolated): `error_code` "proposal_expired", or the error text says so.
@@ -412,6 +450,7 @@ impl Fix {
                 matches!(
                     a.status,
                     ActionStatus::Dismissed
+                        | ActionStatus::Superseded
                         | ActionStatus::Done
                         | ActionStatus::Sent
                         | ActionStatus::Failed
@@ -931,8 +970,35 @@ impl Fixes {
             Msg::Dismiss(fi, Some(ai)) => self.dismiss_action(fi, ai, None),
             Msg::DismissAsk(slot) => {
                 self.armed = None;
+                self.revising = None;
                 self.dismissing = Some((slot, String::new()));
                 None
+            }
+            Msg::ReviseAsk(slot) => {
+                self.armed = None;
+                self.dismissing = None;
+                self.revising = Some((slot, text_editor::Content::new()));
+                None
+            }
+            Msg::ReviseEdit(act) => {
+                if let Some((_, c)) = &mut self.revising {
+                    c.perform(act);
+                }
+                None
+            }
+            Msg::ReviseCancel => {
+                self.revising = None;
+                None
+            }
+            Msg::ReviseSend => {
+                let (slot, c) = self.revising.as_ref()?;
+                let Slot::Fix(fi, ai) = *slot else {
+                    // The app routes matter actions (it has the matter).
+                    return None;
+                };
+                let instruction = crate::revise::instruction(&c.text())?;
+                self.revising = None;
+                self.ask_changes(fi, ai, instruction, now)
             }
             Msg::DismissComment(t) => {
                 if let Some((_, c)) = &mut self.dismissing {
@@ -1131,6 +1197,108 @@ impl Fixes {
         })
     }
 
+    /// "Ask for changes" on action `ai` of fix card `fi`: the proposal's
+    /// waiting actions are superseded (not dismissed) and a new card waits
+    /// for the revised proposal. One request per send.
+    pub fn ask_changes(
+        &mut self,
+        fi: usize,
+        ai: usize,
+        instruction: String,
+        now: Instant,
+    ) -> Option<Outgoing> {
+        if self.already_replied(fi, ai) {
+            return None;
+        }
+        let f = self.list.get_mut(fi)?;
+        let State::Proposal { actions, .. } = &mut f.state else {
+            return None;
+        };
+        let action_id = actions
+            .get(ai)
+            .filter(|a| a.status == ActionStatus::Proposed)?
+            .action_id
+            .clone();
+        for a in actions
+            .iter_mut()
+            .filter(|a| a.status == ActionStatus::Proposed)
+        {
+            a.status = ActionStatus::Superseded;
+            a.changes_asked = Some(instruction.clone());
+            self.status_since.insert(
+                (f.request_id.clone(), a.action_id.clone()),
+                (ActionStatus::Proposed, now),
+            );
+        }
+        let owner = crate::agent::ActionOwner::Request(f.request_id.clone());
+        let (target, title) = (f.target.clone(), f.title.clone());
+        if self.editing.as_ref().is_some_and(|e| e.slot.of_fix(fi)) {
+            self.editing = None;
+        }
+        if self.armed.is_some_and(|s| s.of_fix(fi)) {
+            self.armed = None;
+        }
+        Some(self.revise_card(target, title, owner, action_id, instruction, now))
+    }
+
+    /// "Ask for changes" on matter action `a` (of `target`, the matter).
+    pub fn ask_changes_matter(
+        &mut self,
+        target: Target,
+        title: String,
+        a: &Action,
+        instruction: String,
+        now: Instant,
+    ) -> Option<Outgoing> {
+        self.revising = None;
+        if self.matter_status_of(&target.id, a) != ActionStatus::Proposed {
+            return None;
+        }
+        let key = (target.id.clone(), a.action_id.clone());
+        self.status_since
+            .insert(key.clone(), (ActionStatus::Proposed, now));
+        self.matter_status
+            .insert(key.clone(), ActionStatus::Superseded);
+        self.asked.insert(key, instruction.clone());
+        if self.armed.is_some_and(|s| matches!(s, Slot::Matter(..))) {
+            self.armed = None;
+        }
+        let owner = crate::agent::ActionOwner::Matter(target.id.clone());
+        Some(self.revise_card(target, title, owner, a.action_id.clone(), instruction, now))
+    }
+
+    /// The card that waits for the revised proposal (an Act card: the
+    /// instruction shows as its prompt).
+    fn revise_card(
+        &mut self,
+        target: Target,
+        title: String,
+        owner: crate::agent::ActionOwner,
+        action_id: String,
+        instruction: String,
+        now: Instant,
+    ) -> Outgoing {
+        let request_id = self.next_id();
+        self.list.push(Fix {
+            request_id: request_id.clone(),
+            target: target.clone(),
+            title,
+            prompt: Some(instruction.clone()),
+            label: "ACT",
+            step_id: None,
+            step_ids: Vec::new(),
+            since: now,
+            state: State::Pending,
+        });
+        Outgoing::AskChanges {
+            request_id,
+            target,
+            owner,
+            action_id,
+            instruction,
+        }
+    }
+
     /// Dismiss action `a` of matter `matter_id`.
     pub fn dismiss_matter(
         &mut self,
@@ -1232,7 +1400,10 @@ pub fn sweep_segment(p: f32) -> (u16, u16) {
 /// How far an action is along proposed -> approved -> sending -> sent.
 fn stage(s: ActionStatus) -> f32 {
     match s {
-        ActionStatus::Proposed | ActionStatus::Dismissed | ActionStatus::Failed => 0.0,
+        ActionStatus::Proposed
+        | ActionStatus::Dismissed
+        | ActionStatus::Superseded
+        | ActionStatus::Failed => 0.0,
         ActionStatus::Approved => 0.34,
         ActionStatus::Running | ActionStatus::Sending => 0.68,
         ActionStatus::Sent | ActionStatus::Done => 1.0,
@@ -1378,7 +1549,12 @@ pub(super) fn action_card<'a>(
         Slot::Matter(..) => None,
     };
     let replied = guard.is_some();
-    let dim = replied || st == ActionStatus::Dismissed;
+    let dim = replied || matches!(st, ActionStatus::Dismissed | ActionStatus::Superseded);
+    let revising = fixes
+        .revising
+        .as_ref()
+        .filter(|(s, _)| *s == slot)
+        .map(|(_, c)| c);
 
     // Label, the agent's kind as a muted tag, the status.
     let mut top = row![
@@ -1430,6 +1606,8 @@ pub(super) fn action_card<'a>(
 
     // Status line / buttons.
     let foot: Element<'a, Message> = match st {
+        // Ask for changes pressed: what should change, then send.
+        ActionStatus::Proposed if revising.is_some() => revise_field(revising.expect("checked")),
         // Dismiss pressed: an optional comment, then confirm.
         ActionStatus::Proposed if asking.is_some() => column![
             row![
@@ -1499,6 +1677,14 @@ pub(super) fn action_card<'a>(
             } else {
                 super::widgets::ghost("Dismiss", Some(Message::Fix(dismiss.clone())))
             });
+            // Ask for changes (v0.10.10): the Quest look only, so Classic
+            // stays pixel-identical.
+            if quest {
+                r = r.push(super::quest_window::action(
+                    ASK_CHANGES,
+                    Some(Message::Fix(Msg::ReviseAsk(slot))),
+                ));
+            }
             if armed {
                 r = r.push(
                     text("Press Confirm to go ahead.")
@@ -1564,6 +1750,25 @@ pub(super) fn action_card<'a>(
         ActionStatus::Dismissed => muted("Dismissed. Nothing was done.")
             .size(size::SMALL)
             .into(),
+        ActionStatus::Superseded => {
+            let asked = a.changes_asked.as_deref().or_else(|| match slot {
+                Slot::Matter(..) => fixes
+                    .asked
+                    .get(&(owner.to_owned(), a.action_id.clone()))
+                    .map(String::as_str),
+                Slot::Fix(..) => None,
+            });
+            muted(match asked {
+                Some(i) => format!("{}: {i}", crate::revise::ASKED),
+                None => format!(
+                    "{}. A revised proposal replaces this one.",
+                    crate::revise::ASKED
+                ),
+            })
+            .size(size::SMALL)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into()
+        }
     };
     col = col.push(foot);
     container(col)
@@ -1575,6 +1780,65 @@ pub(super) fn action_card<'a>(
             theme::action_card
         })
         .into()
+}
+
+/// The proposal review's third button (v0.10.10; never on a Quest Log card).
+pub const ASK_CHANGES: &str = "Ask for changes";
+
+/// "What should change?": a multi-line field like the dismiss comment's.
+/// Enter (or "Send") sends, Shift+Enter is a new line, Esc cancels.
+fn revise_field<'a>(c: &'a text_editor::Content) -> Element<'a, Message> {
+    use iced::keyboard;
+    let ready = crate::revise::instruction(&c.text()).is_some();
+    let editor = text_editor(c)
+        .id(REVISE_ID)
+        .placeholder("What should change?")
+        .font(crate::theme::SANS.get())
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .on_action(|a| Message::Fix(Msg::ReviseEdit(a)))
+        .key_binding(|kp| {
+            let enter = matches!(kp.key, keyboard::Key::Named(keyboard::key::Named::Enter));
+            if enter && !kp.modifiers.shift() {
+                Some(text_editor::Binding::Custom(Message::Fix(Msg::ReviseSend)))
+            } else {
+                text_editor::Binding::from_key_press(kp)
+            }
+        })
+        .size(size::SMALL)
+        .padding([space::XS, space::SM])
+        .min_height(REVISE_MIN_H)
+        .max_height(REVISE_MAX_H)
+        .style(revise_style);
+    let send = ready.then_some(Message::Fix(Msg::ReviseSend));
+    let send: Element<'a, Message> = if theme::quest() {
+        super::quest_window::action("Send", send)
+    } else {
+        super::widgets::ghost("Send", send)
+    };
+    column![
+        row![editor, send]
+            .spacing(space::SM)
+            .align_y(Alignment::End),
+        muted("Enter sends · Shift+Enter new line · Esc cancels").size(size::SMALL),
+    ]
+    .spacing(space::XS)
+    .into()
+}
+
+/// Two lines at least, then it grows up to six and scrolls.
+const REVISE_MIN_H: f32 = 52.0;
+const REVISE_MAX_H: f32 = 132.0;
+
+/// The dismiss comment's field look, for the multi-line editor.
+fn revise_style(t: &iced::Theme, _: text_editor::Status) -> text_editor::Style {
+    let f = super::memory::field(t, iced::widget::text_input::Status::Active);
+    text_editor::Style {
+        background: f.background,
+        border: f.border,
+        placeholder: f.placeholder,
+        value: f.value,
+        selection: f.selection,
+    }
 }
 
 /// One editable field of a proposed action (v0.10.4): the draft as a quiet

@@ -355,6 +355,10 @@ Request kinds (body fields besides `schema: "v1"`, `request_id`, `kind`):
   actions; do **not** act yet.
 - `act`: `item` and `prompt` (what the user typed in the Act box, e.g. "ask
   the installer for a new date"). Answer exactly like `fix`: a proposal.
+  A prompt starting "Revise your proposal." is "Ask for changes" on one of
+  your proposals: it quotes the proposal and what the user wants changed.
+  Answer with a revised proposal only; execute nothing. The old proposal is
+  replaced (not dismissed): never approve or run it.
 - `approve`: `approve: {{request_id, action_id, edited_text?, action}}`. The
   user approved that action of your proposal (with their edits): now do it,
   and report its status `running`, then `done` (with a `link`) or `failed`.

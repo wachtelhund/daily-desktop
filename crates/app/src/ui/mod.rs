@@ -1367,6 +1367,19 @@ impl App {
                 tray::title(K::Dismiss, card_title(request_id).as_deref(), None),
                 opens(request_id),
             ),
+            fix::Outgoing::AskChanges {
+                request_id,
+                instruction,
+                ..
+            } => (
+                K::Act,
+                tray::title(
+                    K::Act,
+                    card_title(request_id).as_deref(),
+                    Some(&format!("{}: {instruction}", crate::revise::ASKED)),
+                ),
+                opens(request_id),
+            ),
             fix::Outgoing::ApproveMatter {
                 matter_id,
                 action_id,
@@ -1415,6 +1428,39 @@ impl App {
         };
         if let Some(out) = out {
             self.send(out);
+            self.sync_tray_cards();
+        }
+    }
+
+    /// "Ask for changes" sent on a matter action: supersede it and ask the
+    /// agent for a revision (nothing while the instruction is empty).
+    fn ask_changes_matter(&mut self) {
+        let Some((fix::Slot::Matter(mi, ai), c)) = &self.fixes.revising else {
+            return;
+        };
+        let Some(instruction) = crate::revise::instruction(&c.text()) else {
+            return;
+        };
+        let (mi, ai) = (*mi, *ai);
+        let Some((target, title)) = self.fix_target(FixSubject::Matter(mi)) else {
+            return;
+        };
+        let Some(a) = self
+            .snap
+            .matters
+            .get(mi as usize)
+            .and_then(|m| m.actions.get(ai))
+            .cloned()
+        else {
+            return;
+        };
+        let out = self
+            .fixes
+            .ask_changes_matter(target, title, &a, instruction, Instant::now());
+        if let Some(out) = out {
+            let local = out.request_id().to_owned();
+            let id = self.send(out);
+            self.fixes.rekey(&local, &id);
             self.sync_tray_cards();
         }
     }
@@ -1864,7 +1910,7 @@ impl App {
                 .and_then(|e| e.matter_id.clone())
         };
         match out {
-            O::Fix { target, .. } | O::Act { target, .. } => {
+            O::Fix { target, .. } | O::Act { target, .. } | O::AskChanges { target, .. } => {
                 (target.kind == fix::Kind::Matter).then(|| target.id.clone())
             }
             O::DoIt { matter, .. } => Some(matter.id.clone()),
@@ -2736,6 +2782,10 @@ impl App {
         if p.key == keys::K::Escape && self.fixes.dismissing.is_some() {
             return self.update(Message::Fix(fix::Msg::DismissConfirm(false)));
         }
+        // Esc on an open "What should change?": close it, nothing sent.
+        if p.key == keys::K::Escape && self.fixes.revising.is_some() {
+            return self.update(Message::Fix(fix::Msg::ReviseCancel));
+        }
         // Esc while editing a draft inline (even with the field focused):
         // leave edit mode, keeping the text (v0.10.4).
         if p.key == keys::K::Escape && self.fixes.editing.is_some() {
@@ -3167,6 +3217,16 @@ impl App {
                     .update(fix::Msg::DismissAsk(slot), Instant::now());
                 return operation::focus(fix::COMMENT_ID);
             }
+            // Ask for changes opens "What should change?" focused (v0.10.10).
+            Message::Fix(m @ fix::Msg::ReviseAsk(_)) => {
+                let _ = self.fixes.update(m, Instant::now());
+                return operation::focus(fix::REVISE_ID);
+            }
+            Message::Fix(fix::Msg::ReviseSend)
+                if matches!(self.fixes.revising, Some((fix::Slot::Matter(..), _))) =>
+            {
+                self.ask_changes_matter();
+            }
             Message::Fix(fix::Msg::DismissConfirm(with))
                 if matches!(self.fixes.dismissing, Some((fix::Slot::Matter(..), _))) =>
             {
@@ -3190,6 +3250,7 @@ impl App {
                         out,
                         fix::Outgoing::Fix { .. }
                             | fix::Outgoing::Act { .. }
+                            | fix::Outgoing::AskChanges { .. }
                             | fix::Outgoing::DoIt { .. }
                     );
                     let id = self.send(out);
@@ -5167,6 +5228,197 @@ mod tests {
         push(&mut c, r3);
         assert!(c.fixes.list.is_empty());
         assert_eq!(c.offer(&c.snap.matters[0].id.clone(), false), Offer::Send);
+    }
+
+    /// v0.10.10: "Ask for changes" in the proposal review (the drawer, not
+    /// the Quest Log card, which keeps two buttons). Empty never sends, Esc
+    /// cancels; Send makes exactly one request with the proposal reference
+    /// and the instruction; the old proposal is superseded (not dismissed),
+    /// the card works, and the revised proposal is Review, accepted once.
+    #[test]
+    fn ask_for_changes_supersedes_and_the_revision_is_reviewed() {
+        use daily_core::{AgentKind as K, ResultStatus as R};
+        use iced::widget::text_editor::{Action, Edit};
+        theme::set_kind(theme::Kind::Quest);
+        let mut a = home(1);
+        a.look = theme::Kind::Quest;
+        let id = a.snap.matters[0].id.clone();
+        let u = snap_ui3::fix_update("proactive-5", false, 0);
+        let p = daily_core::Proposal {
+            summary: "Ask the supplier for the delivery date.".into(),
+            actions: u.actions.clone(),
+            proposed_at: None,
+        };
+        let mut r = result("proactive-5", K::DoIt, R::NeedsYou, Some(p));
+        r.matter_id = Some(id.clone());
+        push(&mut a, r);
+        assert_eq!(a.offer(&id, false), Offer::Review("proactive-5".into()));
+        let face = options::face(&a, 0).unwrap();
+        assert_eq!(face.buttons.len(), 2);
+        assert!(!face.buttons.iter().any(|b| b == fix::ASK_CHANGES));
+        // Review opens the drawer with Accept / Dismiss / Ask for changes.
+        let _ = a.update(Message::DoIt(0, None));
+        let fi = a
+            .fixes
+            .list
+            .iter()
+            .position(|f| f.request_id == "proactive-5")
+            .unwrap();
+        assert!(on_home(&a, fix::ASK_CHANGES));
+        let asks = |a: &App| {
+            a.agent_out
+                .iter()
+                .filter(|o| matches!(o, fix::Outgoing::AskChanges { .. }))
+                .count()
+        };
+        let n = a.agent_out.len();
+        let slot = fix::Slot::Fix(fi, 0);
+        let type_in = |a: &mut App, t: &str| {
+            let _ = a.update(Message::Fix(fix::Msg::ReviseEdit(Action::Edit(
+                Edit::Paste(std::sync::Arc::new(t.to_owned())),
+            ))));
+        };
+        // Empty (or blank) cannot be sent.
+        let _ = a.update(Message::Fix(fix::Msg::ReviseAsk(slot)));
+        assert!(on_home(
+            &a,
+            "Enter sends · Shift+Enter new line · Esc cancels"
+        ));
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        type_in(&mut a, "   ");
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        assert_eq!(a.agent_out.len(), n);
+        assert!(a.fixes.revising.is_some(), "still open");
+        // Esc cancels without sending.
+        type_in(&mut a, "Make it shorter");
+        let _ = a.update(Message::Key(keys::Press {
+            captured: true,
+            ..keys::Press::plain(keys::K::Escape)
+        }));
+        assert!(a.fixes.revising.is_none());
+        assert_eq!(a.agent_out.len(), n);
+        assert!(a.fixes.has_proposed(fi), "nothing changed");
+        // Send: exactly one request, with the proposal and the instruction.
+        let _ = a.update(Message::Fix(fix::Msg::ReviseAsk(slot)));
+        type_in(&mut a, "  Make it shorter  ");
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        assert_eq!(a.agent_out.len(), n + 1);
+        assert_eq!(asks(&a), 1);
+        let Some(fix::Outgoing::AskChanges {
+            request_id: rid,
+            target,
+            owner,
+            action_id,
+            instruction,
+        }) = a.agent_out.last().cloned()
+        else {
+            panic!("not an ask for changes: {:?}", a.agent_out.last());
+        };
+        assert_eq!(
+            owner,
+            crate::agent::ActionOwner::Request("proactive-5".into())
+        );
+        assert_eq!(action_id, u.actions[0].action_id);
+        assert_eq!(instruction, "Make it shorter");
+        assert_eq!(target.id, id);
+        match &a.agent_out.last().unwrap().to_request() {
+            crate::agent::Request::AskChanges { .. } => {}
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            a.agent_out.last().unwrap().to_request().kind(),
+            K::Act,
+            "an existing request kind"
+        );
+        // The old proposal: superseded (greyed, with the instruction), never dismissed.
+        let fix::State::Proposal { actions, .. } = &a.fixes.list[fi].state else {
+            panic!("no proposal");
+        };
+        assert!(
+            actions
+                .iter()
+                .all(|x| x.status == fix::ActionStatus::Superseded)
+        );
+        assert!(!a.fixes.has_proposed(fi));
+        assert!(on_home(&a, "Changes asked: Make it shorter"));
+        // The card works on the revision (one run), then shows Review.
+        assert_eq!(a.offer(&id, false), Offer::Working(rid.clone()));
+        assert_eq!(options::face(&a, 0).unwrap().buttons.len(), 2);
+        let mut r2 = result(
+            &rid,
+            K::Act,
+            R::NeedsYou,
+            Some(daily_core::Proposal {
+                summary: "A shorter mail".into(),
+                actions: u.actions.clone(),
+                proposed_at: None,
+            }),
+        );
+        r2.matter_id = Some(id.clone());
+        push(&mut a, r2);
+        assert_eq!(a.offer(&id, false), Offer::Review(rid.clone()));
+        let face = options::face(&a, 0).unwrap();
+        assert_eq!(
+            face.buttons,
+            vec![names::REVIEW.to_owned(), options::OPTIONS.to_owned()]
+        );
+        let ri = a
+            .fixes
+            .list
+            .iter()
+            .position(|f| f.request_id == rid)
+            .unwrap();
+        assert!(a.fixes.has_proposed(ri));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(ri, 0)));
+        let _ = a.update(Message::Fix(fix::Msg::Approve(ri, 0)));
+        let approves: Vec<_> = a
+            .agent_out
+            .iter()
+            .filter_map(|o| match o {
+                fix::Outgoing::Approve { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(approves, vec![rid]);
+        assert_eq!(asks(&a), 1);
+        theme::set_kind(theme::Kind::Classic);
+    }
+
+    /// v0.10.10: Ask for changes on a matter's own action: one request
+    /// about that action, which is superseded (not dismissed).
+    #[test]
+    fn ask_for_changes_on_a_matter_action() {
+        use iced::widget::text_editor::{Action, Edit};
+        let mut a = home(1);
+        a.snap.matters[0].actions = vec![daily_core::ProposalAction {
+            action_id: "x1".into(),
+            label: "Reply to the installer".into(),
+            kind: "mail.reply".into(),
+            ..Default::default()
+        }];
+        a.rebuild();
+        let id = a.snap.matters[0].id.clone();
+        let n = a.agent_out.len();
+        let _ = a.update(Message::Fix(fix::Msg::ReviseAsk(fix::Slot::Matter(0, 0))));
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        assert_eq!(a.agent_out.len(), n, "empty is never sent");
+        let _ = a.update(Message::Fix(fix::Msg::ReviseEdit(Action::Edit(
+            Edit::Paste(std::sync::Arc::new(
+                "Send it to the site owner instead".into(),
+            )),
+        ))));
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        let _ = a.update(Message::Fix(fix::Msg::ReviseSend));
+        assert_eq!(a.agent_out.len(), n + 1);
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::AskChanges { owner: crate::agent::ActionOwner::Matter(m), action_id, .. })
+                if *m == id && action_id == "x1"
+        ));
+        let st = a.fixes.matter_status_of(&id, &a.snap.matters[0].actions[0]);
+        assert_eq!(st, fix::ActionStatus::Superseded);
+        assert!(a.matter_busy(&id));
     }
 
     /// v0.10.8: a brand-new Quest user with nothing connected.

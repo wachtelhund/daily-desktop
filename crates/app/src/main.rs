@@ -19,6 +19,7 @@ mod onboarding;
 mod preferences;
 mod proactive;
 mod providers;
+mod revise;
 mod runtime;
 mod snooze;
 mod startup;
