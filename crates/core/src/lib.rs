@@ -1002,6 +1002,42 @@ impl AgentResult {
                 })
             })
     }
+
+    /// v0.10.10: the one rule for which agent text shows where, used live and when the
+    /// activity list is rebuilt from the store after a restart. The agent's latest result:
+    /// its summary, else the proposal's, else the error (never empty, never cut).
+    pub fn result_text(&self) -> Option<String> {
+        [
+            self.summary.as_deref(),
+            self.proposal.as_ref().map(|p| p.summary.as_str()),
+            self.error.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+    }
+
+    /// The proposal's own summary, when it has one (the Review text).
+    pub fn proposal_text(&self) -> Option<String> {
+        self.proposal
+            .as_ref()
+            .map(|p| p.summary.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    }
+}
+
+/// Where the UI is about a waiting proposal (Review / Accept / Dismiss, the card's line):
+/// the proposal's summary, else the result text. Same rule live and after a restart.
+pub fn review_text<'a>(result: Option<&'a str>, proposal: Option<&'a str>) -> Option<&'a str> {
+    proposal.or(result)
+}
+
+/// The proposal summary the matter page shows as its own block under the result text:
+/// only when it exists and differs from that text.
+pub fn extra_proposal<'a>(result: Option<&str>, proposal: Option<&'a str>) -> Option<&'a str> {
+    proposal.filter(|p| result.is_none_or(|r| r.trim() != p.trim()))
 }
 
 // ---------------------------------------------------------------------------

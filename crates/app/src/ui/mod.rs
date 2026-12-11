@@ -52,6 +52,8 @@ mod quest_frame;
 mod quest_tex;
 mod quest_window;
 mod quick;
+#[cfg(test)]
+mod restart_text;
 mod rich;
 mod settings;
 mod shell;
@@ -296,8 +298,10 @@ pub(crate) struct MatterRun {
     pub request_id: String,
     pub phase: RunPhase,
     pub since: Instant,
-    /// The agent's summary, or the error.
+    /// The agent's latest result text (its summary, or the error).
     pub detail: Option<String>,
+    /// The proposal's own summary, when it differs from `detail` (v0.10.10).
+    pub proposal: Option<String>,
 }
 
 /// Where an Ongoing card comes from while the cards rearrange.
@@ -1844,6 +1848,9 @@ impl App {
             phase,
             since: e.since,
             detail: e.summary.clone().filter(|_| phase != RunPhase::Working),
+            proposal: daily_core::extra_proposal(e.summary.as_deref(), e.proposal.as_deref())
+                .filter(|_| phase != RunPhase::Working)
+                .map(str::to_owned),
         })
     }
 

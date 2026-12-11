@@ -461,6 +461,7 @@ mod tests {
             delivery_error: None,
             link: None,
             summary: None,
+            proposal_summary: None,
             item: None,
             matter_id: None,
             has_proposal: false,

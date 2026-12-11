@@ -425,8 +425,13 @@ pub struct ActivityEntry {
     pub delivery_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// The agent's latest result text ([`crate::AgentResult::result_text`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// v0.10.10: the proposal's own summary ([`crate::AgentResult::proposal_text`]), so a
+    /// reload shows the same Review text as the live view. Absent in older lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<AgentItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

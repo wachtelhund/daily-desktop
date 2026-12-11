@@ -116,7 +116,12 @@ pub struct Entry {
     pub since: Instant,
     pub state: State,
     pub finished: Option<Instant>,
+    /// The agent's latest result text (`AgentResult::result_text`), or the
+    /// delivery error.
     pub summary: Option<String>,
+    /// The proposal's own summary (`AgentResult::proposal_text`, v0.10.10):
+    /// kept apart so live and reloaded rows show the same text.
+    pub proposal: Option<String>,
     pub link: Option<String>,
     pub opens: Opens,
     /// Finished (or needs you) and not looked at in the tray yet.
@@ -146,6 +151,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The row's text: about the request's proposal when it has one
+    /// (`daily_core::review_text`), else the result. Same live and reloaded.
+    pub fn text(&self) -> Option<&str> {
+        daily_core::review_text(self.summary.as_deref(), self.proposal.as_deref())
+    }
+
     /// The state the tray shows and counts.
     pub fn shown(&self) -> State {
         if self.answered_later && self.state == State::NeedsYou {
@@ -283,6 +294,7 @@ impl Tray {
             state: State::Queued,
             finished: None,
             summary: None,
+            proposal: None,
             link: None,
             opens,
             unseen: false,
@@ -334,6 +346,9 @@ impl Tray {
                     if summary.is_some() {
                         x.summary = summary;
                     }
+                    if e.proposal_summary.is_some() {
+                        x.proposal = e.proposal_summary;
+                    }
                     if e.link.is_some() {
                         x.link = e.link;
                     }
@@ -365,6 +380,7 @@ impl Tray {
                     state,
                     finished: e.finished_at.filter(|_| state.finished()).map(ago),
                     summary,
+                    proposal: e.proposal_summary,
                     link: e.link,
                     opens: Opens::Inline,
                     unseen,
@@ -483,16 +499,12 @@ impl Tray {
         e.has_proposal |= r.proposal.is_some();
         // The persisted list's rule, so a reload never moves the row to another group.
         let state = from_activity(crate::agent::result_state(r));
-        if let Some(s) = r
-            .proposal
-            .as_ref()
-            .map(|p| p.summary.clone())
-            .filter(|s| !s.is_empty())
-            .or_else(|| r.summary.clone())
-            .or_else(|| r.error.clone())
-            .filter(|s| !s.is_empty())
-        {
+        // The persisted list's rule too (`activity_in`), so a restart shows the same text.
+        if let Some(s) = r.result_text() {
             e.summary = Some(s);
+        }
+        if let Some(p) = r.proposal_text() {
+            e.proposal = Some(p);
         }
         if r.link.is_some() {
             e.link = r.link.clone();
@@ -936,7 +948,7 @@ fn entry_row<'a>(app: &'a App, i: usize, e: &'a Entry) -> Element<'a, Message> {
         );
     }
     let expanded = app.tray.expanded == Some(i);
-    if let Some(s) = &e.summary {
+    if let Some(s) = e.text() {
         // The agent's text is markdown unless the result says otherwise:
         // formatted when expanded, a one-line excerpt otherwise.
         let fmt = app
@@ -1378,6 +1390,7 @@ pub(crate) mod tests {
             delivery_error: None,
             link: None,
             summary: None,
+            proposal_summary: None,
             item: None,
             matter_id: matter.map(Into::into),
             has_proposal: state == daily_core::matters::ActivityState::NeedsYou,
@@ -1510,6 +1523,7 @@ pub(crate) mod tests {
             delivery_error: None,
             link: None,
             summary: Some("Note added".into()),
+            proposal_summary: None,
             item: None,
             matter_id: None,
             has_proposal: false,
