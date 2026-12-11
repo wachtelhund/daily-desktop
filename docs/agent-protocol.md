@@ -652,6 +652,30 @@ dismissed action unchanged.
    {"proposal_id":"3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a","action_id":"a1","comment":"Already called them"}]}
 ```
 
+**Ask for changes** (Nod >= 0.10.10, no new kind or field). Next to Accept and Dismiss, the
+proposal review offers "Ask for changes": the user wants the proposal mostly as it is, but
+changed ("make it shorter", "ask for the price too", "send it to the site owner instead"). Nod
+sends one ordinary `act` on the proposal's item (the matter, with `thread` and `memory` as
+usual). Its `prompt` starts with `Revise your proposal. The user asks for changes: <instruction>`,
+says to execute nothing, and then quotes the proposal it replaces: `Proposal (request_id <id>):`
+(or `Action of matter <id>` for a matter action), its summary and each waiting action
+(`Action <id> "<label>" [<kind>]`, its description and field values; the one the user pressed
+it on is marked). Answer it like any `act`: `running`, then a revised `proposal` for the user to
+approve. Execute nothing until that approve arrives. In Nod the replaced actions become
+`superseded` and show greyed as "Changes asked: <instruction>"; this is not a dismissal, so
+they never appear in `previous_dismissed`. The matter's chat gets the user turn
+`Changes asked: <instruction>`. Agents that predate this need no change: it is a normal act.
+
+<!-- check: request -->
+```json
+{"schema":"v1","request_id":"5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b","kind":"act","title":"Changes asked: Make it shorter · Example depot grid connection",
+ "item":{"type":"matter","id":"m-depot-grid"},
+ "prompt":"Revise your proposal. The user asks for changes: Make it shorter\n\nDo not execute anything. Answer with a revised proposal for the user to approve (the same kind of actions, changed as asked). The proposal below is replaced and will not be approved.\n\nProposal (request_id 3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a):\nSummary: Reply to the installer\n- Action a1 \"Reply to the installer\" [mail.reply] (the user asked about this one)\n  Message: Hello, Thursday works for us.\n",
+ "matter_id":"m-depot-grid",
+ "thread":[],
+ "memory":{"decisions":[],"facts":[]}}
+```
+
 <!-- check: request -->
 ```json
 {"schema":"v1","request_id":"7f6c2a10-3b4d-4e5f-8a9b-0c1d2e3f4a5b","kind":"sync","title":"Syncing everything","scope":"all"}

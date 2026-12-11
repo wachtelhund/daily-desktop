@@ -143,6 +143,16 @@ fn core_screens() -> Vec<(&'static str, &'static str, App)> {
             chat_dismiss_app(true),
         ),
         (
+            "chat-ask-changes",
+            "v0.10.10: Ask for changes pressed on a matter action, \"What should change?\" open",
+            chat_ask_changes_app(false),
+        ),
+        (
+            "chat-changes-asked",
+            "v0.10.10: after Ask for changes: the action greyed as Changes asked, the agent working",
+            chat_ask_changes_app(true),
+        ),
+        (
             "matter-steps-select",
             "Matter steps: two picked for the agent, one marked done",
             steps_select_app(),
@@ -1204,6 +1214,29 @@ fn chat_dismiss_app(done: bool) -> App {
         let _ = a.update(Message::Fix(super::fix::Msg::DismissComment(
             "Already called them".into(),
         )));
+    }
+    a
+}
+
+/// "Ask for changes" on the chat's matter action: the field open with an
+/// instruction typed, or sent (the action superseded, a revision pending).
+fn chat_ask_changes_app(sent: bool) -> App {
+    use super::fix::{Msg, Slot};
+    use iced::widget::text_editor::{Action, Edit};
+    let mut a = chat_dismiss_app(false);
+    let Some(mi) = a
+        .chat
+        .as_ref()
+        .and_then(|c| a.snap.matters.iter().position(|m| m.id == c.matter_id))
+    else {
+        return a;
+    };
+    let _ = a.update(Message::Fix(Msg::ReviseAsk(Slot::Matter(mi as u32, 0))));
+    let _ = a.update(Message::Fix(Msg::ReviseEdit(Action::Edit(Edit::Paste(
+        std::sync::Arc::new("Make it shorter, and ask for the connection date too".into()),
+    )))));
+    if sent {
+        let _ = a.update(Message::Fix(Msg::ReviseSend));
     }
     a
 }

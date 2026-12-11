@@ -104,6 +104,15 @@ pub enum Request {
         action_id: String,
         comment: Option<String>,
     },
+    /// "Ask for changes" on a proposal (v0.10.10): an `act` on `item` asking for a revised
+    /// proposal; the prompt carries the original proposal and the instruction (see
+    /// [`crate::revise`]). The proposal is marked superseded, not dismissed.
+    AskChanges {
+        item: AgentItem,
+        owner: ActionOwner,
+        action_id: String,
+        instruction: String,
+    },
 }
 
 /// Where an action lives: the proposal of a fix/act/do_it request, or a matter's `actions[]`.
@@ -119,7 +128,7 @@ impl Request {
             Self::Ask { .. } => AgentKind::Ask,
             Self::DraftReply { .. } => AgentKind::DraftReply,
             Self::Fix { .. } => AgentKind::Fix,
-            Self::Act { .. } => AgentKind::Act,
+            Self::Act { .. } | Self::AskChanges { .. } => AgentKind::Act,
             Self::DoIt { .. } => AgentKind::DoIt,
             Self::Sync => AgentKind::Sync,
             Self::Approve { .. } | Self::ApproveAction { .. } => AgentKind::Approve,
@@ -150,6 +159,13 @@ impl Request {
             Self::Act { item, prompt } => {
                 b.item = Some(item);
                 b.prompt = Some(prompt);
+            }
+            // The full prompt (with the proposal) is written by `request_in`.
+            Self::AskChanges {
+                item, instruction, ..
+            } => {
+                b.item = Some(item);
+                b.prompt = Some(instruction);
             }
             Self::Sync => b.scope = Some("all".into()),
             Self::DoIt {
@@ -355,7 +371,11 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let id = webhook::new_request_id()?;
     let kind = req.kind();
     let title = title_for(store, &req);
+    let revise = crate::revise::Ask::of(&req);
     let mut body = req.into_body(id.clone());
+    if let Some(r) = &revise {
+        body.prompt = Some(r.prompt(store));
+    }
     body.title = Some(title.clone());
     if let Some(a) = body.approve.as_mut() {
         fill_approve(store, a)?;
@@ -413,6 +433,10 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     let matter_act = concerns.filter(|_| kind == AgentKind::Act);
     // The user's side of the turn: the message (act) or what was asked for (do_it).
     let user_turn = match (&matter_act, &body.matter) {
+        (Some(m), _) if revise.is_some() => Some((
+            m.clone(),
+            revise.as_ref().map(|r| r.turn()).unwrap_or_default(),
+        )),
         (Some(m), _) => Some((m.clone(), body.prompt.clone().unwrap_or_default())),
         (None, Some(m)) if kind == AgentKind::DoIt => Some((
             m.id.clone(),
@@ -431,6 +455,9 @@ pub fn request_in(store: &Store, req: Request, now: DateTime<Utc>) -> Result<Str
     }
     if let Some(b) = optimistic_body {
         optimistic(store, &b, now)?;
+    }
+    if let Some(r) = &revise {
+        r.supersede(store, now)?;
     }
     Ok(id)
 }
@@ -607,6 +634,7 @@ pub fn action_object(a: &daily_core::ProposalAction) -> Option<Value> {
         "error_code",
         "wire",
         "reply_guard",
+        "changes_asked",
     ] {
         o.remove(k);
     }
@@ -954,7 +982,7 @@ pub fn sync_now() -> std::result::Result<String, SyncRefused> {
 
 /// Record changed results so the open app re-reads them whichever process wrote them
 /// (pid 0 is never "ours"; re-emitting a result is idempotent).
-fn announce(store: &Store, ids: Vec<String>, now: DateTime<Utc>) -> Result<()> {
+pub(crate) fn announce(store: &Store, ids: Vec<String>, now: DateTime<Utc>) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -994,7 +1022,7 @@ fn owner_of(request_id: Option<&String>, matter_id: Option<&String>) -> Option<A
 
 /// Set actions of `owner` (`action_id: None` = every action) with `f(current) -> Option<new>`.
 /// Stores the proposal or matter and returns it if anything changed.
-fn update_actions(
+pub(crate) fn update_actions(
     store: &Store,
     owner: &ActionOwner,
     action_id: Option<&str>,
@@ -1613,6 +1641,13 @@ pub fn title_for(store: &Store, req: &Request) -> String {
         Request::Act { item, prompt } => {
             format!("{} · {}", first_words(prompt, 8), of_item(item))
         }
+        Request::AskChanges {
+            item, instruction, ..
+        } => format!(
+            "Changes asked: {} · {}",
+            first_words(instruction, 8),
+            of_item(item)
+        ),
         Request::DoIt { matter, .. } => {
             let (title, step) = matter_and_step(store, matter);
             match (step, title) {
@@ -1780,7 +1815,7 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
                     state = ActivityState::Failed;
                     action_failed_at = at;
                 }
-                A::Proposed | A::Dismissed => {}
+                A::Proposed | A::Dismissed | A::Superseded => {}
             }
         }
         let expired = r.as_ref().is_some_and(|r| r.is_expired())

@@ -662,14 +662,17 @@ pub enum ActionStatus {
     #[serde(alias = "error")]
     Failed,
     Dismissed,
+    /// Local to Nod (v0.10.10): the user asked the agent for changes ("Ask for changes"); a
+    /// revised proposal replaces this one. Not a dismissal: it never counts as dismissed.
+    Superseded,
 }
 
 impl ActionStatus {
-    /// Nothing more will happen to the action: sent, done, dismissed or failed.
+    /// Nothing more will happen to the action: sent, done, dismissed, superseded or failed.
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Sent | Self::Done | Self::Dismissed | Self::Failed
+            Self::Sent | Self::Done | Self::Dismissed | Self::Superseded | Self::Failed
         )
     }
     /// Approved and not finished yet.
@@ -756,6 +759,10 @@ pub struct ProposalAction {
     /// Set by Nod for legacy mail actions only: this reply must not be sent ("Already replied").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_guard: Option<ReplyGuard>,
+    /// Local to Nod (v0.10.10): what the user asked to change when this action was superseded
+    /// ("Ask for changes"). Never sent back to the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_asked: Option<String>,
     // --- legacy shape (Nod < 0.5.3); for new actions `title`/`preview` mirror label/description.
     /// Legacy `type`; `None` for agent-defined actions.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]

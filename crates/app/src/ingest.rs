@@ -496,6 +496,8 @@ pub fn apply_matters(
         let prev = stored.remove(&m.id);
         daily_core::matters::carry_waiting_since(prev.as_ref(), m, now);
         m.actions = prev.map(|p| p.actions).unwrap_or_default();
+        // Superseded actions re-pushed unchanged stay superseded (v0.10.10).
+        let before = m.actions.clone();
         for x in b.actions.remove(&m.id).unwrap_or_default() {
             let id = x.action_id.clone();
             if let Err(w) = ingest::upsert_action(&mut m.actions, x, ingest::MAX_MATTER_ACTIONS) {
@@ -503,6 +505,7 @@ pub fn apply_matters(
                     .push(format!("{}: action {id:?}: {w}; ignored", m.id));
             }
         }
+        crate::revise::keep_superseded(&before, &mut m.actions);
     }
     match b.mode {
         Mode::Replace => store.replace(&b.items)?,
