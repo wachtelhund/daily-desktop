@@ -74,6 +74,7 @@ mod textfit;
 mod tray;
 mod undo;
 mod update_pill;
+mod waiting;
 mod widgets;
 
 use crate::jobs;
@@ -422,6 +423,8 @@ pub struct App {
     look: theme::Kind,
     /// Settings > Behavior: the preferences sent with every request.
     behavior: behavior::State,
+    /// Settings > Behavior: waiting this many days marks a matter stalled (`None` = Off).
+    stalled_after: Option<u32>,
 
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
@@ -481,6 +484,10 @@ pub enum Message {
     SettingsTab(settings::Tab),
     /// Settings > Appearance: switch the look (applies at once, persisted).
     SetLook(theme::Kind),
+    /// Settings > Behavior: when a waiting matter counts as stalled (v0.10.10).
+    StalledAfter(Option<u32>),
+    /// Nudge on a stalled waiting matter's page (v0.10.10).
+    Nudge(u32),
     /// "Sync now" (top bar, palette, `r`).
     SyncNow,
     /// One second passed while "Sync now" counts down (redraw only).
@@ -696,6 +703,7 @@ impl App {
             settings_tab: settings::Tab::General,
             look: crate::appearance::load(),
             behavior: behavior::State::default(),
+            stalled_after: waiting::load(),
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
@@ -3114,6 +3122,8 @@ impl App {
             Message::OpenLink(u) => jobs::open_url(&u),
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
+            Message::Nudge(mi) => self.nudge(mi),
+            Message::StalledAfter(d) => self.set_stalled_after(d),
             Message::CardsHover(over) => self.cards_hover = over,
             Message::OpenRun(rid) => {
                 if let Some(i) = self.tray.list.iter().position(|e| e.request_id == rid) {

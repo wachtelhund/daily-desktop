@@ -486,13 +486,16 @@ pub fn apply_matters(
     removed.sort();
     // Matter actions: upserted by id over the stored ones (absent `actions` = keep them).
     let ids: Vec<&str> = b.items.iter().map(|m| m.id.as_str()).collect();
-    let mut stored: std::collections::HashMap<String, Vec<daily_core::ProposalAction>> = store
+    // `waiting_since` (v0.10.10): the stored clock is kept for the same party.
+    let mut stored: std::collections::HashMap<String, daily_core::matters::Matter> = store
         .get_many::<daily_core::matters::Matter>(&ids)?
         .into_iter()
-        .map(|m| (m.id, m.actions))
+        .map(|m| (m.id.clone(), m))
         .collect();
     for m in &mut b.items {
-        m.actions = stored.remove(&m.id).unwrap_or_default();
+        let prev = stored.remove(&m.id);
+        daily_core::matters::carry_waiting_since(prev.as_ref(), m, now);
+        m.actions = prev.map(|p| p.actions).unwrap_or_default();
         for x in b.actions.remove(&m.id).unwrap_or_default() {
             let id = x.action_id.clone();
             if let Err(w) = ingest::upsert_action(&mut m.actions, x, ingest::MAX_MATTER_ACTIONS) {
@@ -880,6 +883,68 @@ mod tests {
         assert!(
             w.starts_with("user-6b7c8d9e: ") && w.contains("reserved"),
             "{w}"
+        );
+    }
+
+    #[test]
+    fn waiting_since_is_kept_across_pushes_and_stored() {
+        let mut store = Store::open_in_memory().unwrap();
+        let push = |store: &mut Store, mode: &str, item: Value, now: DateTime<Utc>| {
+            let b = daily_agentlink::ingest::parse_matters(
+                &json!({"schema": "v1", "mode": mode, "items": [item]}),
+            )
+            .unwrap();
+            apply_matters(store, b, now).unwrap();
+            store
+                .get_many::<daily_core::matters::Matter>(&["m-example-grid"])
+                .unwrap()
+                .pop()
+                .unwrap()
+                .waiting_since
+        };
+        let item = daily_agentlink::ingest::sample_matters()["items"][0].clone();
+        let t0 = Utc::now() - chrono::Duration::days(5);
+        let t1 = Utc::now();
+        // First waiting_on: the push time.
+        assert_eq!(push(&mut store, "replace", item.clone(), t0), Some(t0));
+        // Reworded, both modes: kept.
+        let mut reworded = item.clone();
+        reworded["waiting_on"] = json!("EXAMPLE grid  co");
+        reworded["status"] = json!("Still waiting");
+        assert_eq!(push(&mut store, "merge", reworded.clone(), t1), Some(t0));
+        assert_eq!(push(&mut store, "replace", reworded, t1), Some(t0));
+        // Another party: reset.
+        let mut other = item.clone();
+        other["waiting_on"] = json!("Site owner");
+        assert_eq!(push(&mut store, "merge", other, t1), Some(t1));
+        // Cleared: gone; done: gone.
+        let mut cleared = item.clone();
+        cleared.as_object_mut().unwrap().remove("waiting_on");
+        assert_eq!(push(&mut store, "merge", cleared, t1), None);
+        assert_eq!(push(&mut store, "merge", item.clone(), t0), Some(t0));
+        let mut done = item.clone();
+        done["state"] = json!("done");
+        assert_eq!(push(&mut store, "merge", done, t1), None);
+        // The agent's own time wins.
+        let mut given = item.clone();
+        given["waiting_since"] = json!("2026-12-01T09:00:00Z");
+        let want = "2026-12-01T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(push(&mut store, "merge", given, t1), Some(want));
+        // ...and stays after a push without it (same party).
+        assert_eq!(push(&mut store, "merge", item.clone(), t1), Some(want));
+        // A bad value is ignored with a warning, never an error.
+        let mut bad = item;
+        bad["waiting_since"] = json!("last week");
+        let b = daily_agentlink::ingest::parse_matters(
+            &json!({"schema": "v1", "mode": "merge", "items": [bad]}),
+        )
+        .unwrap();
+        assert!(b.warnings.iter().any(|w| w.contains("waiting_since")));
+        let (_, _) = apply_matters(&mut store, b, t1).unwrap();
+        assert_eq!(
+            store.matters().unwrap()[0].waiting_since,
+            Some(want),
+            "kept from the store"
         );
     }
 

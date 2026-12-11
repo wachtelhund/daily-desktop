@@ -392,6 +392,7 @@ pub fn matter() -> daily_core::matters::Matter {
         progress_permille: Some(600),
         blocking: None,
         waiting_on: Some("Grid operator".into()),
+        waiting_since: None,
         next_steps: vec![
             step("s1", "Confirm the installer can be on site Thursday", false),
             step(

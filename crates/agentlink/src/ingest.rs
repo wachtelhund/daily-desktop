@@ -1029,6 +1029,9 @@ struct MatterV1 {
     blocking: Option<String>,
     #[serde(default)]
     waiting_on: Option<String>,
+    /// v0.10.10: since when it waits on `waiting_on` (RFC 3339); absent = Nod keeps the clock.
+    #[serde(default)]
+    waiting_since: Option<String>,
     #[serde(default)]
     next_steps: Vec<StepV1>,
     #[serde(default)]
@@ -1306,6 +1309,19 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
             }),
         };
         let suggested_actions = suggested_actions(&m.id, m.suggested_actions, &mut warnings);
+        let waiting_since =
+            m.waiting_since
+                .as_deref()
+                .and_then(|w| match DateTime::parse_from_rfc3339(w.trim()) {
+                    Ok(t) => Some(t.with_timezone(&Utc)),
+                    Err(_) => {
+                        warnings.push(format!(
+                            "{}: waiting_since {w:?} is not an RFC 3339 timestamp; ignored",
+                            m.id
+                        ));
+                        None
+                    }
+                });
         items.push(Matter {
             rarity,
             suggested_actions,
@@ -1318,6 +1334,7 @@ pub fn parse_matters(v: &Value) -> Result<MattersBatch, IngestError> {
             progress_permille,
             blocking: opt_line(&mut e, &p("blocking"), m.blocking, MAX_MATTER_STATUS),
             waiting_on: opt_line(&mut e, &p("waiting_on"), m.waiting_on, MAX_MATTER_TITLE),
+            waiting_since,
             next_steps,
             do_it,
             due,

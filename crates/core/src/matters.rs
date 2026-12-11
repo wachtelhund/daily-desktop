@@ -148,6 +148,10 @@ pub struct Matter {
     pub blocking: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
+    /// Since when it waits on `waiting_on` (v0.10.10): from the agent's push, else kept by Nod
+    /// across pushes for the same party ([`carry_waiting_since`]); `None` when not waiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next_steps: Vec<NextStep>,
     /// Absent = no "Do it for me" button.
@@ -244,6 +248,88 @@ impl Matter {
     pub fn visible_at(&self, now: DateTime<Utc>) -> bool {
         self.state != MatterState::Done
             || now - self.updated_at < chrono::Duration::hours(DONE_VISIBLE_HOURS)
+    }
+}
+
+/// The party a matter waits on, compared loosely: whitespace collapsed, case folded, so a
+/// reworded push for the same party ("Grid  co" / "grid co") keeps the clock.
+fn party_key(s: &str) -> String {
+    s.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Matter {
+    /// The party it waits on, when it is still waiting (not done, `waiting_on` not blank).
+    pub fn waiting_party(&self) -> Option<&str> {
+        if self.state == MatterState::Done {
+            return None;
+        }
+        self.waiting_on
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+    }
+}
+
+/// Set `new.waiting_since` from the stored version of the matter (v0.10.10). A time the agent
+/// pushed wins; else the stored clock is kept while the matter waits on the same party
+/// ([`party_key`]), and starts at `now` when it starts waiting or waits on someone else. It is
+/// cleared when the matter no longer waits (blank `waiting_on`, or done).
+pub fn carry_waiting_since(prev: Option<&Matter>, new: &mut Matter, now: DateTime<Utc>) {
+    let Some(party) = new.waiting_party().map(party_key) else {
+        new.waiting_since = None;
+        return;
+    };
+    if new.waiting_since.is_some() {
+        return;
+    }
+    let kept = prev.and_then(|p| {
+        let same = p.waiting_party().map(party_key).as_deref() == Some(party.as_str());
+        p.waiting_since.filter(|_| same)
+    });
+    new.waiting_since = Some(kept.unwrap_or(now));
+}
+
+/// Default "stalled" threshold for waiting matters, in days ([`crate::preferences`]).
+pub const STALLED_DEFAULT_DAYS: u32 = 3;
+
+/// Whole days between `since` and `now` in local calendar days (0 = today, 1 = yesterday).
+pub fn waiting_days<Tz: chrono::TimeZone>(
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+    tz: &Tz,
+) -> i64 {
+    let a = since.with_timezone(tz).date_naive();
+    let b = now.with_timezone(tz).date_naive();
+    (b - a).num_days().max(0)
+}
+
+/// Compact age for a card: "today", "1d", "3d".
+pub fn waiting_age_short(days: i64) -> String {
+    if days <= 0 {
+        "today".into()
+    } else {
+        format!("{days}d")
+    }
+}
+
+/// Long age for the matter page: "today", "yesterday", "3 days".
+pub fn waiting_age_long(days: i64) -> String {
+    match days {
+        d if d <= 0 => "today".into(),
+        1 => "yesterday".into(),
+        d => format!("{d} days"),
+    }
+}
+
+/// Waiting longer than `threshold_days` (`None` = Off): the matter is stalled. Snoozed
+/// matters are filtered by the caller.
+pub fn is_stalled(m: &Matter, days: Option<i64>, threshold_days: Option<u32>) -> bool {
+    match (m.waiting_party(), days, threshold_days) {
+        (Some(_), Some(d), Some(t)) => d >= i64::from(t),
+        _ => false,
     }
 }
 
@@ -549,6 +635,7 @@ mod tests {
             progress_permille: None,
             blocking: None,
             waiting_on: None,
+            waiting_since: None,
             next_steps: Vec::new(),
             do_it: None,
             due: None,
@@ -582,6 +669,81 @@ mod tests {
         assert!(long.label.chars().count() <= MAX_SUGGESTED_LABEL);
         assert!(long.label.ends_with('…'));
         assert_eq!(long.prompt.chars().count(), MAX_SUGGESTED_PROMPT);
+    }
+
+    #[test]
+    fn waiting_since_follows_the_party() {
+        let t0 = Utc::now() - chrono::Duration::days(4);
+        let now = Utc::now();
+        let waiting = |who: Option<&str>| {
+            let mut x = m("w", 1, 0, MatterState::Waiting);
+            x.waiting_on = who.map(str::to_owned);
+            x
+        };
+        // First waiting_on: starts now.
+        let mut a = waiting(Some("Example Grid Co"));
+        carry_waiting_since(None, &mut a, t0);
+        assert_eq!(a.waiting_since, Some(t0));
+        // Reworded (case, spacing) for the same party: kept.
+        let mut b = waiting(Some("  example   grid co "));
+        carry_waiting_since(Some(&a), &mut b, now);
+        assert_eq!(b.waiting_since, Some(t0));
+        // A different party: reset.
+        let mut c = waiting(Some("Site owner"));
+        carry_waiting_since(Some(&b), &mut c, now);
+        assert_eq!(c.waiting_since, Some(now));
+        // Cleared, blank or done: gone.
+        for mut d in [waiting(None), waiting(Some("  ")), {
+            let mut x = waiting(Some("Site owner"));
+            x.state = MatterState::Done;
+            x
+        }] {
+            carry_waiting_since(Some(&c), &mut d, now);
+            assert_eq!(d.waiting_since, None);
+        }
+        // Waiting again after a clear starts over.
+        let mut e = waiting(Some("Site owner"));
+        carry_waiting_since(Some(&waiting(None)), &mut e, now);
+        assert_eq!(e.waiting_since, Some(now));
+        // The agent's own time wins over the stored clock.
+        let mut f = waiting(Some("Example Grid Co"));
+        f.waiting_since = Some(t0 - chrono::Duration::days(10));
+        carry_waiting_since(Some(&a), &mut f, now);
+        assert_eq!(f.waiting_since, Some(t0 - chrono::Duration::days(10)));
+        // It round-trips (and is absent when not waiting).
+        let back: Matter = serde_json::from_value(serde_json::to_value(&b).unwrap()).unwrap();
+        assert_eq!(back.waiting_since, Some(t0));
+        let v = serde_json::to_value(waiting(None)).unwrap();
+        assert!(v.get("waiting_since").is_none());
+    }
+
+    #[test]
+    fn waiting_age_and_stalled_threshold() {
+        let tz = chrono::FixedOffset::east_opt(3600).unwrap();
+        let at = |d: u32, h: u32| {
+            tz.with_ymd_and_hms(2026, 12, d, h, 0, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        use chrono::TimeZone;
+        // Calendar days on this Mac: late yesterday is 1 day, earlier today 0.
+        assert_eq!(waiting_days(at(9, 8), at(9, 23), &tz), 0);
+        assert_eq!(waiting_days(at(8, 23), at(9, 1), &tz), 1);
+        assert_eq!(waiting_days(at(6, 12), at(9, 12), &tz), 3);
+        assert_eq!(waiting_days(at(9, 12), at(8, 12), &tz), 0);
+        assert_eq!(waiting_age_long(0), "today");
+        assert_eq!(waiting_age_long(1), "yesterday");
+        assert_eq!(waiting_age_long(4), "4 days");
+        assert_eq!(waiting_age_short(0), "today");
+        assert_eq!(waiting_age_short(2), "2d");
+        let mut w = m("w", 1, 0, MatterState::Waiting);
+        w.waiting_on = Some("Example Grid Co".into());
+        assert!(!is_stalled(&w, Some(2), Some(3)));
+        assert!(is_stalled(&w, Some(3), Some(3)));
+        assert!(!is_stalled(&w, Some(30), None), "Off");
+        assert!(!is_stalled(&w, None, Some(3)), "no known since");
+        w.state = MatterState::Done;
+        assert!(!is_stalled(&w, Some(30), Some(3)));
     }
 
     #[test]
