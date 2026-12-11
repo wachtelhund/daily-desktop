@@ -621,6 +621,7 @@ mod tests {
             progress_permille: None,
             blocking: None,
             waiting_on: None,
+            waiting_since: None,
             next_steps: Vec::new(),
             do_it: None,
             actions: Vec::new(),

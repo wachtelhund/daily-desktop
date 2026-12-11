@@ -248,8 +248,9 @@ fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Me
     Some(r.into())
 }
 
-/// "Blocked: …" (orange) or "Waiting on …" (violet), if any.
-fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
+/// "Blocked: …" (orange) or "Waiting on …" (violet; with its age and a
+/// Nudge when known, v0.10.10), if any.
+fn blocker<'a>(app: &App, mi: u32, m: &'a Matter) -> Option<Element<'a, Message>> {
     if let Some(b) = m.blocking.as_deref().filter(|s| !s.trim().is_empty()) {
         return Some(
             row![
@@ -263,6 +264,9 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
             .align_y(Alignment::Center)
             .into(),
         );
+    }
+    if let Some(l) = super::waiting::page_line(app, mi, m) {
+        return Some(l);
     }
     m.waiting_on
         .as_deref()
@@ -445,8 +449,9 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
         .map(|d| (d.to_owned(), r.request_id.as_str()));
     let sweep = (r.phase == P::Working).then_some(r.since);
     match detail {
-        // The matter page: the agent's whole text, wrapped (v0.10.9).
-        Some(d) if sweep.is_none() => status_full(app, label, tone, d),
+        // The matter page: the agent's whole text, wrapped (v0.10.9), and
+        // the proposal's own summary under it when it differs (v0.10.10).
+        Some(d) if sweep.is_none() => status_full(app, label, tone, d, r.proposal.as_deref()),
         detail => status_row(app, label, tone, detail, sweep),
     }
 }
@@ -458,8 +463,9 @@ fn status_full<'a>(
     label: &'static str,
     tone: theme::Tok,
     (d, request_id): (String, &str),
+    proposal: Option<&str>,
 ) -> Element<'a, Message> {
-    column![
+    let mut col = column![
         text(label)
             .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD)
@@ -470,11 +476,29 @@ fn status_full<'a>(
             size::BODY.get(),
             color::TEXT.get(),
         ),
-    ]
-    .spacing(space::SM)
-    .width(Length::Fill)
-    .into()
+    ];
+    if let Some(p) = proposal {
+        col = col.push(
+            column![
+                text(PROPOSAL_LABEL)
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::TEXT_MUTED)
+                    .wrapping(text::Wrapping::None),
+                super::rich::view(
+                    &status_blocks(app, p, request_id),
+                    size::BODY.get(),
+                    color::TEXT.get(),
+                ),
+            ]
+            .spacing(space::SM),
+        );
+    }
+    col.spacing(space::SM).width(Length::Fill).into()
 }
+
+/// The label of the proposal block under the matter page's result text.
+pub(crate) const PROPOSAL_LABEL: &str = "Proposal";
 
 /// One status line: a coloured label, then (optionally) the agent's text on
 /// one line with "…"; while working, the calm sweep under it.
@@ -575,6 +599,7 @@ fn card_status<'a>(app: &'a App, m: &'a Matter) -> Option<Element<'a, Message>> 
         .spacing(space::SM)
         .align_y(Alignment::Center)
         .into(),
+        S::Waiting { .. } => super::waiting::card_line(app, m)?,
         S::Summary(_) => clamp(
             m.status.trim(),
             size::BODY.get(),
@@ -1263,7 +1288,7 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
         top = top.push(p);
     }
-    if let Some(b) = blocker(m) {
+    if let Some(b) = blocker(app, mi, m) {
         top = top.push(b);
     }
     if let Some(l) = run_status(app, m) {

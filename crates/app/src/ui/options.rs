@@ -114,6 +114,12 @@ pub enum Status {
     Proposal,
     Failed(Option<String>),
     Blocked(String),
+    /// "Waiting on <who> · 3d" (v0.10.10; only with a known `waiting_since`).
+    Waiting {
+        who: String,
+        days: i64,
+        stalled: bool,
+    },
     Summary(String),
 }
 
@@ -123,7 +129,8 @@ pub fn status(app: &App, m: &Matter) -> Option<Status> {
         match run.as_ref().map(|r| r.phase) {
             Some(RunPhase::Working) => return Some(Status::Working),
             Some(RunPhase::NeedsYou) => {
-                return Some(Status::NeedsYou(run.and_then(|r| r.detail)));
+                // About the proposal when there is one (the same text as Review).
+                return Some(Status::NeedsYou(run.and_then(|r| r.proposal.or(r.detail))));
             }
             _ => {}
         }
@@ -140,6 +147,13 @@ pub fn status(app: &App, m: &Matter) -> Option<Status> {
             .filter(|s| !s.is_empty())
         {
             return Some(Status::Blocked(b.to_owned()));
+        }
+        if let Some(w) = app.waiting(m) {
+            return Some(Status::Waiting {
+                who: w.who.to_owned(),
+                days: w.days,
+                stalled: w.stalled,
+            });
         }
     }
     let s = m.status.trim();

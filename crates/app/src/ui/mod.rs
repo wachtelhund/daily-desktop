@@ -52,6 +52,8 @@ mod quest_frame;
 mod quest_tex;
 mod quest_window;
 mod quick;
+#[cfg(test)]
+mod restart_text;
 mod rich;
 mod settings;
 mod shell;
@@ -72,6 +74,7 @@ mod textfit;
 mod tray;
 mod undo;
 mod update_pill;
+mod waiting;
 mod widgets;
 
 use crate::jobs;
@@ -296,8 +299,10 @@ pub(crate) struct MatterRun {
     pub request_id: String,
     pub phase: RunPhase,
     pub since: Instant,
-    /// The agent's summary, or the error.
+    /// The agent's latest result text (its summary, or the error).
     pub detail: Option<String>,
+    /// The proposal's own summary, when it differs from `detail` (v0.10.10).
+    pub proposal: Option<String>,
 }
 
 /// Where an Ongoing card comes from while the cards rearrange.
@@ -418,6 +423,8 @@ pub struct App {
     look: theme::Kind,
     /// Settings > Behavior: the preferences sent with every request.
     behavior: behavior::State,
+    /// Settings > Behavior: waiting this many days marks a matter stalled (`None` = Off).
+    stalled_after: Option<u32>,
 
     /// Fix requests to the user's agent and their proposals.
     fixes: fix::Fixes,
@@ -477,6 +484,10 @@ pub enum Message {
     SettingsTab(settings::Tab),
     /// Settings > Appearance: switch the look (applies at once, persisted).
     SetLook(theme::Kind),
+    /// Settings > Behavior: when a waiting matter counts as stalled (v0.10.10).
+    StalledAfter(Option<u32>),
+    /// Nudge on a stalled waiting matter's page (v0.10.10).
+    Nudge(u32),
     /// "Sync now" (top bar, palette, `r`).
     SyncNow,
     /// One second passed while "Sync now" counts down (redraw only).
@@ -692,6 +703,7 @@ impl App {
             settings_tab: settings::Tab::General,
             look: crate::appearance::load(),
             behavior: behavior::State::default(),
+            stalled_after: waiting::load(),
             fixes: fix::Fixes::default(),
             agent_name: None,
             agent_missing: false,
@@ -1890,6 +1902,9 @@ impl App {
             phase,
             since: e.since,
             detail: e.summary.clone().filter(|_| phase != RunPhase::Working),
+            proposal: daily_core::extra_proposal(e.summary.as_deref(), e.proposal.as_deref())
+                .filter(|_| phase != RunPhase::Working)
+                .map(str::to_owned),
         })
     }
 
@@ -3157,6 +3172,8 @@ impl App {
             Message::OpenLink(u) => jobs::open_url(&u),
             Message::ActFor(subj) => return self.act_for(subj),
             Message::DoIt(m, step) => return self.do_it(m, step),
+            Message::Nudge(mi) => self.nudge(mi),
+            Message::StalledAfter(d) => self.set_stalled_after(d),
             Message::CardsHover(over) => self.cards_hover = over,
             Message::OpenRun(rid) => {
                 if let Some(i) = self.tray.list.iter().position(|e| e.request_id == rid) {
