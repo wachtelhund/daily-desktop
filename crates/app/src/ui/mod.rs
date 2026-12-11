@@ -5419,6 +5419,61 @@ mod tests {
         let st = a.fixes.matter_status_of(&id, &a.snap.matters[0].actions[0]);
         assert_eq!(st, fix::ActionStatus::Superseded);
         assert!(a.matter_busy(&id));
+        // "Run again" (here: offline, nothing stored) re-sends the same full
+        // request, never the instruction alone.
+        let Some(fix::Outgoing::AskChanges {
+            request_id: first,
+            owner,
+            action_id,
+            instruction,
+            ..
+        }) = a.agent_out.last().cloned()
+        else {
+            panic!("no ask for changes");
+        };
+        let fi = a
+            .fixes
+            .list
+            .iter()
+            .position(|f| f.request_id == first)
+            .unwrap();
+        let _ = a.update(Message::Fix(fix::Msg::Retry(fi)));
+        assert_eq!(a.agent_out.len(), n + 2);
+        match a.agent_out.last() {
+            Some(fix::Outgoing::AskChanges {
+                request_id,
+                owner: o,
+                action_id: x,
+                instruction: i,
+                ..
+            }) => {
+                assert_ne!(request_id, &first);
+                assert_eq!((o, x, i), (&owner, &action_id, &instruction));
+            }
+            other => panic!("not the full request again: {other:?}"),
+        }
+        assert!(matches!(
+            a.agent_out.last().unwrap().to_request(),
+            crate::agent::Request::AskChanges { .. }
+        ));
+        // And again (the card was re-keyed): still the full request.
+        let _ = a.update(Message::Fix(fix::Msg::Retry(fi)));
+        assert!(matches!(
+            a.agent_out.last(),
+            Some(fix::Outgoing::AskChanges { .. })
+        ));
+        // Re-pushed unchanged: still superseded here; changed: Review again.
+        let same = a.snap.matters[0].actions[0].clone();
+        assert_eq!(
+            a.fixes.matter_status_of(&id, &same),
+            fix::ActionStatus::Superseded
+        );
+        let mut changed = same.clone();
+        changed.label = "Reply to the installer, shorter".into();
+        assert_eq!(
+            a.fixes.matter_status_of(&id, &changed),
+            fix::ActionStatus::Proposed
+        );
     }
 
     /// v0.10.8: a brand-new Quest user with nothing connected.

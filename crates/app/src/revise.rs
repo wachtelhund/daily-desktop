@@ -141,6 +141,40 @@ impl Ask {
     }
 }
 
+/// The same action content (what the agent sent, without status, link,
+/// error or Nod's local notes): a re-push of a superseded action with the
+/// same id and content stays superseded; changed content is a new proposal.
+pub fn same_content(a: &ProposalAction, b: &ProposalAction) -> bool {
+    let norm = |x: &ProposalAction| {
+        let mut x = x.clone();
+        x.normalize();
+        agent::action_object(&x)
+    };
+    norm(a) == norm(b)
+}
+
+/// A matter push over stored actions (`old`): a superseded action the agent re-pushes
+/// unchanged stays superseded (with what was asked); a changed one is proposed again.
+pub fn keep_superseded(old: &[ProposalAction], new: &mut [ProposalAction]) {
+    for n in new.iter_mut() {
+        let Some(o) = old
+            .iter()
+            .find(|o| o.action_id == n.action_id && o.status == ActionStatus::Superseded)
+        else {
+            continue;
+        };
+        if n.status != ActionStatus::Superseded {
+            continue; // the agent moved it on (dismissed, done, ...)
+        }
+        if same_content(o, n) {
+            n.changes_asked = o.changes_asked.clone();
+        } else {
+            n.status = ActionStatus::Proposed;
+            n.changes_asked = None;
+        }
+    }
+}
+
 /// The prompt within the protocol's text limit (bytes), cut on a character boundary.
 fn fit(mut p: String) -> String {
     let max = daily_agentlink::webhook::MAX_TEXT;
@@ -338,6 +372,91 @@ mod tests {
             r.proposal.unwrap().actions[0].status,
             ActionStatus::Superseded
         );
+        crate::memory::set_path_for_tests(None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A matter push carrying one action (fabricated).
+    fn push_matter(store: &mut Store, actions: Value) {
+        let v = json!({"schema": "v1", "source": "agent", "mode": "merge", "items": [
+            {"id": "m-depot", "title": "Example depot: grid connection",
+             "status": "Offer overdue", "state": "waiting", "priority": 1,
+             "updated_at": "2026-12-09T08:00:00Z", "actions": actions}]});
+        let b = daily_agentlink::ingest::parse_matters(&v).unwrap();
+        crate::ingest::apply_matters(store, b, Utc::now()).unwrap();
+    }
+
+    fn matter_actions(store: &Store) -> Vec<ProposalAction> {
+        store
+            .get_many::<daily_core::matters::Matter>(&["m-depot"])
+            .unwrap()
+            .pop()
+            .unwrap()
+            .actions
+    }
+
+    /// v0.10.10 fix: a superseded matter action the agent pushes again unchanged (same id,
+    /// same content, even marked proposed) stays superseded; a changed one or a new id is a
+    /// new proposal (Review).
+    #[test]
+    fn a_superseded_matter_action_repushed_unchanged_stays_superseded() {
+        let d = temp_dir();
+        crate::memory::set_path_for_tests(Some(d.join("memory.sqlite")));
+        let mut store = Store::open(&d.join("cache.db")).unwrap();
+        let follow = json!({"id": "follow-up", "label": "Send the grid operator a follow-up",
+            "kind": "mail.send", "description": "Sends a short follow-up.",
+            "fields": [{"name": "body", "label": "Message", "type": "textarea",
+                        "value": "Hello, when can we expect the offer?"}]});
+        push_matter(&mut store, json!([follow.clone()]));
+        request_in(
+            &store,
+            Request::AskChanges {
+                item: AgentItem {
+                    kind: AgentItemType::Matter,
+                    id: "m-depot".into(),
+                },
+                owner: ActionOwner::Matter("m-depot".into()),
+                action_id: "follow-up".into(),
+                instruction: "Make it friendlier".into(),
+            },
+            Utc::now(),
+        )
+        .unwrap();
+        let st = |s: &Store| {
+            matter_actions(s)
+                .into_iter()
+                .map(|a| (a.action_id, a.status))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(st(&store), [("follow-up".into(), ActionStatus::Superseded)]);
+        // The same action again (as is, and explicitly proposed): still superseded.
+        push_matter(&mut store, json!([follow.clone()]));
+        let mut proposed = follow.clone();
+        proposed["status"] = json!("proposed");
+        push_matter(&mut store, json!([proposed]));
+        assert_eq!(st(&store), [("follow-up".into(), ActionStatus::Superseded)]);
+        assert_eq!(
+            matter_actions(&store)[0].changes_asked.as_deref(),
+            Some("Make it friendlier")
+        );
+        // A new id next to it: a new proposal; the old one stays superseded.
+        let mut fresh = follow.clone();
+        fresh["id"] = json!("follow-up-2");
+        push_matter(&mut store, json!([follow.clone(), fresh]));
+        assert_eq!(
+            st(&store),
+            [
+                ("follow-up".into(), ActionStatus::Superseded),
+                ("follow-up-2".into(), ActionStatus::Proposed)
+            ]
+        );
+        // The same id with changed content: the revision, shown for review.
+        let mut changed = follow;
+        changed["fields"][0]["value"] = json!("Hi! Could you share the offer date? Thanks");
+        push_matter(&mut store, json!([changed]));
+        let acts = matter_actions(&store);
+        assert_eq!(acts[0].status, ActionStatus::Proposed);
+        assert_eq!(acts[0].changes_asked, None);
         crate::memory::set_path_for_tests(None);
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -415,8 +415,12 @@ pub struct Fixes {
     /// "Ask for changes" is open on this action: what should change.
     pub revising: Option<(Slot, text_editor::Content)>,
     /// Matter actions superseded here: (matter id, action id) -> what the
-    /// user asked to change (until the matter's next read carries it).
-    pub asked: std::collections::HashMap<(String, String), String>,
+    /// user asked to change and the action as it was then (a re-push with
+    /// other content is a new proposal again).
+    pub asked: std::collections::HashMap<(String, String), (String, Action)>,
+    /// Cards waiting for a revision: card request id -> what it revises
+    /// (so "Run again" re-sends the same full request).
+    revisions: std::collections::HashMap<String, (crate::agent::ActionOwner, String)>,
     /// The format of each request's latest result text (absent: markdown).
     formats: std::collections::HashMap<String, MessageFormat>,
 }
@@ -682,11 +686,24 @@ impl Fixes {
         let request_id = self.next_id();
         let f = self.list.get_mut(fi)?;
         self.drafts.forget(&f.request_id);
+        let revision = self.revisions.remove(&f.request_id);
         f.request_id = request_id.clone();
         f.since = now;
         f.state = State::Pending;
         if self.editing.as_ref().is_some_and(|e| e.slot.of_fix(fi)) {
             self.editing = None;
+        }
+        // Ask for changes again: the same full request (proposal + instruction).
+        if let (Some((owner, action_id)), Some(instruction)) = (revision, f.prompt.clone()) {
+            self.revisions
+                .insert(request_id.clone(), (owner.clone(), action_id.clone()));
+            return Some(Outgoing::AskChanges {
+                request_id,
+                target: f.target.clone(),
+                owner,
+                action_id,
+                instruction,
+            });
         }
         Some(match (f.label, &f.prompt) {
             ("DO IT FOR ME" | READY, _) => Outgoing::DoIt {
@@ -830,6 +847,9 @@ impl Fixes {
     pub fn rekey(&mut self, old: &str, new: &str) {
         if let Some(f) = self.list.iter_mut().find(|f| f.request_id == old) {
             f.request_id = new.to_owned();
+        }
+        if let Some(r) = self.revisions.remove(old) {
+            self.revisions.insert(new.to_owned(), r);
         }
     }
 
@@ -1143,6 +1163,16 @@ impl Fixes {
             .matter_status
             .get(&(matter_id.to_owned(), a.action_id.clone()))
         {
+            // Superseded here, then re-pushed with other content: a new
+            // proposal (v0.10.10).
+            Some(ActionStatus::Superseded)
+                if self
+                    .asked
+                    .get(&(matter_id.to_owned(), a.action_id.clone()))
+                    .is_some_and(|(_, was)| !crate::revise::same_content(was, a)) =>
+            {
+                a.status
+            }
             Some(&s) if matches!(a.status, ActionStatus::Proposed | ActionStatus::Failed) => s,
             _ => a.status,
         }
@@ -1259,7 +1289,7 @@ impl Fixes {
             .insert(key.clone(), (ActionStatus::Proposed, now));
         self.matter_status
             .insert(key.clone(), ActionStatus::Superseded);
-        self.asked.insert(key, instruction.clone());
+        self.asked.insert(key, (instruction.clone(), a.clone()));
         if self.armed.is_some_and(|s| matches!(s, Slot::Matter(..))) {
             self.armed = None;
         }
@@ -1279,6 +1309,8 @@ impl Fixes {
         now: Instant,
     ) -> Outgoing {
         let request_id = self.next_id();
+        self.revisions
+            .insert(request_id.clone(), (owner.clone(), action_id.clone()));
         self.list.push(Fix {
             request_id: request_id.clone(),
             target: target.clone(),
@@ -1755,7 +1787,7 @@ pub(super) fn action_card<'a>(
                 Slot::Matter(..) => fixes
                     .asked
                     .get(&(owner.to_owned(), a.action_id.clone()))
-                    .map(String::as_str),
+                    .map(|x| x.0.as_str()),
                 Slot::Fix(..) => None,
             });
             muted(match asked {

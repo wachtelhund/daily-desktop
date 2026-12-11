@@ -493,6 +493,7 @@ pub fn apply_matters(
         .collect();
     for m in &mut b.items {
         m.actions = stored.remove(&m.id).unwrap_or_default();
+        let before = m.actions.clone();
         for x in b.actions.remove(&m.id).unwrap_or_default() {
             let id = x.action_id.clone();
             if let Err(w) = ingest::upsert_action(&mut m.actions, x, ingest::MAX_MATTER_ACTIONS) {
@@ -500,6 +501,7 @@ pub fn apply_matters(
                     .push(format!("{}: action {id:?}: {w}; ignored", m.id));
             }
         }
+        crate::revise::keep_superseded(&before, &mut m.actions);
     }
     match b.mode {
         Mode::Replace => store.replace(&b.items)?,
