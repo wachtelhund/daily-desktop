@@ -1819,13 +1819,8 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
                     .find_map(|a| a.link.clone())
             })
         });
-        let summary = r.as_ref().and_then(|r| {
-            r.summary
-                .clone()
-                .or_else(|| r.proposal.as_ref().map(|p| p.summary.clone()))
-                .or_else(|| r.error.clone())
-                .filter(|s| !s.is_empty())
-        });
+        let summary = r.as_ref().and_then(AgentResult::result_text);
+        let proposal_summary = r.as_ref().and_then(AgentResult::proposal_text);
         let seen = match (finished_at, e.seen_at) {
             (Some(f), Some(s)) => s >= f.timestamp(),
             (None, _) => true,
@@ -1847,6 +1842,7 @@ pub fn activity_in(store: &Store, now: DateTime<Utc>) -> Result<Vec<ActivityEntr
             delivery_error: e.last_error.clone().filter(|_| e.delivered_at.is_none()),
             link,
             summary,
+            proposal_summary,
             item,
             matter_id,
             has_proposal: r.as_ref().is_some_and(|r| r.proposal.is_some()),

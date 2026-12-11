@@ -263,11 +263,12 @@ fn answer<'a>(app: &'a App, fi: usize) -> Element<'a, Message> {
         State::Pending => muted(format!("{name} is working… {}", fix::elapsed(f.since, now)))
             .size(size::SMALL)
             .into(),
-        State::Failed { error } => column![
+        State::Failed { error, proposal } => column![
             text(format!("{name} could not finish this. {error}"))
                 .size(size::BODY)
                 .color(color::URGENT)
                 .wrapping(text::Wrapping::WordOrGlyph),
+            fix::failed_proposal(proposal.as_deref(), fixes.format_of(&f.request_id)),
             row![super::widgets::ghost(
                 "Try again",
                 Some(Message::Fix(fix::Msg::Retry(fi)))

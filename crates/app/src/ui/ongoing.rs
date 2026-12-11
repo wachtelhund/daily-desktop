@@ -445,8 +445,9 @@ fn run_line<'a>(app: &'a App, r: super::MatterRun) -> Element<'a, Message> {
         .map(|d| (d.to_owned(), r.request_id.as_str()));
     let sweep = (r.phase == P::Working).then_some(r.since);
     match detail {
-        // The matter page: the agent's whole text, wrapped (v0.10.9).
-        Some(d) if sweep.is_none() => status_full(app, label, tone, d),
+        // The matter page: the agent's whole text, wrapped (v0.10.9), and
+        // the proposal's own summary under it when it differs (v0.10.10).
+        Some(d) if sweep.is_none() => status_full(app, label, tone, d, r.proposal.as_deref()),
         detail => status_row(app, label, tone, detail, sweep),
     }
 }
@@ -458,8 +459,9 @@ fn status_full<'a>(
     label: &'static str,
     tone: theme::Tok,
     (d, request_id): (String, &str),
+    proposal: Option<&str>,
 ) -> Element<'a, Message> {
-    column![
+    let mut col = column![
         text(label)
             .size(size::SMALL)
             .font(theme::SANS_SEMIBOLD)
@@ -470,11 +472,29 @@ fn status_full<'a>(
             size::BODY.get(),
             color::TEXT.get(),
         ),
-    ]
-    .spacing(space::SM)
-    .width(Length::Fill)
-    .into()
+    ];
+    if let Some(p) = proposal {
+        col = col.push(
+            column![
+                text(PROPOSAL_LABEL)
+                    .size(size::SMALL)
+                    .font(theme::SANS_SEMIBOLD)
+                    .color(color::TEXT_MUTED)
+                    .wrapping(text::Wrapping::None),
+                super::rich::view(
+                    &status_blocks(app, p, request_id),
+                    size::BODY.get(),
+                    color::TEXT.get(),
+                ),
+            ]
+            .spacing(space::SM),
+        );
+    }
+    col.spacing(space::SM).width(Length::Fill).into()
 }
+
+/// The label of the proposal block under the matter page's result text.
+pub(crate) const PROPOSAL_LABEL: &str = "Proposal";
 
 /// One status line: a coloured label, then (optionally) the agent's text on
 /// one line with "…"; while working, the calm sweep under it.
