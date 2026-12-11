@@ -152,8 +152,12 @@ pub struct Entry {
 
 impl Entry {
     /// The row's text: about the request's proposal when it has one
-    /// (`daily_core::review_text`), else the result. Same live and reloaded.
+    /// (`daily_core::review_text`), else the result; a failed run shows its
+    /// error. Same live and reloaded.
     pub fn text(&self) -> Option<&str> {
+        if self.shown() == State::Failed {
+            return self.summary.as_deref();
+        }
         daily_core::review_text(self.summary.as_deref(), self.proposal.as_deref())
     }
 

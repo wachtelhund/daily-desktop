@@ -73,6 +73,9 @@ pub enum State {
     },
     Failed {
         error: String,
+        /// The proposal's summary, if the failed run had one: still shown
+        /// (read-only) under the error (v0.10.10).
+        proposal: Option<String>,
     },
     /// The whole proposal was dismissed.
     Dismissed,
@@ -272,6 +275,8 @@ impl From<&daily_core::AgentResult> for Update {
         });
         let (summary, actions) = match &r.proposal {
             Some(p) => (Some(p.summary.clone()), p.actions.clone()),
+            // A failed run's summary is only ever its proposal's (kept under the error).
+            None if r.status.is_failure() => (None, Vec::new()),
             None => (r.summary.clone(), Vec::new()),
         };
         Update {
@@ -424,7 +429,7 @@ impl Fix {
     /// original request again helps.
     pub fn expired(&self) -> bool {
         match &self.state {
-            State::Failed { error } => is_expired(None, Some(error)),
+            State::Failed { error, .. } => is_expired(None, Some(error)),
             State::Proposal { actions, .. } => actions.iter().any(|a| {
                 a.status == ActionStatus::Failed
                     && is_expired(a.error_code.as_deref(), a.error.as_deref())
@@ -809,7 +814,10 @@ impl Fixes {
             return false;
         };
         if let Some(e) = u.failed {
-            f.state = State::Failed { error: e };
+            f.state = State::Failed {
+                error: e,
+                proposal: u.summary.filter(|s| !s.trim().is_empty()),
+            };
             return true;
         }
         match &mut f.state {
@@ -1167,6 +1175,24 @@ pub fn unanswered(since: Instant, now: Instant) -> bool {
 /// Static (centered) when motion is reduced. Always exactly one segment
 /// (v0.10.4): never stacked on another fill, clipped to the track as it
 /// enters and leaves ([`sweep_segment`]).
+/// A failed run's proposal, under its error: labelled, read-only, whole
+/// (nothing to accept on a failed run; empty when there is none).
+pub fn failed_proposal<'a>(proposal: Option<&str>, format: MessageFormat) -> Element<'a, Message> {
+    let Some(p) = proposal else {
+        return column![].into();
+    };
+    column![
+        text(super::ongoing::PROPOSAL_LABEL)
+            .size(size::SMALL)
+            .font(theme::SANS_SEMIBOLD)
+            .color(color::TEXT_MUTED)
+            .wrapping(text::Wrapping::None),
+        super::rich::render(p, format, size::BODY.get(), color::TEXT.get()),
+    ]
+    .spacing(space::SM)
+    .into()
+}
+
 pub fn sweep<'a>(since: Instant, now: Instant) -> Element<'a, Message> {
     let p = if motion::reduced() {
         0.5
@@ -1840,13 +1866,14 @@ pub fn card<'a>(fixes: &'a Fixes, fi: usize, agent: &'a str, now: Instant) -> El
             color::ACCENT.get(),
             true,
         ),
-        State::Failed { error } => (
+        State::Failed { error, proposal } => (
             column![
                 head(f, close(fi)),
                 text(format!("{agent} could not finish this."))
                     .size(size::BODY)
                     .color(color::URGENT),
                 muted(error.as_str()).size(size::SMALL),
+                failed_proposal(proposal.as_deref(), fixes.format_of(&f.request_id)),
                 row![if f.expired() {
                     super::widgets::primary(f.rerun_label(), Some(Message::Fix(Msg::Retry(fi))))
                 } else {
@@ -2339,6 +2366,7 @@ mod tests {
         );
         fx.list[1].state = State::Failed {
             error: "Proposal expired".into(),
+            proposal: None,
         };
         let Some(Outgoing::DoIt { matter, .. }) = fx.update(Msg::Retry(1), now) else {
             panic!()

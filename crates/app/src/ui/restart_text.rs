@@ -276,3 +276,73 @@ fn on_page(a: &App, l: &str) -> bool {
         .find(l)
         .is_ok()
 }
+
+/// Decision (v0.10.10): a failed run shows its error in the Activity row and
+/// on the card line, live and after a restart; its proposal stays readable in
+/// the drawer under the error.
+#[test]
+fn failed_run_shows_the_error_live_and_after_restart() {
+    let store = daily_store::Store::open_in_memory().unwrap();
+    let (main, prop) = ("Drafted a mail to Sam.", "Mail Sam");
+    let err = "The mail connector is offline.";
+    let mut live = app();
+    let (rid, _) = answered(&store, main, prop);
+    live.reload_list(&store);
+    let ans = serde_json::json!({"schema": "v1", "source": "agent", "items": [{
+        "request_id": rid, "kind": "do_it", "status": "failed", "error": err,
+    }]});
+    let ev = std::cell::RefCell::new(Vec::new());
+    crate::ingest::ingest_agent(&store, &ans, &|e| ev.borrow_mut().push(e)).unwrap();
+    for e in ev.into_inner() {
+        let _ = live.update(Message::Bus(Bus::Sync(e)));
+    }
+    let check = |a: &mut App, when: &str| {
+        let row = a.tray.list.iter().find(|e| e.request_id == rid).unwrap();
+        assert_eq!(row.text(), Some(err), "{when}: row");
+        let m = a.snap.matters[0].clone();
+        assert_eq!(
+            options::status(a, &m),
+            Some(options::Status::Failed(Some(err.into()))),
+            "{when}: card"
+        );
+        // The drawer: the error, and the proposal under it.
+        a.fixes.adopt(
+            rid.clone(),
+            fix::Target {
+                kind: fix::Kind::Matter,
+                id: m.id.clone(),
+            },
+            m.title.clone(),
+            fix::READY,
+            None,
+            Instant::now(),
+        );
+        let r = crate::agent::stored_result(&store, &rid).unwrap();
+        a.fixes.apply(fix::Update::from(&r));
+        let f = a.fixes.list.iter().find(|f| f.request_id == rid).unwrap();
+        match &f.state {
+            fix::State::Failed { error, proposal } => {
+                assert_eq!(error, err, "{when}");
+                assert_eq!(proposal.as_deref(), Some(prop), "{when}");
+            }
+            s => panic!("{when}: {s:?}"),
+        }
+    };
+    check(&mut live, "live");
+    live.reload_list(&store);
+    check(&mut live, "refresh");
+    check(&mut restarted(&store), "restart");
+    // Drawn: the error and the labelled proposal.
+    let fi = live
+        .fixes
+        .list
+        .iter()
+        .position(|f| f.request_id == rid)
+        .unwrap();
+    let mut sim = iced_test::Simulator::with_size(
+        snap::settings(),
+        snap::SIZE,
+        fix::card(&live.fixes, fi, "Agent", Instant::now()),
+    );
+    assert!(sim.find(ongoing::PROPOSAL_LABEL).is_ok());
+}

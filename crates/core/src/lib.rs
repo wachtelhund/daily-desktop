@@ -1005,9 +1005,12 @@ impl AgentResult {
 
     /// v0.10.10: the one rule for which agent text shows where, used live and when the
     /// activity list is rebuilt from the store after a restart. The agent's latest result:
-    /// its summary, else the proposal's, else the error (never empty, never cut).
+    /// its summary, else the proposal's, else the error (never empty, never cut). A failed
+    /// run leads with its error (the proposal stays in the drawer).
     pub fn result_text(&self) -> Option<String> {
+        let failed = self.status.is_failure();
         [
+            self.error.as_deref().filter(|_| failed),
             self.summary.as_deref(),
             self.proposal.as_ref().map(|p| p.summary.as_str()),
             self.error.as_deref(),
