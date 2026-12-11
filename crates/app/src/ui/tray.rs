@@ -241,6 +241,10 @@ pub fn title(kind: AgentKind, subject: Option<&str>, prompt: Option<&str>) -> St
     };
     let subj = subject.map(str::trim).filter(|s| !s.is_empty());
     let mut t = match (kind, subj, prompt.map(str::trim).filter(|p| !p.is_empty())) {
+        // v0.10.10: a Nudge reads as one ("Nudge: <matter>").
+        (AgentKind::Act, Some(s), Some(p)) if p.starts_with(super::waiting::PROMPT_PREFIX) => {
+            format!("Nudge: {s}")
+        }
         (AgentKind::Act, Some(s), Some(p)) => format!("{s}: {}", capital(&words(p))),
         (AgentKind::Act, Some(s), None) => format!("Acting on {s}"),
         (AgentKind::Fix, Some(s), _) => format!("Fixing {s}"),

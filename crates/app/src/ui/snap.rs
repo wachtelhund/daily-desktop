@@ -52,6 +52,7 @@ pub fn screens() -> Vec<(&'static str, &'static str, App)> {
     v.extend(super::quick::screens());
     v.extend(guide_screens());
     v.extend(super::undo::screens());
+    v.extend(super::waiting::screens());
     v
 }
 

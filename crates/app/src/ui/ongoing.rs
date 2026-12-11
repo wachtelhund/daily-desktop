@@ -248,8 +248,9 @@ fn progress<'a>(phase: Option<&'a str>, p: Option<f32>) -> Option<Element<'a, Me
     Some(r.into())
 }
 
-/// "Blocked: …" (orange) or "Waiting on …" (violet), if any.
-fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
+/// "Blocked: …" (orange) or "Waiting on …" (violet; with its age and a
+/// Nudge when known, v0.10.10), if any.
+fn blocker<'a>(app: &App, mi: u32, m: &'a Matter) -> Option<Element<'a, Message>> {
     if let Some(b) = m.blocking.as_deref().filter(|s| !s.trim().is_empty()) {
         return Some(
             row![
@@ -263,6 +264,9 @@ fn blocker<'a>(m: &'a Matter) -> Option<Element<'a, Message>> {
             .align_y(Alignment::Center)
             .into(),
         );
+    }
+    if let Some(l) = super::waiting::page_line(app, mi, m) {
+        return Some(l);
     }
     m.waiting_on
         .as_deref()
@@ -575,6 +579,7 @@ fn card_status<'a>(app: &'a App, m: &'a Matter) -> Option<Element<'a, Message>> 
         .spacing(space::SM)
         .align_y(Alignment::Center)
         .into(),
+        S::Waiting { .. } => super::waiting::card_line(app, m)?,
         S::Summary(_) => clamp(
             m.status.trim(),
             size::BODY.get(),
@@ -1263,7 +1268,7 @@ fn detail_body(app: &App, mi: u32) -> Element<'_, Message> {
     if let Some(p) = progress(m.phase.as_deref(), m.progress()) {
         top = top.push(p);
     }
-    if let Some(b) = blocker(m) {
+    if let Some(b) = blocker(app, mi, m) {
         top = top.push(b);
     }
     if let Some(l) = run_status(app, m) {

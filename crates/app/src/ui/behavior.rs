@@ -515,7 +515,7 @@ fn b(m: Msg) -> Message {
     Message::Behavior(m)
 }
 
-fn section<'a>(
+pub(super) fn section<'a>(
     title: &'a str,
     hint: &'a str,
     body: impl Into<Element<'a, Message>>,
@@ -884,9 +884,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ask,
     );
 
-    column![instructions, confirm, replies, quiet, surface, mute]
-        .spacing(space::LG)
-        .into()
+    column![
+        instructions,
+        confirm,
+        replies,
+        quiet,
+        surface,
+        mute,
+        // Quest only (v0.10.10): Classic's Behavior tab stays pixel-identical.
+        (app.look == crate::theme::Kind::Quest).then(|| super::waiting::setting(app)),
+    ]
+    .spacing(space::LG)
+    .into()
 }
 
 #[cfg(test)]

@@ -418,6 +418,7 @@ home brief or matter-level priorities.
 | `progress` | number? | 0.0 to 1.0. |
 | `blocking` | string? | Up to 300 chars. |
 | `waiting_on` | string? | Up to 200 chars. |
+| `waiting_since` | RFC 3339? | Optional (Nod >= 0.10.10): since when the matter waits on `waiting_on`. When absent, Nod keeps its own clock: it starts when `waiting_on` is first set or names a different party (case and spacing ignored, so rewording the same party keeps it), and clears when `waiting_on` is cleared or the matter is done. A value you send wins. Nod shows the age ("Waiting on X · 3d") and, past the user's threshold (default 3 days), offers a Nudge: an ordinary `act` request on the matter whose prompt starts with `Nudge:` and asks you to draft a follow-up and propose it for approval. A value that is not RFC 3339 is ignored with a warning. |
 | `next_steps` | step[] | Up to 20: `{"id","text","done"?,"do_it"?}`. `do_it: true` gives the step its own "Do it" button. The user's ticks are local and survive pushes. |
 | `do_it` | object? | `{"label" (up to 60), "preview" (up to 1000)}`. Absent means no "Do it for me" button. |
 | `due` | time? | RFC 3339 or `YYYY-MM-DD`. |

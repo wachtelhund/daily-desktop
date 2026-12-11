@@ -202,7 +202,7 @@ fn ingest_arc_params() -> Value {
 fn ingest_matters_params() -> Value {
     json!({
         "type": "object",
-        "description": "Schema v1 matters: {schema:\"v1\", source?: \"agent\", mode?: merge|replace, generated_at?, items: [{id, title, status, state: active|waiting|blocked|done, priority (1 = most important), phase?, progress? (0..1), blocking?, waiting_on?, next_steps?: [{id, text, done, do_it?}], do_it?: {label, preview}, due?, updated_at, sources?: [{source_id, id, label?} | legacy {type: mail|thread|pr|issue|arc|event|discord|doc|other, ref, label, url?}], tags?}], deleted?: [id]}",
+        "description": "Schema v1 matters: {schema:\"v1\", source?: \"agent\", mode?: merge|replace, generated_at?, items: [{id, title, status, state: active|waiting|blocked|done, priority (1 = most important), phase?, progress? (0..1), blocking?, waiting_on?, waiting_since? (RFC 3339), next_steps?: [{id, text, done, do_it?}], do_it?: {label, preview}, due?, updated_at, sources?: [{source_id, id, label?} | legacy {type: mail|thread|pr|issue|arc|event|discord|doc|other, ref, label, url?}], tags?}], deleted?: [id]}",
         "properties": {
             "schema": { "const": "v1" },
             "source": { "type": "string" },
